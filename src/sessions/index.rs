@@ -11,6 +11,12 @@ struct Metadata {
     target: Option<Target>,
 }
 
+/// Skip payloads emitted by our writer without parsing potentially large
+/// arrays. Other field orders still go through the normal JSON parser.
+pub(super) fn is_payload(bytes: &[u8]) -> bool {
+    bytes.starts_with(br#"{"type":"complete","#) || bytes.starts_with(br#"{"type":"queue","#)
+}
+
 fn metadata(
     reader: &mut (impl BufRead + Seek),
     start: u64,
@@ -19,9 +25,7 @@ fn metadata(
     reader.seek(SeekFrom::Start(start))?;
     let mut line = reader.take(end - start);
     let bytes = line.fill_buf()?;
-    // Avoid parsing large tool transcripts or saved queues. Field order is
-    // only a fast path. Other encodings go through the same JSON parser.
-    if bytes.starts_with(br#"{"type":"complete","#) || bytes.starts_with(br#"{"type":"queue","#) {
+    if is_payload(bytes) {
         return Ok(None);
     }
     if bytes.len() as u64 == end - start {

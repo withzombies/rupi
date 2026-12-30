@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
@@ -152,6 +152,19 @@ struct Cursor {
     len: u64,
     complete: u64,
 }
+impl Cursor {
+    fn committed(id: String, len: u64) -> Self {
+        Self {
+            id,
+            len,
+            complete: len,
+        }
+    }
+    fn advance(&mut self, len: u64) {
+        self.len = len;
+        self.complete = len;
+    }
+}
 struct Progress {
     file: File,
     workspace: PathBuf,
@@ -223,6 +236,26 @@ pub struct Journal {
     cursor: Option<Cursor>,
     pending: Option<Pending>,
 }
+fn new_id() -> Result<String> {
+    Ok(format!(
+        "{:016x}",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ))
+}
+
+/// All forward readers use the same commit boundary. Ignore an unterminated
+/// tail even if its JSON is valid. Return only the bytes safe to append after.
+fn records(mut reader: impl BufRead, mut visit: impl FnMut(&[u8]) -> Result<()>) -> Result<u64> {
+    let mut line = Vec::new();
+    let mut committed = 0;
+    while reader.read_until(b'\n', &mut line)? != 0 && line.ends_with(b"\n") {
+        visit(&line)?;
+        committed += line.len() as u64;
+        line.clear();
+    }
+    Ok(committed)
+}
+
 fn append(file: &mut File, value: &impl Serialize) -> Result<u64> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
@@ -247,41 +280,33 @@ impl Journal {
             return Ok(fork);
         };
         let mut source = BufReader::new(self.open(&cursor.id, false)?);
-        let (mut header, mut pos) = self.header(&mut source)?;
+        let (mut header, pos) = self.header(&mut source)?;
         header.title = title.into();
         header.workspace = fork.workspace.clone();
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(&mut file, &header)?;
         file.write_all(b"\n")?;
-        let mut line = Vec::new();
-        while pos < cursor.complete {
-            line.clear();
-            pos += source.read_until(b'\n', &mut line)? as u64;
-            ensure!(
-                pos <= cursor.complete && line.ends_with(b"\n"),
-                "source journal changed"
-            );
-            let mut record: Record = serde_json::from_slice(&line)?;
+        let remaining = cursor
+            .complete
+            .checked_sub(pos)
+            .context("source journal changed")?;
+        let copied = records(source.take(remaining), |line| {
+            let mut record: Record = serde_json::from_slice(line)?;
             match &mut record {
-                Record::Queue { .. } => continue,
+                Record::Queue { .. } => return Ok(()),
                 Record::Prompt { waiting, .. } => *waiting = None,
                 _ => (),
             }
             serde_json::to_writer(&mut file, &record)?;
             file.write_all(b"\n")?;
-        }
+            Ok(())
+        })?;
+        ensure!(copied == remaining, "source journal changed");
         file.as_file().sync_data()?;
         let len = file.as_file().metadata()?.len();
-        let id = format!(
-            "{:016x}",
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        );
+        let id = new_id()?;
         file.persist_noclobber(self.dir.join(format!("{id}.jsonl")))?;
-        fork.cursor = Some(Cursor {
-            id,
-            len,
-            complete: len,
-        });
+        fork.cursor = Some(Cursor::committed(id, len));
         Ok(fork)
     }
     pub fn recorder(&self) -> Recorder {
@@ -311,7 +336,22 @@ impl Journal {
         ensure!(f.metadata()?.is_file(), "expected regular log file");
         Ok(f)
     }
-    fn header(&self, file: &mut BufReader<File>) -> Result<(Header, u64)> {
+    fn open_append(&self, cursor: &Cursor) -> Result<File> {
+        let file = self.open(&cursor.id, true)?;
+        file.try_lock()
+            .context("session busy in another terminal")?;
+        ensure!(
+            file.metadata()?.len() == cursor.len,
+            "session changed in another terminal · /restart to reload or /new to start fresh"
+        );
+        if cursor.len != cursor.complete {
+            // Repair a torn append only after locking the unchanged journal.
+            file.set_len(cursor.complete)?;
+        }
+        Ok(file)
+    }
+
+    fn header(&self, file: &mut impl BufRead) -> Result<(Header, u64)> {
         let mut line = String::new();
         let n = file.read_line(&mut line)?;
         ensure!(line.ends_with('\n'), "incomplete session header");
@@ -364,20 +404,17 @@ impl Journal {
             let mut recent = vec![];
             let mut reader = BufReader::new(self.open(&entry.id, false)?);
             self.header(&mut reader)?;
-            let mut line = vec![];
-            while reader.read_until(b'\n', &mut line)? != 0 {
-                if !line.ends_with(b"\n") {
-                    break;
-                }
-                if line.len() <= 65536
+            records(reader, |line| {
+                if !index::is_payload(line)
                     && let Ok(Line {
                         prompt: Some(prompt),
-                    }) = serde_json::from_slice(&line)
+                    }) = serde_json::from_slice(line)
+                    && prompt.len() <= 65536
                 {
                     recent.push(crate::clean(&prompt));
                 }
-                line.clear();
-            }
+                Ok(())
+            })?;
             prompts.extend(recent.into_iter().rev());
             if prompts.len() >= 500 {
                 break;
@@ -398,18 +435,13 @@ impl Journal {
         };
         let file = self.open(&id, false)?;
         let len = file.metadata()?.len();
-        let mut reader = BufReader::new(file);
-        let (header, mut complete) = self.header(&mut reader)?;
+        let mut reader = BufReader::new(file.take(len));
+        let (header, start) = self.header(&mut reader)?;
         let mut replay = replay::Replay::default();
-        let mut line = vec![];
-        while reader.read_until(b'\n', &mut line)? != 0 {
-            if !line.ends_with(b"\n") {
-                break;
-            }
-            complete += line.len() as u64;
-            replay.apply(serde_json::from_slice(&line).context("corrupt session record")?)?;
-            line.clear();
-        }
+        let complete = start
+            + records(reader, |line| {
+                replay.apply(serde_json::from_slice(line).context("corrupt session record")?)
+            })?;
         replay.finish(header.target, Cursor { id, len, complete })
     }
     pub fn resume(&mut self, saved: Saved) -> Session {
@@ -425,17 +457,9 @@ impl Journal {
             let Some(cursor) = &self.cursor else {
                 return Ok(());
             };
-            let mut file = self.open(&cursor.id, true)?;
-            file.try_lock().context("session busy")?;
-            ensure!(
-                file.metadata()?.len() == cursor.len,
-                "session changed · restart to reload"
-            );
-            file.set_len(cursor.complete)?;
+            let mut file = self.open_append(cursor)?;
             let len = append(&mut file, &record)?;
-            let cursor = self.cursor.as_mut().unwrap();
-            cursor.len = len;
-            cursor.complete = len;
+            self.cursor.as_mut().unwrap().advance(len);
         }
         Ok(())
     }
@@ -460,28 +484,13 @@ impl Journal {
     ) -> Result<()> {
         ensure!(self.pending.is_none(), "a turn is already being logged");
         let mut file = if let Some(cursor) = &self.cursor {
-            let file = self.open(&cursor.id, true)?;
-            file.try_lock()
-                .context("session busy in another terminal")?;
-            ensure!(
-                file.metadata()?.len() == cursor.len,
-                "session changed in another terminal · /restart to reload or /new to start fresh"
-            );
-            if cursor.len != cursor.complete {
-                // A crash can only leave an incomplete final record. Never
-                // repair a file changed by another writer since we loaded it.
-                file.set_len(cursor.complete)?;
-            }
-            file
+            self.open_append(cursor)?
         } else {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(&self.dir)?;
-            let id = format!(
-                "{:016x}",
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            );
+            let id = new_id()?;
             let mut file = OpenOptions::new()
                 .create_new(true)
                 .append(true)
@@ -503,11 +512,7 @@ impl Journal {
                         .collect(),
                 },
             )?;
-            self.cursor = Some(Cursor {
-                id,
-                len,
-                complete: len,
-            });
+            self.cursor = Some(Cursor::committed(id, len));
             file
         };
         let len = append(
@@ -520,9 +525,7 @@ impl Journal {
                 images,
             },
         )?;
-        let cursor = self.cursor.as_mut().unwrap();
-        cursor.len = len;
-        cursor.complete = len;
+        self.cursor.as_mut().unwrap().advance(len);
         self.pending = Some(Pending {
             log: Arc::new(Mutex::new(Progress {
                 file,
@@ -559,8 +562,7 @@ impl Journal {
         {
             let mut progress = pending.log.lock().unwrap();
             progress.closed = true;
-            cursor.len = progress.written;
-            cursor.complete = progress.written;
+            cursor.advance(progress.written);
             return std::mem::take(&mut progress.recent);
         }
         vec![]
@@ -584,9 +586,7 @@ impl Journal {
                 answer: answer.into(),
             },
         )?;
-        let cursor = self.cursor.as_mut().unwrap();
-        cursor.len = len;
-        cursor.complete = len;
+        self.cursor.as_mut().unwrap().advance(len);
         Ok(())
     }
 }
@@ -803,6 +803,52 @@ mod tests {
         assert!(other_project.list()?.is_empty());
         Ok(())
     }
+    #[test]
+    fn prompt_recall_budgets_the_prompt_independently_of_waiting_turns() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut log = store(temp.path());
+        let state = Session::default();
+        let long = "λ".repeat(40_000);
+        log.begin_with_queue(
+            &target(),
+            "short prompt",
+            Mode::Chat,
+            0,
+            &state,
+            Some(vec![(long.clone(), Mode::Chat)]),
+        )?;
+        log.finish(&state, "ok")?;
+        log.begin(&target(), &long, Mode::Chat, 0, &state)?;
+        log.finish(&state, "done")?;
+        assert_eq!(log.prompts()?, ["short prompt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut writer = store(temp.path());
+        let mut other = store(temp.path());
+        let state = Session::default();
+        writer.begin(&target(), "work", Mode::Chat, 0, &state)?;
+        other.resume(other.load("latest")?);
+        assert!(other.save_queue(None).is_err());
+        writer.finish(&state, "done")?;
+        assert!(other.save_queue(None).is_err());
+        let id = writer.id().unwrap().to_owned();
+        let mut file = writer.open(&id, true)?;
+        file.write_all(br#"{"type":"prompt","prompt":"partial"}"#)?;
+        assert_eq!(other.prompts()?, ["work"]);
+        other.resume(other.load(&id)?);
+        other.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
+        let saved = writer.load(&id)?;
+        assert_eq!(saved.waiting, Some(vec![("later".into(), Mode::Chat)]));
+        assert_eq!(saved.turns.len(), 1);
+        assert_eq!(saved.cursor.len, saved.cursor.complete);
+        assert_eq!(saved.cursor.len, file.metadata()?.len());
+        Ok(())
+    }
+
     #[test]
     fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
         let temp = tempfile::tempdir()?;
