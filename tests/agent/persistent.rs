@@ -268,3 +268,62 @@ async fn persistent_uses_its_last_step_to_report_instead_of_starting_another_too
         "ready"
     );
 }
+
+#[tokio::test]
+async fn review_outcome_is_saved_on_the_existing_answer_and_reasoning_stays_with_the_lead()
+-> Result<()> {
+    struct Verdict(Value);
+    #[async_trait::async_trait]
+    impl Model for Verdict {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent == "review" {
+                assert!(
+                    r.messages
+                        .iter()
+                        .any(|m| matches!(m,Message::Assistant(reply)
+                    if reply.text == "findings" && reply.reasoning.is_empty()))
+                );
+                return Ok(call("stop", self.0.clone()));
+            }
+            assert_eq!(r.messages.len(), 1, "lead work was replayed");
+            Ok(Reply {
+                reasoning: "lead only".into(),
+                ..say("findings")
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    for (decision, status) in [
+        (
+            json!({"status":"blocked","reason":"  permission required  "}),
+            Some("blocked: permission required"),
+        ),
+        (json!({"status":"probably","reason":"maybe"}), None),
+        (json!({"status":"complete","reason":"  "}), None),
+    ] {
+        a.model = Arc::new(Verdict(decision));
+        let mut session = Session::default();
+        let result = a.run(&mut session, "check", Mode::Persistent).await;
+        let answer = if let Some(status) = status {
+            let answer = result?;
+            assert_eq!(answer, format!("findings\n{status}"));
+            answer
+        } else {
+            let error = result.unwrap_err();
+            let partial = error
+                .downcast_ref::<PartialAnswer>()
+                .expect("partial answer");
+            assert_eq!(
+                partial.answer,
+                "findings\n[unreviewed · persistent review failed]"
+            );
+            partial.answer.clone()
+        };
+        assert!(
+            matches!(&session.messages[..], [_, Message::Assistant(reply)]
+            if reply.text == answer && reply.reasoning == "lead only")
+        );
+    }
+    Ok(())
+}

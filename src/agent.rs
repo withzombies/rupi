@@ -476,7 +476,7 @@ impl Agent {
             let mut turn_input = overflow::TurnInput::new(history.len() - 1);
             let who = run.who;
             let mut files = self.workspace.clone();
-            let mut recommendations = HashSet::new();
+            let mut reviewer = review::Reviewer::for_run(self, &run, objective);
             let mut launching = run.mode == Mode::Swarm && run.lead();
             let mut inspecting = false;
             if launching && self.max_steps >= 3 {
@@ -760,72 +760,14 @@ impl Agent {
                             continue;
                         }
                     }
-                    if run.lead() && run.mode == Mode::Persistent {
-                        let decision = self
-                            .review(history, objective, &turn_input, run.board)
-                            .await
-                            .map_err(|err| {
-                                // The lead has already finished, and any file changes
-                                // are real. Keep those exchanges, never a broken review.
-                                let answer = format!(
-                                    "{}\n[unreviewed · persistent review failed]",
-                                    reply.text
-                                );
-                                if let Some(Message::Assistant(last)) = history.last_mut() {
-                                    last.text.clone_from(&answer);
-                                }
-                                err.context(PartialAnswer {
-                                    answer,
-                                    reason: "persistent review failed",
-                                })
-                            })?;
-                        if run.board.has_messages() {
-                            continue;
+                    if let Some(reviewer) = &mut reviewer {
+                        if let Some(answer) = reviewer
+                            .after_answer(history, &turn_input, remaining)
+                            .await?
+                        {
+                            return Ok(answer);
                         }
-                        let stop = match decision {
-                            review::Decision::Yield => {
-                                // An Enter accepted during review is still
-                                // part of this turn and must be handled first.
-                                if !run.board.seal_if_empty() {
-                                    continue;
-                                }
-                                self.observer
-                                    .event(who, Event::Stop("Continuing with queued chat"));
-                                return Ok(reply.text);
-                            }
-                            review::Decision::Recommend { action, reason } => {
-                                let normalized = action
-                                    .split_whitespace()
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                                    .to_lowercase();
-                                if !recommendations.insert(normalized) {
-                                    format!("Stopped on repeated recommendation: {action}")
-                                } else if remaining <= 2 {
-                                    // A new action needs a work step and a
-                                    // report step after this answer.
-                                    format!(
-                                        "Stopped at the step limit. Next recommendation: {action}"
-                                    )
-                                } else {
-                                    self.observer.event(who, Event::Next(&action));
-                                    history.push(Message::User(format!("[Automatic follow-up for {objective}] {action}\nReason: {reason}\nExecute and verify within the original scope and permissions.")));
-                                    continue;
-                                }
-                            }
-                            review::Decision::Stop(message) => message,
-                        };
-                        if !run.board.seal_if_empty() {
-                            continue;
-                        }
-                        self.observer.event(who, Event::Stop(&stop));
-                        let answer = format!("{}\n{stop}", reply.text);
-                        // Keep the answer shown to the user in the transcript.
-                        // In particular, "do that" on resume needs the action.
-                        if let Some(Message::Assistant(last)) = history.last_mut() {
-                            last.text.clone_from(&answer);
-                        }
-                        return Ok(answer);
+                        continue;
                     }
                     if run.lead() && !run.board.seal_if_empty() {
                         continue;

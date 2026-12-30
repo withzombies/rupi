@@ -2,7 +2,7 @@
 //! review must never replay the work it was reviewing.
 use super::*;
 
-pub(super) enum Decision {
+enum Decision {
     Recommend { action: String, reason: String },
     Stop(String),
     Yield,
@@ -35,18 +35,100 @@ fn parse(reply: Reply) -> Result<Decision> {
     }
 }
 
-impl Agent {
-    pub(super) async fn review(
-        &self,
-        history: &[Message],
-        objective: &str,
+pub(super) struct Reviewer<'a> {
+    agent: &'a Agent,
+    board: &'a Board,
+    objective: &'a str,
+    recommendations: HashSet<String>,
+}
+
+impl<'a> Reviewer<'a> {
+    pub fn for_run(agent: &'a Agent, run: &Run<'a>, objective: &'a str) -> Option<Self> {
+        (run.lead() && run.mode == Mode::Persistent).then(|| Self {
+            agent,
+            board: run.board,
+            objective,
+            recommendations: HashSet::new(),
+        })
+    }
+
+    /// Return the final answer, or let the lead handle new input or a
+    /// recommendation. A review never adds its own replies to history.
+    pub async fn after_answer(
+        &mut self,
+        history: &mut Vec<Message>,
         input: &overflow::TurnInput,
-        board: &Board,
-    ) -> Result<Decision> {
+        remaining: usize,
+    ) -> Result<Option<String>> {
+        let decision = self.decide(history, input).await;
+        if self.board.has_messages() {
+            return Ok(None);
+        }
+        let observer = &self.agent.observer;
+        let stop = match decision {
+            Ok(Decision::Recommend { action, reason }) => {
+                let normalized = action
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase();
+                if !self.recommendations.insert(normalized) {
+                    Ok(Some(format!(
+                        "Stopped on repeated recommendation: {action}"
+                    )))
+                } else if remaining <= 2 {
+                    // Reserve a work step and a report step after this answer.
+                    Ok(Some(format!(
+                        "Stopped at the step limit. Next recommendation: {action}"
+                    )))
+                } else {
+                    observer.event("lead", Event::Next(&action));
+                    history.push(Message::User(format!(
+                        "[Automatic follow-up for {}] {action}\nReason: {reason}\nExecute and verify within the original scope and permissions.",
+                        self.objective
+                    )));
+                    return Ok(None);
+                }
+            }
+            Ok(Decision::Yield) => Ok(None),
+            Ok(Decision::Stop(message)) => Ok(Some(message)),
+            Err(e) => Err(e),
+        };
+        // Never finish over an Enter accepted while deciding to stop.
+        if !self.board.seal_if_empty() {
+            return Ok(None);
+        }
+        // Write a single answer for the user, journal and resumed thread.
+        let answer = last_answer(history);
+        let note = stop.map_err(|cause| {
+            answer.push_str("\n[unreviewed · persistent review failed]");
+            cause.context(PartialAnswer {
+                answer: answer.clone(),
+                reason: "persistent review failed",
+            })
+        })?;
+        observer.event(
+            "lead",
+            Event::Stop(note.as_deref().unwrap_or("Continuing with queued chat")),
+        );
+        if let Some(note) = note {
+            answer.push('\n');
+            answer.push_str(&note);
+        }
+        Ok(Some(answer.clone()))
+    }
+
+    async fn decide(&self, history: &[Message], input: &overflow::TurnInput) -> Result<Decision> {
+        let Self {
+            agent,
+            board,
+            objective,
+            ..
+        } = self;
         // A review is decision-only. Either kind of user input can drop it
         // without cancelling a tool or losing the completed answer.
         let superseded =
-            || board.has_steering() || self.queued_turn.as_ref().is_some_and(|q| *q.borrow());
+            || board.has_steering() || agent.queued_turn.as_ref().is_some_and(|q| *q.borrow());
         if superseded() {
             return Ok(Decision::Yield);
         }
@@ -77,9 +159,9 @@ impl Agent {
         messages.push(Message::User(format!(
             "Original request: {objective}\nIf asked to keep going, what should the agent do next?"
         )));
-        self.observer.event("lead", Event::Review);
+        agent.observer.event("lead", Event::Review);
         for attempt in 0..=1 {
-            let access = match self.current_access() {
+            let access = match agent.current_access() {
                 Access::Read => "Read-only. No commands or edits.",
                 Access::Write => "File edits allowed. Bash unavailable.",
                 Access::Ask => "Edits and commands require approval.",
@@ -89,8 +171,8 @@ impl Agent {
                 "Review the last answer against the request and tool results. Check tests, paths, numbers and claims. Recommend one concrete action for a material gap. Respect scope and denied permissions. Stop if complete, blocked or repeating work. Call exactly one of recommend or stop. {access}"
             );
             let request = sdk::infer(
-                &*self.model,
-                &*self.observer,
+                &*agent.model,
+                &*agent.observer,
                 "review",
                 &instructions,
                 &messages,
@@ -102,7 +184,7 @@ impl Agent {
                 },
             );
             let queued = async {
-                let mut signal = self.queued_turn.clone()?;
+                let mut signal = agent.queued_turn.clone()?;
                 signal.wait_for(|pending| *pending).await.ok()?;
                 Some(())
             };
@@ -133,7 +215,7 @@ impl Agent {
                         && (e.is::<http::OutputLimit>() || e.is::<sdk::InvalidCall>()) => {}
                 Err(e) => return Err(e),
             }
-            self.observer.event(
+            agent.observer.event(
                 "lead",
                 Event::Next("Incomplete review. Retrying the review once."),
             );
@@ -141,4 +223,11 @@ impl Agent {
         }
         unreachable!()
     }
+}
+
+fn last_answer(history: &mut [Message]) -> &mut String {
+    let Some(Message::Assistant(reply)) = history.last_mut() else {
+        unreachable!("only completed lead answers are reviewed")
+    };
+    &mut reply.text
 }
