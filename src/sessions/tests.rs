@@ -11,22 +11,27 @@ fn target() -> Target {
         origin: "http://127.0.0.1:8000".into(),
     }
 }
-#[test]
-fn a_shell_start_is_distinct_from_an_observed_result() -> Result<()> {
+#[tokio::test(start_paused = true)]
+async fn a_shell_start_is_distinct_from_an_observed_result() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut journal = store(root.path());
     journal.begin(&target(), "check", Mode::Chat, 0, &Session::default())?;
     let recorder = journal.recorder();
     let workspace = rupi::tools::Workspace::new(root.path())?;
-    let (control, _pending) = workspace.prepare_bash("echo PRIVATE")?;
-    recorder.observe("lead", &Event::Shell(control))?;
-    let saved = journal.load("latest")?;
-    assert!(saved.turns[0].actions.is_empty());
-    let message = saved.turns[0].details().last().unwrap();
-    assert!(
-        message.ends_with("lead · shell started") && !message.contains("PRIVATE"),
-        "{message}"
-    );
+    for (timer, label) in [(None, "no timeout"), (Some(3600), "3600s left")] {
+        workspace.set_bash_timeout(timer)?;
+        let (control, _pending) = workspace.prepare_bash("echo PRIVATE")?;
+        recorder.observe("final-review", &Event::Shell(control.clone()))?;
+        control.set_remaining(45)?;
+        let saved = journal.load("latest")?;
+        assert!(saved.turns[0].actions.is_empty());
+        let message = saved.turns[0].details().last().unwrap();
+        assert!(
+            message.ends_with(&format!("final-review · shell started · {label} at launch"))
+                && !message.contains("PRIVATE"),
+            "{message}"
+        );
+    }
     assert!(journal.interrupt().is_empty());
     Ok(())
 }

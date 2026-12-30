@@ -77,7 +77,13 @@ impl Progress {
     pub(super) fn observe(&mut self, who: &str, event: &rupi::Event<'_>) -> Result<()> {
         use rupi::Event;
         let worker = match event {
-            Event::Shell(_) => return self.notice(who, Checkpoint::Activity, "shell started"),
+            Event::Shell(control) => {
+                return self.notice(
+                    who,
+                    Checkpoint::Activity,
+                    &format!("shell started · {} at launch", control.countdown()),
+                );
+            }
             Event::Start(_) => {
                 self.timing.failed.remove(who);
                 "worker started"

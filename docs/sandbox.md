@@ -64,6 +64,8 @@ Rupi stops remaining processes in the command's group when the shell exits, time
 
 A background helper holding a pipe open won't keep the shell tool waiting after a successful build. On a timeout or individual stop the model receives the reason and partial output. Verbose commands keep the beginning and end of the output so the final diagnostic survives. Completed changes stay on disk.
 
+When the most recent event in an unfinished turn is a foreground shell launch, `--show-session latest --verbose` shows the timer at launch. Use `/timeout` in the running terminal for the current timer, including any subsequent adjustments.
+
 If a worker’s foreground shell times out or you stop it, Rupi adds an interruption count and the most recent reason and elapsed time to its report for the lead. A later successful command leaves that note intact. The note excludes command text and output. Check that the final run covered the same tests after the last source change.
 
 ### Parallel Cargo tests
