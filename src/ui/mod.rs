@@ -125,7 +125,7 @@ struct Ui {
     last_prompt: String,
     images: Vec<Image>,
     import: Option<compose::Import>,
-    clipboard: clipboard::Clipboard,
+    clipboard: Box<dyn clipboard::Clipboard>,
     last_answer: String,
     partial_answer: String,
     partial_start: usize,
@@ -174,6 +174,7 @@ impl Ui {
         choice: Option<Choice>,
         mut list: Catalog,
         thinking: bool,
+        clipboard: Box<dyn clipboard::Clipboard>,
     ) -> Self {
         if let Some(selected) = &choice {
             model::remember(&mut list, selected);
@@ -186,7 +187,7 @@ impl Ui {
             last_prompt: String::new(),
             images: vec![],
             import: None,
-            clipboard: Default::default(),
+            clipboard,
             last_answer: String::new(),
             partial_answer: String::new(),
             partial_start: 0,
@@ -789,7 +790,7 @@ impl Ui {
             .split_once(char::is_whitespace)
             .map(|(c, a)| (c, a.trim()))
             .unwrap_or((s, ""));
-        if self.import_uploads(draft) {
+        if self.import_uploads(draft) || self.control_command(cmd, arg, input::Source::Composer) {
             return false;
         }
         match cmd {
@@ -804,9 +805,7 @@ impl Ui {
                     self.note(e.to_string(), GOLD)
                 }
             }
-            "/timeout" | "/kill" | "/bg" | "/jobs" | "/logs" => self.bash_command(cmd, arg),
             "/retry" => self.note("No model request in progress", GOLD),
-            "/limits" | "/tokens" | "/effort" => self.model_command(cmd, arg),
             "/vision" => {
                 if let Some(c) = &mut self.choice {
                     if c.vision.is_none() && arg == "on" {
@@ -905,7 +904,6 @@ impl Ui {
                     MINT,
                 );
             }
-            "/queue" => self.queue_command(arg),
             "/quit" | "/exit" | "/clear" | "/new" if arg == "discard" && self.queue.save => {
                 self.queue.save = false;
                 self.queue.dirty = true;

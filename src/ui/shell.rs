@@ -149,7 +149,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use view::tests::{render, ui};
+    use crate::ui::{testing::ui, view::tests::render};
 
     fn enter(ui: &mut Ui, text: &str) {
         ui.edit = editor(text);

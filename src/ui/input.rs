@@ -11,6 +11,33 @@ pub(super) fn editor(text: &str) -> TextArea<'static> {
     e.insert_str(text);
     e
 }
+/// Only the main editor owns folded pastes. Commands and answers are literal
+/// even when it happens to mention a marker in another draft.
+pub(super) enum Source {
+    Composer,
+    Literal,
+}
+impl Source {
+    pub(super) fn text(&self, pastes: &super::paste::Pastes, text: &str) -> String {
+        match self {
+            Self::Composer => pastes.expand(text),
+            Self::Literal => text.to_owned(),
+        }
+    }
+}
+
+/// Copy consumes the selection in ratatui-textarea. Use a snapshot so a
+/// second Ctrl-C cannot turn into cancellation or copy a different line.
+pub(super) fn selected_text(area: &TextArea<'_>) -> Option<String> {
+    let (start, end) = area.selection_range()?;
+    if start == end {
+        return None;
+    }
+    let mut snapshot = area.clone();
+    snapshot.copy();
+    Some(snapshot.yank_text())
+}
+
 /// An editable prompt must stay a prompt if submitted again. Quote command
 /// prefixes visibly, including the slash after leading whitespace. An extra
 /// backslash protects an existing escape when a message is recalled.
@@ -134,8 +161,8 @@ fn older_prompts_are_deduplicated_and_never_displace_the_draft() {
 
 #[cfg(test)]
 mod navigation {
-    use super::super::view::tests::{render, ui};
     use super::super::*;
+    use crate::ui::{testing::ui, view::tests::render};
 
     #[test]
     fn control_a_e_move_to_logical_line_edges_while_wrapped() {

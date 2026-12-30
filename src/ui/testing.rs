@@ -2,8 +2,40 @@
 use super::*;
 use tokio::sync::oneshot;
 
+#[derive(Default)]
+pub(super) struct MemoryClipboard(pub Option<clipboard::Content>);
+
+impl clipboard::Clipboard for MemoryClipboard {
+    fn copy(&mut self, text: &str) -> Result<&'static str> {
+        ensure!(!text.is_empty(), "nothing to copy");
+        self.0 = Some(clipboard::Content::Text(text.into()));
+        Ok("Copied")
+    }
+    fn paste(&mut self) -> Result<clipboard::Content> {
+        self.0.clone().context("empty test clipboard")
+    }
+}
+
+pub(super) fn ui() -> Ui {
+    let settings = Settings {
+        workspace: Workspace::new(".").unwrap(),
+        access: Access::Ask,
+        workers: 4,
+        max_steps: 8,
+        search: None,
+    };
+    Ui::new(
+        settings,
+        Mode::Chat,
+        None,
+        Catalog::default(),
+        false,
+        Box::<MemoryClipboard>::default(),
+    )
+}
+
 pub(super) fn ui_with_model() -> Ui {
-    let mut ui = view::tests::ui();
+    let mut ui = ui();
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();
     let choice = Choice {

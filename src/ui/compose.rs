@@ -189,12 +189,24 @@ impl Ui {
             _ => (),
         }
     }
+    fn focused_editor(&mut self) -> Option<(&mut TextArea<'static>, input::Source)> {
+        use input::Source::*;
+        if !self.commands.live().is_empty() {
+            return Some((&mut self.commands.live, Literal));
+        }
+        match self.panel {
+            Panel::None => Some((&mut self.edit, Composer)),
+            Panel::Question => Some((&mut self.answer, Literal)),
+            _ => None,
+        }
+    }
+
     pub(super) fn paste(&mut self) -> Result<()> {
         match self.clipboard.paste()? {
             Content::Text(s) => self.paste_text(&s),
             Content::Picture(image) => {
                 ensure!(
-                    self.panel == Panel::None,
+                    matches!(self.focused_editor(), Some((_, input::Source::Composer))),
                     "paste images into the main prompt"
                 );
                 self.vision()?;
@@ -215,15 +227,9 @@ impl Ui {
         };
         let text = match what {
             "selection" => {
-                let editor = if !self.commands.live().is_empty() {
-                    &mut self.commands.live
-                } else if self.panel == Panel::Question {
-                    &mut self.answer
-                } else {
-                    &mut self.edit
-                };
-                editor.copy();
-                self.pastes.expand(&editor.yank_text())
+                let (editor, source) = self.focused_editor().context("no editor focused")?;
+                let text = input::selected_text(editor).context("nothing selected")?;
+                source.text(&self.pastes, &text)
             }
             "draft" => self.pastes.expand(&self.edit.lines().join("\n")),
             "error" => self.last_error.clone(),
@@ -245,20 +251,14 @@ impl Ui {
         }
         let ctrl = k.modifiers.contains(Mod::CONTROL);
         let command = k.modifiers.contains(Mod::SUPER);
-        let selected = if !self.commands.live().is_empty() {
-            self.commands.live.selection_range().is_some()
-        } else {
-            match self.panel {
-                Panel::Question => self.answer.selection_range().is_some(),
-                Panel::None => self.edit.selection_range().is_some(),
-                _ => false,
-            }
-        };
+        let selected = self
+            .focused_editor()
+            .is_some_and(|(editor, _)| editor.selection_range().is_some());
         let action = match k.code {
             K::Char('v' | 'V') if ctrl || command => self.paste(),
             K::Char('c' | 'C') if (ctrl || command) && selected => self.copy("selection"),
             K::Char('y') if ctrl && self.panel == Panel::None => {
-                if self.can_restore && !selected {
+                if self.commands.live().is_empty() && self.can_restore && !selected {
                     self.can_restore = false;
                     self.edit.undo();
                     Ok(())
@@ -270,12 +270,8 @@ impl Ui {
                 self.copy("")
             }
             K::Char('a') if command => {
-                if !self.commands.live().is_empty() {
-                    self.commands.live.select_all()
-                } else if self.panel == Panel::Question {
-                    self.answer.select_all()
-                } else {
-                    self.edit.select_all()
+                if let Some((editor, _)) = self.focused_editor() {
+                    editor.select_all();
                 }
                 Ok(())
             }
@@ -290,8 +286,8 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::view::tests::{render, ui};
     use super::*;
+    use crate::ui::{testing::ui, view::tests::render};
 
     #[test]
     fn long_paste_is_one_edit_and_history_resolves_it_again() {
@@ -381,3 +377,84 @@ mod tests {
 
 #[cfg(test)]
 mod attachments;
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    fn copied(ui: &mut Ui) -> String {
+        let Content::Text(text) = ui.clipboard.paste().unwrap() else {
+            panic!("expected text")
+        };
+        text
+    }
+
+    #[test]
+    fn copy_and_paste_shortcuts_use_the_current_answer_and_respect_focus() {
+        let mut ui = testing::ui();
+        ui.last_answer = "previous answer".into();
+        ui.partial_answer = "now streaming λ".into();
+        ui.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
+        assert_eq!(copied(&mut ui), "now streaming λ");
+        ui.key(KeyEvent::new(K::Char('v'), Mod::CONTROL));
+        assert_eq!(ui.edit.lines(), ["now streaming λ"]);
+        ui.clear_draft();
+        ui.commands.set_live("/queue");
+        ui.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
+        assert!(ui.edit.is_empty());
+        ui.commands.set_live("");
+        ui.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
+        assert_eq!(ui.edit.lines(), ["now streaming λ"]);
+    }
+
+    #[tokio::test]
+    async fn repeated_copy_of_a_selection_does_not_cancel_the_active_turn() {
+        let mut ui = testing::ui_with_model();
+        ui.start("working", Mode::Chat);
+        ui.edit = editor("first\nλ雪");
+        ui.edit.select_all();
+        for _ in 0..2 {
+            ui.key(KeyEvent::new(K::Char('c'), Mod::CONTROL));
+            assert!(ui.busy());
+            assert_eq!(copied(&mut ui), "first\nλ雪");
+        }
+        ui.cancel();
+    }
+
+    #[test]
+    fn only_main_editor_selections_expand_folded_text() {
+        let mut ui = testing::ui();
+        let body = "my draft\n".repeat(200);
+        ui.paste_text(&body);
+        let marker = ui.edit.lines()[0].clone();
+        ui.edit.select_all();
+        ui.clipboard_key(KeyEvent::new(K::Char('c'), Mod::CONTROL));
+        assert_eq!(copied(&mut ui), body);
+        ui.panel = Panel::Question;
+        ui.answer = editor(&marker);
+        ui.answer.select_all();
+        ui.clipboard_key(KeyEvent::new(K::Char('c'), Mod::CONTROL));
+        assert_eq!(copied(&mut ui), marker);
+        ui.commands.set_live(&format!("/post {marker}"));
+        ui.commands.live.select_all();
+        ui.clipboard_key(KeyEvent::new(K::Char('c'), Mod::CONTROL));
+        assert_eq!(copied(&mut ui), format!("/post {marker}"));
+    }
+
+    #[test]
+    fn pasting_into_a_live_command_cannot_attach_an_image_to_a_different_draft() -> Result<()> {
+        let mut ui = testing::ui_with_model();
+        ui.submit("/vision on");
+        ui.clipboard = Box::new(testing::MemoryClipboard(Some(Content::Picture(
+            Image::new("image/png", b"example")?,
+        ))));
+        ui.commands.set_live("/queue edit 1 ");
+        ui.clipboard_key(KeyEvent::new(K::Char('v'), Mod::CONTROL));
+        assert!(ui.images.is_empty());
+        assert!(ui.hint.contains("main prompt"));
+        ui.commands.set_live("");
+        ui.clipboard_key(KeyEvent::new(K::Char('v'), Mod::CONTROL));
+        assert_eq!(ui.images.len(), 1);
+        Ok(())
+    }
+}

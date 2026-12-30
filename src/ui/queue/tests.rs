@@ -247,7 +247,7 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
 
 #[tokio::test]
 async fn error_and_failed_launch_preserve_queue_and_images() -> Result<()> {
-    let mut ui = view::tests::ui();
+    let mut ui = testing::ui();
     ui.job = Some(tokio::spawn(std::future::pending()));
     ui.images.push(Image::new("image/png", b"example")?);
     key(&mut ui, K::Enter, Mod::NONE);

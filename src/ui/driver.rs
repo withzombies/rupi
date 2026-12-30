@@ -78,7 +78,14 @@ pub(crate) async fn run(
     }: Startup,
 ) -> Result<()> {
     let mut screen = Screen::new()?;
-    let mut ui = Ui::new(settings, mode, choice, list, thinking);
+    let mut ui = Ui::new(
+        settings,
+        mode,
+        choice,
+        list,
+        thinking,
+        Box::<clipboard::SystemClipboard>::default(),
+    );
     ui.journal = journal;
     if let Some(saved) = saved {
         ui.restore(saved);

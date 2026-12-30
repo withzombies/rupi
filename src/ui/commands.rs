@@ -245,11 +245,10 @@ impl Ui {
         }
         if cmd == "/bg" {
             let ws = &self.settings.workspace;
-            let id = self.session.jobs.start(
-                ws.clone(),
-                &self.pastes.expand(arg),
-                ws.bash_limits().0 as usize,
-            )?;
+            let id = self
+                .session
+                .jobs
+                .start(ws.clone(), arg, ws.bash_limits().0 as usize)?;
             let scope = if ws.shell_sandbox() {
                 "sandbox"
             } else {
@@ -303,34 +302,32 @@ impl Ui {
         self.note(&msg, GOLD);
         self.hint = short(&msg, 100);
     }
+    pub(super) fn control_command(&mut self, cmd: &str, arg: &str, origin: input::Source) -> bool {
+        match cmd {
+            "/queue" => self.queue_command(arg, origin),
+            "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
+            "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
+            "/timeout" | "/kill" | "/jobs" | "/logs" => self.bash_command(cmd, arg),
+            _ => return false,
+        }
+        true
+    }
     fn live_submit(&mut self, cmd: &str) {
-        match cmd.trim() {
+        let s = cmd.trim();
+        let (name, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        if self.control_command(name, arg.trim(), input::Source::Literal) {
+            return;
+        }
+        match s {
             "/auto" | "/yolo" | "/ask" | "/read" => {
                 self.set_access(Access::from_str(&cmd.trim()[1..], true).unwrap())
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
-            s if s.split_whitespace().next() == Some("/queue") => self.queue_command(&s[6..]),
-            s if s.split_whitespace().next() == Some("/retry") => {
+            _ if name == "/retry" => {
                 self.hint = self
-                    .retry_model(s["/retry".len()..].trim())
+                    .retry_model(arg.trim())
                     .unwrap_or_else(|e| e.to_string());
-            }
-            s if matches!(
-                s.split_whitespace().next(),
-                Some("/limits" | "/effort" | "/tokens")
-            ) =>
-            {
-                let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-                self.model_command(cmd, arg.trim())
-            }
-            s if matches!(
-                s.split_whitespace().next(),
-                Some("/timeout" | "/kill" | "/jobs" | "/bg" | "/logs")
-            ) =>
-            {
-                let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-                self.bash_command(cmd, arg.trim())
             }
             "/post" => self.commands.set_live("/post "),
             s if s.starts_with("/post ") => {
@@ -522,7 +519,7 @@ fn fuzzy_and_live() {
 
 #[tokio::test]
 async fn retry_targets_one_live_inference_and_ignores_stale_handles() {
-    let mut ui = view::tests::ui();
+    let mut ui = testing::ui();
     ui.job = Some(tokio::spawn(std::future::pending()));
     let now = tokio::time::Instant::now();
     let (lead, mut lead_rx) = oneshot::channel();
@@ -549,7 +546,7 @@ async fn retry_targets_one_live_inference_and_ignores_stale_handles() {
 
 #[test]
 fn copy_buffer_excludes_discarded_text_but_keeps_the_previous_step() {
-    let mut ui = view::tests::ui();
+    let mut ui = testing::ui();
     let start = || Update::Inference(tokio::time::Instant::now(), oneshot::channel().0);
     ui.update("lead".into(), start());
     ui.update("lead".into(), Update::Text("Verified ✓\n".into(), false));
@@ -563,7 +560,7 @@ fn copy_buffer_excludes_discarded_text_but_keeps_the_previous_step() {
 
 #[tokio::test]
 async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
-    let mut ui = view::tests::ui();
+    let mut ui = testing::ui();
     let (tx, rx) = mpsc::unbounded_channel();
     ui.rx = rx;
     ui.job = Some(tokio::spawn(std::future::pending()));
@@ -723,7 +720,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
         }
     }
 
-    let mut ui = view::tests::ui();
+    let mut ui = testing::ui();
     let tmp = tempfile::tempdir().unwrap();
     ui.settings.workspace = Workspace::new(tmp.path()).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -805,5 +802,44 @@ async fn kill_before_background_task_first_poll() -> Result<()> {
     assert!(!dir.path().join("unwanted").exists());
     assert!(ui.session.jobs.status("#1")?.contains("stopped"));
     assert_eq!(ui.session.jobs.notifications().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn queue_edits_from_the_main_editor_keep_folded_pastes() {
+    let mut ui = testing::ui_with_model();
+    ui.restore_queue(vec![("old".into(), Mode::Chat)]);
+    ui.edit = editor("/queue edit 1 ");
+    let text = "long new prompt".repeat(200);
+    ui.paste_text(&text);
+    let command = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&command);
+    assert!(ui.queue.paused);
+    assert_eq!(ui.saved_queue().unwrap(), [(text, Mode::Chat)]);
+}
+
+#[tokio::test]
+async fn live_commands_cannot_expand_markers_owned_by_the_main_draft() -> Result<()> {
+    let mut ui = testing::ui_with_model();
+    let root = tempfile::tempdir()?;
+    ui.settings.workspace = Workspace::new(root.path())?;
+    ui.start("initial", Mode::Chat);
+    ui.edit = editor("later");
+    ui.queue_turn();
+    let draft = "draft-only".repeat(120);
+    ui.paste_text(&draft);
+    let marker = ui.edit.lines()[0].clone();
+    ui.live_submit(&format!("/queue edit 1 {marker}"));
+    assert_eq!(ui.pastes.expand(&ui.queue.items[0].draft), marker);
+    ui.live_submit(&format!("/bg printf '%s' '{marker}'"));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while ui.session.jobs.running() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(ui.session.jobs.status("#1")?.contains(&marker));
+    assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), draft);
+    ui.cancel();
     Ok(())
 }

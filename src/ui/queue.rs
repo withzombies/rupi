@@ -55,7 +55,7 @@ impl Ui {
             );
         }
     }
-    pub(super) fn queue_command(&mut self, arg: &str) {
+    pub(super) fn queue_command(&mut self, arg: &str, origin: input::Source) {
         use command::Action;
         match command::parse(arg, self.queue.items.len()) {
             Err(usage) => {
@@ -89,7 +89,7 @@ impl Ui {
                 self.queue.notify();
             }
             Ok(Action::Edit(index, text)) => {
-                self.queue.items[index].draft = self.pastes.fold(self.pastes.expand(text));
+                self.queue.items[index].draft = self.pastes.fold(origin.text(&self.pastes, text));
                 self.queue.notify();
             }
             Ok(Action::Show) => (),

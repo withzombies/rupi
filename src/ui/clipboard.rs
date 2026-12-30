@@ -156,20 +156,27 @@ fn terminal_copy(s: &str) -> Result<()> {
     out.flush()?;
     Ok(())
 }
+pub trait Clipboard {
+    fn copy(&mut self, text: &str) -> Result<&'static str>;
+    fn paste(&mut self) -> Result<Content>;
+}
 #[derive(Default)]
-pub struct Clipboard(Option<arboard::Clipboard>);
+pub struct SystemClipboard(Option<arboard::Clipboard>);
+#[derive(Clone)]
 pub enum Content {
     Text(String),
     Picture(Image),
 }
-impl Clipboard {
+impl SystemClipboard {
     fn local(&mut self) -> Result<&mut arboard::Clipboard> {
         if self.0.is_none() {
             self.0 = Some(arboard::Clipboard::new()?)
         }
         Ok(self.0.as_mut().unwrap())
     }
-    pub fn copy(&mut self, s: &str) -> Result<&'static str> {
+}
+impl Clipboard for SystemClipboard {
+    fn copy(&mut self, s: &str) -> Result<&'static str> {
         ensure!(!s.is_empty(), "nothing to copy");
         // A local Rex block can have both a Mac pasteboard and a connected
         // mobile client. Send to both. Never touch a remote host's clipboard.
@@ -183,7 +190,7 @@ impl Clipboard {
         }
         Ok("Copied")
     }
-    pub fn paste(&mut self) -> Result<Content> {
+    fn paste(&mut self) -> Result<Content> {
         ensure!(!remote(), "Use the terminal Paste key or composer");
         let c = self.local()?;
         if let Ok(pic) = c.get_image() {

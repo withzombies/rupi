@@ -1072,17 +1072,8 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::ui::testing::ui;
     use ratatui::backend::TestBackend;
-    pub(in crate::ui) fn ui() -> Ui {
-        let settings = Settings {
-            workspace: Workspace::new(".").unwrap(),
-            access: Access::Ask,
-            workers: 4,
-            max_steps: 8,
-            search: None,
-        };
-        Ui::new(settings, Mode::Chat, None, Catalog::default(), false)
-    }
     pub(in crate::ui) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| {
@@ -1264,8 +1255,9 @@ pub(super) mod tests {
 }
 #[cfg(test)]
 mod live_tests {
-    use super::tests::{render, ui};
+    use super::tests::render;
     use super::*;
+    use crate::ui::testing::ui;
     #[test]
     fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
         let mut u = ui();

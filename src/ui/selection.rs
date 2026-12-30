@@ -31,13 +31,9 @@ pub(super) struct Selection {
     back: (Panel, usize, usize),
 }
 impl Selection {
-    fn text(&mut self) -> String {
-        if self.area.selection_range().is_some_and(|(a, b)| a != b) {
-            self.area.copy();
-            self.area.yank_text()
-        } else {
-            self.area.lines()[self.area.cursor().0].clone()
-        }
+    fn text(&self) -> String {
+        input::selected_text(&self.area)
+            .unwrap_or_else(|| self.area.lines()[self.area.cursor().0].clone())
     }
 }
 
@@ -170,8 +166,8 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::view::tests::{render, ui};
     use super::*;
+    use crate::ui::{testing::ui, view::tests::render};
     #[test]
     fn copy_mode_freezes_logical_lines_and_supports_unicode_ranges() {
         let mut u = ui();
@@ -192,6 +188,11 @@ mod tests {
             selection.text(),
             "First\nλ雪 with a very long wrapped line of text"
         );
+        u.select_key(KeyEvent::new(K::Char('y'), Mod::NONE));
+        let clipboard::Content::Text(copied) = u.clipboard.paste().unwrap() else {
+            panic!("expected a copied transcript");
+        };
+        assert_eq!(copied, "First\nλ雪 with a very long wrapped line of text");
         u.select_key(KeyEvent::new(K::Char('q'), Mod::NONE));
         assert!(u.panel == Panel::None)
     }
