@@ -4,6 +4,8 @@ Start with the [live tests](../README.md#testing). They check file ownership, co
 
 ## Check the modes in one conversation
 
+For a quick check without a model, run `cargo test --locked --test http both_dialects_resume`. It drives four CLI launches through both OpenAI and Anthropic fixtures. A planning worker tries to write a file, a swarm worker writes a draft under auto, a persistent reviewer requests a revision and a resumed goal reads it back. The test checks each permission change on the wire and the actual files on disk.
+
 In a disposable checkout with a known bug, start `rupi --provider superalloy` and try the following turns. Substitute your own task and test command.
 
 ```text

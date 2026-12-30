@@ -795,6 +795,153 @@ async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
 }
 
 #[test]
+fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() {
+    for api in ["openai", "anthropic"] {
+        let say = |text: &str| {
+            if api == "openai" {
+                json!({"choices":[{"message":{"content":text}}]})
+            } else {
+                json!({"content":[{"type":"text","text":text}]})
+            }
+            .to_string()
+        };
+        let call = |id: &str, name: &str, args: Value| {
+            if api == "openai" {
+                json!({"choices":[{"message":{"tool_calls":[{"id":id,"function":{
+                    "name":name,"arguments":args.to_string()
+                }}]}}]})
+            } else {
+                json!({"content":[{"type":"tool_use","id":id,"name":name,"input":args}]})
+            }
+            .to_string()
+        };
+        let catalog = json!({"data":[{"id":"fixture"}],"has_more":false}).to_string();
+        // Limit the swarm to two steps so the lead waits for the report
+        // immediately after launch. This keeps HTTP request order deterministic.
+        let (base, handle) = server(vec![
+            catalog.clone(),
+            call("a", "subagent", json!({"name":"scout","task":"inspect"})),
+            call("b", "write", json!({"path":"forbidden","content":"no"})),
+            say("scouted"),
+            say("approved design"),
+            catalog.clone(),
+            call(
+                "c",
+                "subagent",
+                json!({"name":"writer","task":"make the file"}),
+            ),
+            call("d", "write", json!({"path":"answer","content":"draft"})),
+            say("wrote draft"),
+            say("integrated"),
+            catalog.clone(),
+            say("needs revision"),
+            call(
+                "e",
+                "recommend",
+                json!({"action":"revise answer","reason":"draft"}),
+            ),
+            call(
+                "f",
+                "edit",
+                json!({"path":"answer","edits":[{"oldText":"draft","newText":"final"}]}),
+            ),
+            say("revised"),
+            call(
+                "g",
+                "stop",
+                json!({"status":"complete","reason":"reviewed result"}),
+            ),
+            catalog,
+            call("h", "read", json!({"path":"answer"})),
+            call(
+                "i",
+                "finish_goal",
+                json!({"status":"complete","summary":"verified","evidence":"read final"}),
+            ),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let turn = |mode: &str, access: &str, prompt: &str| {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+            command
+                .current_dir(&root)
+                .args([
+                    "--base-url",
+                    &base,
+                    "--api",
+                    api,
+                    "--no-stream",
+                    "--session-dir",
+                ])
+                .arg(tmp.path().join("logs"))
+                .args([mode, "--access", access, "-p", prompt]);
+            if mode != "--plan" {
+                command.arg("--continue");
+            }
+            if mode == "--swarm" {
+                command.args(["--workers", "1", "--max-steps", "2"]);
+            }
+            let out = command.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{api} {mode}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(turn("--plan", "yolo", "initial requirement").contains("approved design"));
+        assert!(root.read_dir().unwrap().next().is_none());
+        assert!(turn("--swarm", "auto", "implement").contains("integrated"));
+        let file = root.join("answer");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "draft");
+        assert!(turn("--persistent", "auto", "finish").contains("reviewed result"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "final");
+        assert!(turn("--goal", "yolo", "verify").contains("read final"));
+
+        let requests = handle.join().unwrap();
+        let has_tool = |step: usize, name: &str| {
+            requests[step].1["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool.get("function").unwrap_or(tool)["name"] == name)
+        };
+        let messages = |step: usize| requests[step].1["messages"].to_string();
+        for step in [1, 2] {
+            // plan lead and scout
+            assert!(has_tool(step, "read"));
+            for name in ["write", "edit", "bash"] {
+                assert!(!has_tool(step, name));
+            }
+        }
+        assert!(messages(3).contains("unavailable"));
+        assert!(messages(4).contains("scouted"));
+        for step in [7, 13] {
+            // auto swarm writer and persistent lead
+            assert!(has_tool(step, "edit") && !has_tool(step, "bash"));
+        }
+        assert!(messages(9).contains("wrote draft"));
+        assert!(messages(13).contains("revise answer"));
+        assert!(has_tool(17, "bash") && has_tool(17, "finish_goal"));
+        let last = requests[18].1["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(last["content"].to_string().contains("final"));
+        for text in [
+            "initial requirement",
+            "approved design",
+            "integrated",
+            "reviewed result",
+        ] {
+            assert!(messages(18).contains(text), "{api} dropped {text}");
+        }
+    }
+}
+
+#[test]
 fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
     use std::process::Command;
     let (url, server) = server(vec![
