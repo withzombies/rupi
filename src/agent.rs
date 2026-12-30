@@ -57,6 +57,7 @@ pub struct Agent {
 #[derive(Default)]
 struct Board {
     pool: swarm::Pool,
+    inbox: Arc<swarm::Inbox>,
     todos: Mutex<Vec<Todo>>,
     posts: Mutex<Vec<Post>>,
     wake: tokio::sync::Notify,
@@ -306,10 +307,9 @@ impl Agent {
             cursor: 0,
         };
         let result = if mode == Mode::Swarm {
-            let (input, rx) = swarm::channel();
-            self.observer.event("lead", Event::Swarm(input));
+            self.observer.event("lead", Event::Swarm(board.input()));
             tokio::select! {
-                _=board.receive(self,rx)=>unreachable!("input lasts for the turn"),
+                _=board.receive(self)=>unreachable!("input lasts for the turn"),
                 result=self.turn(run,&mut history)=>result,
                 _=board.pool.drive(self,&board)=>unreachable!("pool runs until dropped"),
             }
@@ -377,6 +377,9 @@ impl Agent {
                     run.board.join_workers().await;
                 }
                 if run.mode == Mode::Swarm {
+                    // Once only the final report remains there is no step
+                    // available for another correction. Deliver queued posts.
+                    run.board.deliver(self, integrating && remaining == 1);
                     // A lead repeatedly requesting empty polls is waiting,
                     // not doing work. Park *between* calls without another
                     // inference. Any worker report or user post wakes it.
@@ -519,7 +522,18 @@ impl Agent {
                     if run.mode == Mode::Swarm {
                         // Messages may arrive during generation. Never finalize over an
                         // unread update or while another worker is still active.
-                        if !run.board.read(who, run.cursor).1.is_empty() {
+                        run.board.deliver(self, false);
+                        let (_, unread) = run.board.read(who, run.cursor);
+                        if !unread.is_empty() {
+                            if !run.lead() && remaining == 1 {
+                                history.push(Message::User(format!(
+                                    "[Swarm posts during final report]\n{unread}"
+                                )));
+                                return Ok(format!(
+                                    "{}\n[Posts arrived during the final step and remain unhandled.]",
+                                    reply.text
+                                ));
+                            }
                             continue;
                         }
                         if run.lead() && run.board.pool.active() {
@@ -531,6 +545,9 @@ impl Agent {
                                     run.board.pool.status()
                                 )));
                             }
+                            continue;
+                        }
+                        if run.lead() && !launching && !run.board.seal_if_empty() {
                             continue;
                         }
                     }

@@ -712,6 +712,108 @@ async fn user_can_steer_a_worker_and_sender_expires_with_the_swarm() {
     );
 }
 
+#[derive(Default)]
+struct LatePost(std::sync::Mutex<Option<SwarmInput>>);
+impl LatePost {
+    fn send(&self, name: &str, message: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .post(Some(name), message)
+    }
+}
+impl Observer for LatePost {
+    fn event(&self, _: &str, event: Event<'_>) {
+        if let Event::Swarm(input) = event {
+            *self.0.lock().unwrap() = Some(input);
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for LatePost {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent == "dev" {
+            return Ok(say("ready"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"probe"}]}),
+            ));
+        }
+        if !history.contains("Report: ready") {
+            return Ok(call("board", json!({"wait":2})));
+        }
+        if history.contains("user correction") {
+            return Ok(say("correction received"));
+        }
+        // No yield between queueing input and returning the candidate final
+        // answer. The user has been told the message was accepted.
+        self.send("lead", "user correction")?;
+        Ok(say("premature"))
+    }
+}
+#[tokio::test]
+async fn a_post_in_the_last_delta_is_processed_before_the_lead_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let late = Arc::new(LatePost::default());
+    a.workers = 1;
+    a.model = late.clone();
+    a.observer = late;
+    let mut s = Session::default();
+    let answer = a.run(&mut s, "go", Mode::Swarm).await.unwrap();
+    assert_eq!(answer, "correction received");
+    assert_eq!(s.posts.iter().filter(|p| p.from == "you").count(), 1);
+}
+
+struct LastStep(Arc<LatePost>);
+#[async_trait::async_trait]
+impl Model for LastStep {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "dev" {
+            if !r.tools.is_empty() {
+                return Ok(call("ls", json!({})));
+            }
+            self.0.send("dev", "also test the client")?;
+            tokio::task::yield_now().await;
+            return Ok(say("server verified"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"verify server"}]}),
+            ));
+        }
+        if !r.tools.is_empty() {
+            return Ok(call("board", json!({"wait":2})));
+        }
+        assert!(self.0.send("lead", "too late").is_err());
+        Ok(say("lead done"))
+    }
+}
+#[tokio::test]
+async fn late_guidance_preserves_the_worker_report_and_identifies_unhandled_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let late = Arc::new(LatePost::default());
+    a.workers = 1;
+    a.max_steps = 3;
+    a.model = Arc::new(LastStep(late.clone()));
+    a.observer = late;
+    let mut s = Session::default();
+    a.run(&mut s, "go", Mode::Swarm).await.unwrap();
+    let report = s.posts.iter().find(|p| p.from == "dev").unwrap();
+    assert!(
+        report.message.contains("server verified") && report.message.contains("unhandled"),
+        "{report:?}"
+    );
+    assert!(s.posts.iter().any(|p| p.message == "also test the client"));
+}
+
 struct Inspect;
 #[async_trait::async_trait]
 impl Model for Inspect {

@@ -3,35 +3,72 @@
 use super::*;
 use futures_util::stream::FuturesUnordered;
 use std::collections::{BTreeMap, VecDeque};
-use tokio::sync::mpsc;
+use std::sync::Weak;
+
+#[derive(Default)]
+pub(super) struct Inbox {
+    pending: Mutex<Pending>,
+    wake: tokio::sync::Notify,
+}
+#[derive(Default)]
+struct Pending {
+    posts: Vec<Post>,
+    closed: bool,
+}
 
 /// A bounded input for a single swarm turn, provided via [Event::Swarm].
 /// Posts are delivered between model steps. Dropping this handle leaves the
 /// team running. Closing the turn invalidates every copy.
 #[derive(Clone)]
-pub struct SwarmInput(mpsc::Sender<Post>);
+pub struct SwarmInput(Weak<Inbox>);
 impl SwarmInput {
     pub fn post(&self, to: Option<&str>, message: &str) -> Result<()> {
         ensure!(
             !message.trim().is_empty() && message.len() <= 4096,
             "expected a post of 1–4096 bytes"
         );
-        self.0
-            .try_send(Post {
-                from: "you".into(),
-                to: to.map(str::to_owned),
-                message: message.into(),
-            })
-            .map_err(|e| anyhow::anyhow!("swarm could not queue post: {e}"))
+        let inbox = self
+            .0
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("swarm ended"))?;
+        let mut pending = inbox.pending.lock().unwrap();
+        ensure!(!pending.closed, "swarm is giving its final report");
+        ensure!(pending.posts.len() < 16, "swarm message queue full");
+        pending.posts.push(Post {
+            from: "you".into(),
+            to: to.map(str::to_owned),
+            message: message.into(),
+        });
+        inbox.wake.notify_one();
+        Ok(())
     }
 }
-pub(super) fn channel() -> (SwarmInput, mpsc::Receiver<Post>) {
-    let (tx, rx) = mpsc::channel(16);
-    (SwarmInput(tx), rx)
-}
 impl Board {
-    pub(super) async fn receive(&self, agent: &Agent, mut rx: mpsc::Receiver<Post>) {
-        while let Some(p) = rx.recv().await {
+    pub(super) fn input(&self) -> SwarmInput {
+        SwarmInput(Arc::downgrade(&self.inbox))
+    }
+    pub(super) async fn receive(&self, agent: &Agent) {
+        loop {
+            self.inbox.wake.notified().await;
+            self.deliver(agent, false);
+        }
+    }
+    // The model future can complete before the input future gets polled.
+    // Synchronize the last delivery with senders before accepting an answer.
+    pub(super) fn seal_if_empty(&self) -> bool {
+        let mut pending = self.inbox.pending.lock().unwrap();
+        if pending.posts.is_empty() {
+            pending.closed = true;
+        }
+        pending.closed
+    }
+    pub(super) fn deliver(&self, agent: &Agent, close: bool) {
+        let posts = {
+            let mut pending = self.inbox.pending.lock().unwrap();
+            pending.closed |= close;
+            std::mem::take(&mut pending.posts)
+        };
+        for p in posts {
             if let Some(name) = &p.to
                 && name != "lead"
                 && !self.pool.is_active(name)
@@ -45,8 +82,6 @@ impl Board {
             agent.observer.event("you", Event::Post(&p));
             self.post(p);
         }
-        // The observer can ignore the sender, in particular in print mode.
-        std::future::pending().await
     }
 }
 
