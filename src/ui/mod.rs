@@ -17,6 +17,9 @@ mod queue;
 mod resume;
 mod selection;
 mod shell;
+mod suggest;
+mod task;
+use task::Task;
 #[cfg(test)]
 mod testing;
 mod turn;
@@ -36,7 +39,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::sync::mpsc;
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
 use crate::activity::{short, summary};
@@ -1048,7 +1051,7 @@ impl Ui {
                     _ => self.edit.delete_word(),
                 };
             }
-            K::Char('d') if ctrl && !self.busy() && self.edit.lines().join("").is_empty() => {
+            K::Char('d') if ctrl && !self.busy() && self.edit.is_empty() => {
                 return Some("/quit".into());
             }
             K::Backspace if self.pastes.backspace(&mut self.edit) => self.can_restore = false,
@@ -1119,7 +1122,7 @@ impl Ui {
                 self.recall_prompt(false);
             }
             K::Esc => self.clear_draft(),
-            K::Tab if self.edit.lines().join("").is_empty() && !self.commands.next.is_empty() => {
+            K::Tab if self.edit.is_empty() && self.commands.next.text().is_some() => {
                 self.accept_suggestion()
             }
             K::Tab => self.complete(),

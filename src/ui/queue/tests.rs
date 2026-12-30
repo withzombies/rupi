@@ -105,10 +105,10 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
     model.complete(&mut ui, "integrated").await;
     assert_eq!(ui.mode(), Mode::Chat);
     assert_eq!(ui.last_prompt, long);
-    assert!(ui.commands.task.is_none());
+    assert!(!ui.commands.next.pending());
     model.complete(&mut ui, "tested").await;
     assert_eq!(ui.last_prompt, "then document it");
-    assert!(ui.commands.task.is_none());
+    assert!(!ui.commands.next.pending());
     ui.commands.suggest = false;
     model.complete(&mut ui, "documented").await;
     assert!(!ui.busy());

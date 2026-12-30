@@ -62,7 +62,7 @@ impl Staged {
 }
 
 pub(super) struct Running {
-    task: JoinHandle<Result<String>>,
+    task: Task<Result<String>>,
     control: tools::ShellControl,
     pub sharing: Sharing,
 }
@@ -74,13 +74,6 @@ impl Running {
 
     pub fn stop(&self) {
         self.control.cancel();
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // A detached JoinHandle would let a command outlive /new or /quit.
-        self.task.abort();
     }
 }
 
@@ -130,7 +123,7 @@ impl Ui {
         };
         self.edit = editor("");
         self.note(format!("  {draft}  · {scope} · {}", sharing.label()), LILAC);
-        let task = tokio::spawn(async move {
+        let task = Task::spawn(async move {
             let result = run.await;
             if let Some(tx) = shared {
                 let (status, output) = match &result {
@@ -151,15 +144,14 @@ impl Ui {
     }
 
     pub(super) async fn poll_command(&mut self) {
-        if !self
-            .user_shell
-            .as_ref()
-            .is_some_and(|run| run.task.is_finished())
-        {
+        let Some(run) = &mut self.user_shell else {
             return;
-        }
-        let mut run = self.user_shell.take().unwrap();
-        match (&mut run.task).await {
+        };
+        let Some(result) = run.task.try_join().await else {
+            return;
+        };
+        self.user_shell = None;
+        match result {
             Ok(Ok(output)) if output.is_empty() => self.note("  ✓ exit 0", MINT),
             Ok(Ok(output)) => self.note(output, Color::Reset),
             Ok(Err(error)) => self.note(format!("  ! {error:#}"), Color::LightRed),

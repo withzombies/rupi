@@ -22,16 +22,10 @@ impl Ui {
         {
             self.update(who, u)
         }
-        if self.commands.task.as_ref().is_some_and(|t| t.is_finished())
-            && let Ok(Ok(s)) = self.commands.task.take().unwrap().await
-        {
-            self.commands.next = s
-        }
-        if self
-            .run
-            .as_ref()
-            .is_some_and(|run| run.updates.is_closed() && run.updates.is_empty())
-        {
+        self.commands.next.poll().await;
+        if self.run.as_ref().is_some_and(|run| {
+            (run.task.is_finished() || run.updates.is_closed()) && run.updates.is_empty()
+        }) {
             self.cancel();
             self.note("Agent stopped unexpectedly", GOLD)
         }
@@ -42,7 +36,7 @@ impl Ui {
         self.sync_queue();
         if self.busy() || self.user_shell.is_some() || watching_jobs {
             Some(Duration::from_millis(50))
-        } else if self.commands.task.is_some() {
+        } else if self.commands.next.pending() {
             Some(Duration::from_millis(200))
         } else {
             None
@@ -132,11 +126,10 @@ pub(crate) async fn run(
             ratatui::style::Style::default()
         });
         ui.edit
-            .set_placeholder_text(if ui.commands.next.is_empty() {
-                "Ask rupi or type /help".to_owned()
-            } else {
-                format!("Tab › {}", ui.commands.next)
-            });
+            .set_placeholder_text(ui.commands.next.text().map_or_else(
+                || "Ask rupi or type /help".to_owned(),
+                |text| format!("Tab › {text}"),
+            ));
         // No idle refreshes. Some terminal clients abandon the user's drag
         // selection on any output, including an unchanged cursor reset.
         if pending.is_empty() {

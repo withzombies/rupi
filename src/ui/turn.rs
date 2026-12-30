@@ -7,19 +7,12 @@ use tokio::sync::watch;
 /// closes the update stream, including any buffered completion messages.
 pub(super) struct Running {
     pub purpose: Purpose,
-    pub task: JoinHandle<()>,
+    pub task: Task<()>,
     pub updates: mpsc::UnboundedReceiver<(String, Update)>,
     pub access: watch::Sender<Access>,
     pub model: watch::Sender<Choice>,
     pub lead: Option<LeadInput>,
     pub swarm: Option<SwarmInput>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // Dropping a bare JoinHandle would detach the agent.
-        self.task.abort();
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,7 +278,7 @@ impl Ui {
         if capture {
             self.changes.clear();
         }
-        let task = tokio::spawn(async move {
+        let task = Task::spawn(async move {
             let mut before = None;
             let prepare = async {
                 let mut staged = context.resolve().await;

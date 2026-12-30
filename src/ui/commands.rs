@@ -98,8 +98,7 @@ pub(super) struct Commands {
     pub live: TextArea<'static>,
     pub selected: usize,
     pub suggest: bool,
-    pub next: String,
-    pub task: Option<JoinHandle<Result<String>>>,
+    pub next: suggest::Suggestion,
 }
 impl Commands {
     pub fn live(&self) -> &str {
@@ -111,46 +110,10 @@ impl Commands {
         self.selected = 0;
     }
     pub fn clear_next(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort()
-        }
-        self.next.clear();
+        self.next = Default::default();
     }
 }
 impl Ui {
-    pub(super) fn suggest(&mut self) {
-        self.commands.clear_next();
-        if !self.commands.suggest || self.last_answer.is_empty() {
-            return;
-        }
-        let Some(c) = &self.choice else { return };
-        let mut choice = c.clone();
-        choice.endpoint.max_tokens = choice.endpoint.max_tokens.min(160);
-        let model = (self.model_for)(&choice);
-        let last = short(&self.last_answer, 1800);
-        let prompt = short(&self.last_prompt, 600);
-        self.commands.task = Some(tokio::spawn(async move {
-            let mut d = sdk::Driver::new(
-                model,
-                "Suggest a natural, useful next user prompt. Reply with one short sentence only, no formatting or slash commands. Do not perform the task.",
-            );
-            d.user(format!("Previous user request: {prompt}\nAnswer: {last}"))?;
-            let reply = d.step().await?;
-            let s = clean(&reply.text).trim().trim_matches('"').to_owned();
-            ensure!(
-                !s.is_empty() && !s.starts_with(['/', '!']) && !s.contains('\n') && s.len() <= 512,
-                "no usable suggestion"
-            );
-            Ok(s)
-        }))
-    }
-    pub fn accept_suggestion(&mut self) {
-        if self.commands.next.is_empty() {
-            self.hint = "No suggestion yet · /suggest on".into()
-        } else {
-            self.edit = editor(&std::mem::take(&mut self.commands.next))
-        }
-    }
     pub(super) fn prune_prompts(&mut self) {
         let stale = self.inputs.front().is_some_and(|p| p.answer.is_closed());
         self.inputs.retain(|p| !p.answer.is_closed());

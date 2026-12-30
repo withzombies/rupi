@@ -100,7 +100,7 @@ pub(super) fn mark_busy(ui: &mut Ui, mode: Mode) -> bridge::Channel {
     let alive = tx.clone();
     ui.run = Some(turn::Running {
         purpose: turn::Purpose::Prompt(mode),
-        task: tokio::spawn(async move { alive.closed().await }),
+        task: Task::spawn(async move { alive.closed().await }),
         updates,
         access: tokio::sync::watch::channel(ui.settings.access).0,
         model: tokio::sync::watch::channel(choice()).0,
@@ -129,6 +129,12 @@ pub(super) struct Inference {
     reply: oneshot::Sender<Result<Reply>>,
 }
 impl Inference {
+    pub(super) async fn cancelled(&mut self) {
+        tokio::time::timeout(Duration::from_secs(1), self.reply.closed())
+            .await
+            .expect("a detached request kept running");
+    }
+
     pub fn fail(self, message: &str) {
         self.reply
             .send(Err(anyhow::anyhow!("{message}")))
@@ -217,6 +223,27 @@ fn script(ui: &mut Ui) -> Script {
 }
 
 impl Script {
+    pub(super) async fn suggestion_request(&mut self) -> Inference {
+        let request = tokio::time::timeout(Duration::from_secs(5), self.0.recv())
+            .await
+            .expect("suggestion did not start")
+            .expect("suggestion provider closed");
+        assert!(request.tools.is_empty());
+        assert!(request.users[0].contains("Previous user request"));
+        request
+    }
+
+    pub(super) async fn suggest(&mut self, ui: &mut Ui, reply: &str) {
+        self.suggestion_request().await.answer(reply);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ui.tick().await.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("suggestion did not settle");
+    }
+
     async fn pump_until(&mut self, ui: &mut Ui, ready: impl Fn(&Ui) -> bool) -> Option<Inference> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -342,8 +369,6 @@ async fn dropping_the_terminal_cancels_the_current_model_request() -> Result<()>
     ui.submit("/plan design an endpoint");
     let mut pending = model.next(&mut ui).await;
     drop(ui);
-    tokio::time::timeout(Duration::from_secs(1), pending.reply.closed())
-        .await
-        .expect("a detached turn kept running after the terminal closed");
+    pending.cancelled().await;
     Ok(())
 }
