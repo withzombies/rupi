@@ -599,26 +599,16 @@ impl Ui {
         if s.is_empty() {
             return false;
         }
-        let (cmd, arg) = s
-            .split_once(char::is_whitespace)
-            .map(|(c, a)| (c, a.trim()))
-            .unwrap_or((s, ""));
+        let (cmd, arg) = commands::split(s);
         if self.import_uploads(draft) || self.control_command(cmd, arg, input::Source::Composer) {
             return false;
         }
         match cmd {
-            "/select" => self.select_output(),
-            "/copy" => {
-                if let Err(e) = self.copy(arg) {
-                    self.note(e.to_string(), GOLD)
-                }
-            }
             "/paste" => {
                 if let Err(e) = self.paste() {
                     self.note(e.to_string(), GOLD)
                 }
             }
-            "/retry" => self.note("No model request in progress", GOLD),
             "/vision" => {
                 if let Some(c) = &mut self.choice {
                     if c.vision.is_none() && arg == "on" {
@@ -657,11 +647,11 @@ impl Ui {
                 }
             }
             "/suggest" => {
-                self.commands.suggest = match arg {
-                    "on" => true,
-                    "off" => false,
-                    _ => !self.commands.suggest,
+                let Some(enabled) = commands::toggle(self.commands.suggest, arg) else {
+                    self.note("Use /suggest [on|off]", GOLD);
+                    return false;
                 };
+                self.commands.suggest = enabled;
                 self.suggest();
                 self.hint = if self.commands.suggest {
                     "Suggestions on"
@@ -713,54 +703,12 @@ impl Ui {
                     MINT,
                 );
             }
-            "/quit" | "/exit" | "/clear" | "/new" if arg == "discard" && self.queue.save => {
-                self.queue.set_recovery(false);
-                if self.sync_queue() {
-                    if matches!(cmd, "/quit" | "/exit") {
-                        return true;
-                    }
-                    self.clear();
-                }
-            }
-            "/quit" | "/exit"
-                if self.queue.save
-                    && self
-                        .saved_queue()
-                        .is_some_and(|v| v.len() == self.queue.items.len()) =>
-            {
-                return self.sync_queue();
-            }
-            "/quit" | "/exit" | "/new" | "/clear"
-                if !self.queue.items.is_empty() && arg != "discard" =>
-            {
-                self.note(
-                    format!("Waiting prompts · /queue to inspect or {cmd} discard to proceed"),
-                    GOLD,
-                )
-            }
-            "/quit" | "/exit" => return true,
-            "/" | "/help" => self.open(Panel::Help),
-            "/clear" | "/new" => {
-                self.clear();
-                self.note("New conversation", MINT);
-            }
+            "/quit" | "/exit" | "/new" | "/clear" => return self.leave_session(cmd, arg),
             "/sessions" | "/resume" | "/restart" => {
                 if let Err(e) = self.session_command(cmd, arg) {
                     self.note(format!("{e:#}"), GOLD);
                 }
             }
-            "/thinking" => {
-                self.thinking = match arg {
-                    "on" => true,
-                    "off" => false,
-                    _ => !self.thinking,
-                }
-            }
-            "/agents" => self.open(Panel::Agents),
-            "/board" => self.open(Panel::Board),
-            "/post" => self.note("Start /swarm to post", GOLD),
-            "/swarm" if arg == "board" => self.open(Panel::Board),
-            "/todo" => self.open(Panel::Todos),
             "/history" => self.open(Panel::History),
             "/sandbox" => {
                 let ws = &mut self.settings.workspace;
@@ -799,10 +747,6 @@ impl Ui {
                 }
                 self.open(Panel::Sandbox)
             }
-            "/access" => match Access::from_str(arg, true) {
-                Ok(a) => self.set_access(a),
-                Err(_) => self.note("Choose read, ask, auto or yolo", GOLD),
-            },
             "/model" | "/models" => {
                 if arg.is_empty() {
                     self.open(Panel::Models)
@@ -819,12 +763,6 @@ impl Ui {
                         }
                         Err(e) => self.note(e.to_string(), GOLD),
                     }
-                }
-            }
-            "/auto" | "/yolo" | "/ask" | "/read" => {
-                self.set_access(Access::from_str(&cmd[1..], true).unwrap());
-                if self.default_mode == Mode::Plan {
-                    self.default_mode = Mode::Chat
                 }
             }
             _ if let Some(name) = cmd.strip_prefix('/')
@@ -1112,22 +1050,6 @@ impl Ui {
             }
             K::Char('d') if ctrl && !self.busy() && self.edit.lines().join("").is_empty() => {
                 return Some("/quit".into());
-            }
-            K::BackTab => {
-                if self.default_mode == Mode::Plan {
-                    self.default_mode = Mode::Chat;
-                    self.settings.access = Access::Ask
-                } else {
-                    match self.settings.access {
-                        Access::Read => self.settings.access = Access::Ask,
-                        Access::Ask => self.settings.access = Access::Write,
-                        Access::Write => self.settings.access = Access::All,
-                        Access::All => {
-                            self.default_mode = Mode::Plan;
-                            self.settings.access = Access::Ask
-                        }
-                    }
-                }
             }
             K::Backspace if self.pastes.backspace(&mut self.edit) => self.can_restore = false,
             K::Backspace if self.edit.lines().join("\n").is_empty() && !self.images.is_empty() => {

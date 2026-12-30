@@ -1,0 +1,122 @@
+//! Commands shared by the main editor and the live command line.
+use super::*;
+
+pub(in crate::ui) fn split(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    let (name, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    match (name, arg.trim()) {
+        ("/", "") => ("/help", ""),
+        ("/swarm", "board") => ("/board", ""),
+        pair => pair,
+    }
+}
+
+pub(in crate::ui) fn toggle(current: bool, arg: &str) -> Option<bool> {
+    match arg {
+        "on" => Some(true),
+        "off" => Some(false),
+        "" => Some(!current),
+        _ => None,
+    }
+}
+
+impl Ui {
+    pub(in crate::ui) fn set_access(&mut self, access: Access) {
+        if let Some(run) = &self.run {
+            if run.purpose.mode() == Mode::Plan {
+                self.hint = "Plan remains read-only".into();
+                return;
+            }
+            run.access.send_if_modified(|a| {
+                let changed = *a != access;
+                *a = access;
+                changed
+            });
+        } else {
+            self.leave_plan();
+        }
+        self.settings.access = access;
+    }
+
+    pub(super) fn cycle_access(&mut self) {
+        let next = match self.settings.access {
+            _ if !self.busy() && self.default_mode == Mode::Plan => Access::Ask,
+            Access::Read => Access::Ask,
+            Access::Ask => Access::Write,
+            Access::Write => Access::All,
+            Access::All if self.busy() => Access::Read,
+            Access::All => {
+                self.default_mode = Mode::Plan;
+                self.settings.access = Access::Ask;
+                return;
+            }
+        };
+        self.set_access(next);
+    }
+
+    fn control_error(&mut self, message: impl Into<String>) {
+        if self.busy() {
+            self.hint = message.into();
+        } else {
+            self.note(message, GOLD);
+        }
+    }
+
+    pub(in crate::ui) fn control_command(
+        &mut self,
+        cmd: &str,
+        arg: &str,
+        origin: input::Source,
+    ) -> bool {
+        match cmd {
+            "/queue" => self.queue_command(arg, origin),
+            "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
+            "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
+            "/timeout" | "/kill" | "/jobs" | "/logs" => self.bash_command(cmd, arg),
+            "/access" => match Access::from_str(arg, true) {
+                Ok(access) => self.set_access(access),
+                Err(_) => self.control_error("Choose read, ask, auto or yolo"),
+            },
+            "/ask" | "/auto" | "/read" | "/yolo" if arg.is_empty() => {
+                self.set_access(Access::from_str(&cmd[1..], false).unwrap());
+            }
+            "/thinking" => match toggle(self.thinking, arg) {
+                Some(enabled) => self.thinking = enabled,
+                None => self.control_error("Use /thinking [on|off]"),
+            },
+            "/retry" => {
+                self.hint = self.retry_model(arg).unwrap_or_else(|e| e.to_string());
+            }
+            "/copy" => {
+                if let Err(e) = self.copy(arg) {
+                    self.control_error(e.to_string());
+                }
+            }
+            "/post" if !self.busy() => self.note("Start /swarm to post", GOLD),
+            "/post" if arg.is_empty() => self.commands.set_live("/post "),
+            "/post" => {
+                if let Err(e) = self.send_post(arg) {
+                    self.commands.set_live(&format!("/post {arg}"));
+                    self.hint = e.to_string();
+                }
+            }
+            _ if !arg.is_empty() => return false,
+            "/stop" if self.busy() => self.cancel(),
+            _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
+            "/select" => self.select_output(),
+            "/agents" => self.open(Panel::Agents),
+            "/board" => self.open(Panel::Board),
+            "/todo" => self.open(Panel::Todos),
+            "/help" => self.open(Panel::Help),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn live_submit(&mut self, text: &str) {
+        let (name, arg) = split(text);
+        if !self.control_command(name, arg, input::Source::Literal) {
+            self.hint = "Unknown or unavailable command · /help".into();
+        }
+    }
+}

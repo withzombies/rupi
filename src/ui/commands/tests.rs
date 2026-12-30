@@ -322,3 +322,94 @@ async fn live_commands_cannot_expand_markers_owned_by_the_main_draft() -> Result
     ui.cancel();
     Ok(())
 }
+
+#[tokio::test]
+async fn permissions_and_thinking_use_the_same_syntax_idle_and_during_work() {
+    for live in [false, true] {
+        let mut ui = testing::ui();
+        if live {
+            testing::mark_busy(&mut ui, Mode::Chat);
+        }
+        let enter = |u: &mut Ui, text: &str| {
+            if live {
+                u.commands.set_live(text);
+                testing::key(u, K::Enter, Mod::NONE);
+            } else {
+                assert!(!u.submit(text));
+            }
+        };
+        for bad in [
+            "/yolo typo",
+            "/auto nope",
+            "/read extra",
+            "/access all typo",
+        ] {
+            enter(&mut ui, bad);
+            assert_eq!(ui.settings.access, Access::Ask, "{bad}, live={live}");
+        }
+        for (text, expected) in [
+            ("/access   auto ", Access::Write),
+            ("/read", Access::Read),
+            ("/access ASK", Access::Ask),
+            ("/yolo", Access::All),
+            ("/access write", Access::Write),
+        ] {
+            enter(&mut ui, text);
+            assert_eq!(ui.settings.access, expected, "{text}, live={live}");
+        }
+        for (command, expected) in [
+            ("/thinking on", true),
+            ("/thinking on", true),
+            ("/thinking off", false),
+            ("/thinking", true),
+            ("/thinking typo", true),
+        ] {
+            enter(&mut ui, command);
+            assert_eq!(ui.thinking, expected, "{command}, live={live}");
+        }
+        assert_eq!(ui.busy(), live);
+    }
+}
+
+#[test]
+fn malformed_settings_and_session_commands_cannot_discard_state_or_enable_features() {
+    let mut ui = testing::ui();
+    ui.last_answer = "important".into();
+    for command in [
+        "/clear no",
+        "/new session",
+        "/quit later",
+        "/exit now",
+        "/suggest yes",
+    ] {
+        assert!(!ui.submit(command), "{command}");
+        assert_eq!(ui.last_answer, "important", "{command}");
+        assert!(!ui.commands.suggest, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn shift_tab_respects_the_running_mode_and_never_unlocks_a_plan() {
+    let mut ui = testing::ui();
+    let cycle = |u: &mut Ui| testing::key(u, K::BackTab, Mod::SHIFT);
+    for (mode, access) in [
+        (Mode::Chat, Access::Write),
+        (Mode::Chat, Access::All),
+        (Mode::Plan, Access::Ask),
+        (Mode::Chat, Access::Ask),
+    ] {
+        cycle(&mut ui);
+        assert_eq!((ui.mode(), ui.settings.access), (mode, access));
+    }
+    testing::mark_busy(&mut ui, Mode::Swarm);
+    let rx = ui.run.as_ref().unwrap().access.subscribe();
+    for access in [Access::Write, Access::All, Access::Read, Access::Ask] {
+        cycle(&mut ui);
+        assert_eq!((ui.mode(), *rx.borrow()), (Mode::Swarm, access));
+    }
+    ui.cancel();
+    testing::mark_busy(&mut ui, Mode::Plan);
+    cycle(&mut ui);
+    ui.live_submit("/access yolo");
+    assert_eq!((ui.mode(), ui.settings.access), (Mode::Plan, Access::Ask));
+}

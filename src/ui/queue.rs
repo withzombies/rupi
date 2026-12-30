@@ -8,12 +8,45 @@ mod schedule;
 pub(super) use schedule::{Next, TurnQueue};
 
 impl Ui {
+    pub(super) fn leave_session(&mut self, cmd: &str, arg: &str) -> bool {
+        let quit = matches!(cmd, "/quit" | "/exit");
+        match arg {
+            "discard" if self.queue.save => {
+                self.queue.set_recovery(false);
+                if !self.sync_queue() {
+                    return false;
+                }
+            }
+            "discard" => (),
+            "" if quit && self.queue.save && self.queue.items.iter().all(Turn::can_save) => {
+                return self.sync_queue();
+            }
+            "" if !self.queue.items.is_empty() => {
+                self.note(
+                    format!("Waiting prompts · /queue to inspect or {cmd} discard to proceed"),
+                    GOLD,
+                );
+                return false;
+            }
+            "" => (),
+            _ => {
+                self.note(format!("Use {cmd} or {cmd} discard"), GOLD);
+                return false;
+            }
+        }
+        if !quit {
+            self.clear();
+            self.note("New conversation", MINT);
+        }
+        quit
+    }
+
     pub(super) fn saved_queue(&self) -> Option<Vec<(String, Mode)>> {
         self.queue.save.then(|| {
             self.queue
                 .items
                 .iter()
-                .filter(|t| t.images.is_empty() && t.staged.len() == 0)
+                .filter(|turn| turn.can_save())
                 .map(|t| (self.pastes.expand(&t.draft), t.purpose.mode()))
                 .collect()
         })

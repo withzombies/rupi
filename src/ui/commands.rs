@@ -1,5 +1,7 @@
 use super::*;
+mod control;
 use anyhow::Context;
+pub(super) use control::{split, toggle};
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
@@ -12,6 +14,7 @@ const ALWAYS: &[Entry] = &[
     ("/auto", "Allow file changes"),
     ("/yolo", "Allow Bash without approval"),
     ("/read", "Inspect only"),
+    ("/access", "Set permissions"),
     ("/agents", "Browse workers"),
     ("/board", "Swarm posts"),
     ("/post", "Message the swarm"),
@@ -62,7 +65,6 @@ const IDLE: &[Entry] = &[
     ("/restart", "Reload current or latest"),
     ("/new", "New conversation"),
     ("/clear", "Clear session"),
-    ("/access", "Set permissions"),
     ("/quit", "Exit"),
 ];
 
@@ -147,23 +149,6 @@ impl Ui {
             self.hint = "No suggestion yet · /suggest on".into()
         } else {
             self.edit = editor(&std::mem::take(&mut self.commands.next))
-        }
-    }
-    pub(super) fn set_access(&mut self, access: Access) {
-        if self.busy() && self.mode() == Mode::Plan {
-            self.hint = "Plan remains read-only".into();
-            return;
-        }
-        self.settings.access = access;
-        if let Some(run) = &self.run {
-            run.access.send_if_modified(|a| {
-                let changed = *a != access;
-                *a = access;
-                changed
-            });
-        }
-        if !self.busy() && self.default_mode == Mode::Plan {
-            self.default_mode = Mode::Chat
         }
     }
     pub(super) fn prune_prompts(&mut self) {
@@ -288,54 +273,6 @@ impl Ui {
         self.note(&msg, GOLD);
         self.hint = short(&msg, 100);
     }
-    pub(super) fn control_command(&mut self, cmd: &str, arg: &str, origin: input::Source) -> bool {
-        match cmd {
-            "/queue" => self.queue_command(arg, origin),
-            "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
-            "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
-            "/timeout" | "/kill" | "/jobs" | "/logs" => self.bash_command(cmd, arg),
-            _ => return false,
-        }
-        true
-    }
-    fn live_submit(&mut self, cmd: &str) {
-        let s = cmd.trim();
-        let (name, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-        if self.control_command(name, arg.trim(), input::Source::Literal) {
-            return;
-        }
-        match s {
-            "/auto" | "/yolo" | "/ask" | "/read" => {
-                self.set_access(Access::from_str(&cmd.trim()[1..], true).unwrap())
-            }
-            "/thinking" => self.thinking = !self.thinking,
-            "/stop" => self.cancel(),
-            _ if name == "/retry" => {
-                self.hint = self
-                    .retry_model(arg.trim())
-                    .unwrap_or_else(|e| e.to_string());
-            }
-            "/post" => self.commands.set_live("/post "),
-            s if s.starts_with("/post ") => {
-                if let Err(e) = self.send_post(&s[6..]) {
-                    self.commands.set_live(cmd);
-                    self.hint = e.to_string()
-                }
-            }
-            s if s == "/copy" || s.starts_with("/copy ") => {
-                if let Err(e) = self.copy(s[5..].trim()) {
-                    self.hint = e.to_string()
-                }
-            }
-            _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
-            "/select" => self.select_output(),
-            "/agents" => self.open(Panel::Agents),
-            "/board" | "/swarm board" => self.open(Panel::Board),
-            "/todo" => self.open(Panel::Todos),
-            "/help" | "/" => self.open(Panel::Help),
-            _ => self.hint = "During work use /auto /yolo /ask /read".into(),
-        }
-    }
     pub fn command_text(&self) -> &str {
         if !self.commands.live().is_empty() {
             self.commands.live()
@@ -370,21 +307,15 @@ impl Ui {
     /// Consume picker navigation before the text editor or a waiting permission.
     pub fn command_key(&mut self, k: KeyEvent) -> bool {
         let code = k.code;
-        if code == K::BackTab && (self.busy() || !self.inputs.is_empty()) {
-            if !self.inputs.is_empty() {
-                if self.panel == Panel::Question && self.commands.live().is_empty() {
-                    let n = self.inputs[0].options.len().max(1);
-                    self.index = (self.index + n - 1) % n;
-                }
-                return true;
+        if code == K::BackTab
+            && (self.busy() || self.panel == Panel::None || !self.inputs.is_empty())
+        {
+            if self.inputs.is_empty() {
+                self.cycle_access();
+            } else if self.panel == Panel::Question && self.commands.live().is_empty() {
+                let n = self.inputs[0].options.len().max(1);
+                self.index = (self.index + n - 1) % n;
             }
-            let next = match self.settings.access {
-                Access::Ask => Access::Write,
-                Access::Write => Access::All,
-                Access::All => Access::Read,
-                Access::Read => Access::Ask,
-            };
-            self.set_access(next);
             return true;
         }
         if code == K::Char('/') && self.can_start_live_command() {

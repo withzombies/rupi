@@ -60,6 +60,10 @@ impl Turn {
         )
     }
 
+    pub(super) fn can_save(&self) -> bool {
+        self.images.is_empty() && self.staged.len() == 0
+    }
+
     pub(super) fn editable(&self, current: Mode) -> TextArea<'static> {
         if self.purpose.mode() == Mode::Plan && current != Mode::Plan {
             // Keep the mode visible even when the entire body is a paste marker.
@@ -91,6 +95,12 @@ impl Ui {
         self.run
             .as_ref()
             .map_or(self.default_mode, |run| run.purpose.mode())
+    }
+
+    pub(super) fn leave_plan(&mut self) {
+        if self.default_mode == Mode::Plan {
+            self.default_mode = Mode::Chat;
+        }
     }
 
     pub(super) fn swarm(&self) -> Option<&SwarmInput> {
