@@ -54,16 +54,23 @@ impl Ui {
         let mut omitted = 0;
         for (i, t) in saved.turns.iter().enumerate() {
             self.history.push(&t.prompt);
+            for message in &t.steering {
+                self.history.push(message);
+            }
             omitted += t.images;
             if let Some(answer) = &t.answer {
                 self.last_answer = clean(answer);
                 self.last_prompt = t.prompt.clone();
             } else if i + 1 == len {
-                self.edit = self.pastes.recall(&input::quote_prompt(&clean(&t.prompt)));
+                let latest = t.steering.last().unwrap_or(&t.prompt);
+                self.edit = self.pastes.recall(&input::quote_prompt(&clean(latest)));
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);
                 if t.answer.is_none() {
+                    for message in &t.steering {
+                        self.note(format!("› {message}"), MINT);
+                    }
                     for action in &t.actions {
                         self.note(format!("  · {action}"), GOLD)
                     }
@@ -113,24 +120,170 @@ impl Ui {
     }
 
     pub(super) fn log_interruption(&mut self) {
+        let steering: Vec<_> = self
+            .queue
+            .take_delivered()
+            .into_iter()
+            .map(|draft| self.pastes.expand(&draft))
+            .collect();
+        let mut actions = vec![];
         if let Some(log) = &mut self.journal {
-            sessions::remember_interruption(&mut self.session, &self.last_prompt, &log.interrupt());
-        }
-    }
-    pub(super) fn log_finish(&mut self, answer: Option<&str>) {
-        if let Some(log) = &mut self.journal {
-            match answer {
-                Some(answer) => {
-                    if let Err(err) = log.finish(&self.session, answer) {
-                        self.queue.pause();
-                        self.note(
-                            format!("  ! Could not save reply: {err:#}"),
-                            Color::LightRed,
-                        )
-                    }
-                }
-                None => self.log_interruption(),
+            let result = log.interrupted_input(&steering);
+            actions = log.interrupt();
+            if let Err(err) = result {
+                self.note(format!("Could not save corrections · {err:#}"), GOLD);
             }
         }
+        sessions::remember_interruption(&mut self.session, &self.last_prompt, &actions, &steering);
+        self.recount();
+    }
+    pub(super) fn log_finish(&mut self, answer: Option<&str>) {
+        let Some(answer) = answer else {
+            return self.log_interruption();
+        };
+        // The committed transcript already includes these messages.
+        self.queue.take_delivered();
+        if let Some(log) = &mut self.journal
+            && let Err(err) = log.finish(&self.session, answer)
+        {
+            self.queue.pause();
+            self.note(
+                format!("  ! Could not save reply: {err:#}"),
+                Color::LightRed,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steer(ui: &mut Ui, message: &str) {
+        ui.edit = editor(message);
+        assert!(ui.key(KeyEvent::new(K::Enter, Mod::NONE)).is_none());
+        assert!(ui.edit.is_empty());
+    }
+
+    #[tokio::test]
+    async fn interrupt_keeps_delivered_corrections_as_context_and_only_requeues_the_rest()
+    -> Result<()> {
+        for restart in [false, true] {
+            let root = tempfile::tempdir()?;
+            let logs = tempfile::tempdir()?;
+            let mut ui = testing::ui_with_model();
+            ui.settings.workspace = Workspace::new(root.path())?;
+            if restart {
+                ui.journal = Some(sessions::Journal::new(
+                    logs.path().into(),
+                    ui.settings.workspace.root().into(),
+                ));
+                ui.submit("/queue save on");
+            }
+            let mut script = testing::script(&mut ui);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                ui.submit("change the files");
+                let first = script.next(&mut ui).await;
+                steer(&mut ui, "only review them");
+                steer(&mut ui, "keep all files unchanged");
+                first.answer("checking");
+                let second = script.next(&mut ui).await;
+                assert_eq!(
+                    second.users,
+                    [
+                        "change the files",
+                        "only review them",
+                        "keep all files unchanged"
+                    ]
+                );
+                steer(&mut ui, "next question");
+                ui.key(KeyEvent::new(K::Esc, Mod::NONE));
+                ui.tick().await;
+                if restart {
+                    let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
+                    ui.restore(saved);
+                    assert_eq!(ui.edit.lines(), ["keep all files unchanged"]);
+                    ui.edit = editor("");
+                }
+                assert!(ui.queue.paused);
+                assert_eq!(ui.queue.items.len(), 1);
+                assert_eq!(ui.queue.items[0].draft, "next question");
+                ui.submit("continue");
+                let resumed = script.next(&mut ui).await;
+                assert_eq!(
+                    resumed.users,
+                    [
+                        "change the files",
+                        "only review them",
+                        "keep all files unchanged",
+                        "continue"
+                    ]
+                );
+                resumed.answer("done");
+                script.finish(&mut ui, "done").await;
+                if restart {
+                    let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
+                    assert_eq!(
+                        serde_json::to_value(saved.state.messages).unwrap(),
+                        serde_json::to_value(&ui.session.messages).unwrap()
+                    );
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn failed_inference_saves_only_its_own_delivered_input() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let logs = tempfile::tempdir()?;
+        let mut ui = testing::ui_with_model();
+        ui.settings.workspace = Workspace::new(root.path())?;
+        ui.journal = Some(sessions::Journal::new(
+            logs.path().into(),
+            ui.settings.workspace.root().into(),
+        ));
+        let mut script = testing::script(&mut ui);
+        let long = "only review this file\n".repeat(100);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            ui.submit("first task");
+            let first = script.next(&mut ui).await;
+            steer(&mut ui, "first correction");
+            first.answer("initial");
+            script.next(&mut ui).await.answer("done");
+            script.finish(&mut ui, "done").await;
+            ui.submit("second task");
+            let initial = script.next(&mut ui).await;
+            ui.paste_text(&long);
+            ui.key(KeyEvent::new(K::Enter, Mod::NONE));
+            initial.answer("checking");
+            let failed = script.next(&mut ui).await;
+            assert_eq!(failed.users.last().unwrap(), &long);
+            failed.fail("provider disconnected");
+            script.failed(&mut ui, "provider disconnected").await;
+            assert!(ui.queue.items.is_empty());
+            let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
+            assert!(saved.turns[0].steering.is_empty());
+            assert_eq!(saved.turns[1].steering, [long.as_str()]);
+            ui.restore(saved);
+            assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), long);
+            ui.edit = editor("");
+            ui.submit("continue");
+            let next = script.next(&mut ui).await;
+            assert_eq!(
+                next.users,
+                [
+                    "first task",
+                    "first correction",
+                    "second task",
+                    long.as_str(),
+                    "continue"
+                ]
+            );
+            next.answer("done");
+            script.finish(&mut ui, "done").await;
+        })
+        .await?;
+        Ok(())
     }
 }

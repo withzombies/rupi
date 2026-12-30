@@ -38,8 +38,10 @@ impl Replay {
                     images,
                     answer: None,
                     actions: vec![],
+                    steering: vec![],
                 });
             }
+            Record::Interrupted { steering } => self.open_turn()?.steering = steering,
             Record::Action { summary } => self.open_turn()?.actions.push(summary),
             Record::Complete {
                 messages,

@@ -8,6 +8,7 @@ pub(in crate::ui) struct TurnQueue {
     pub save: bool,
     pub dirty: bool,
     pub steering: Vec<(QueuedTurn, tokio::sync::oneshot::Receiver<()>)>,
+    delivered: Vec<String>,
     ready: tokio::sync::watch::Sender<bool>,
 }
 
@@ -75,15 +76,26 @@ impl TurnQueue {
     }
 
     pub fn prune(&mut self) {
-        self.steering
-            .retain_mut(|(_, receipt)| receipt.try_recv().is_err());
+        self.steering.retain_mut(|(turn, receipt)| {
+            if receipt.try_recv().is_ok() {
+                self.delivered.push(std::mem::take(&mut turn.draft));
+                false
+            } else {
+                true
+            }
+        });
+    }
+    pub fn take_delivered(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.delivered)
     }
     pub fn recover(&mut self) {
-        for (turn, mut receipt) in self.steering.drain(..).rev() {
+        // Close first so delivery cannot race the decision to requeue.
+        for (_, receipt) in &mut self.steering {
             receipt.close();
-            if receipt.try_recv().is_err() {
-                self.items.push_front(turn);
-            }
+        }
+        self.prune();
+        for (turn, _) in self.steering.drain(..).rev() {
+            self.items.push_front(turn);
         }
         self.pause();
     }

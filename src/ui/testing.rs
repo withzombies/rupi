@@ -27,27 +27,32 @@ pub(super) struct Inference {
     pub users: Vec<String>,
     pub images: usize,
     pub results: Vec<ToolResult>,
-    reply: oneshot::Sender<Reply>,
+    reply: oneshot::Sender<Result<Reply>>,
 }
 impl Inference {
+    pub fn fail(self, message: &str) {
+        self.reply
+            .send(Err(anyhow::anyhow!("{message}")))
+            .expect("request cancelled");
+    }
     pub fn call(self, name: &str, args: serde_json::Value) {
         self.reply
-            .send(Reply {
+            .send(Ok(Reply {
                 calls: vec![Call {
                     id: "script".into(),
                     name: name.into(),
                     args,
                 }],
                 ..Default::default()
-            })
+            }))
             .expect("request cancelled");
     }
     pub fn answer(self, text: &str) {
         self.reply
-            .send(Reply {
+            .send(Ok(Reply {
                 text: text.into(),
                 ..Default::default()
-            })
+            }))
             .expect("request cancelled");
     }
 }
@@ -90,7 +95,7 @@ impl Model for Scripted {
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("script ended"))?;
-        Ok(response.await?)
+        response.await?
     }
 }
 
@@ -140,6 +145,10 @@ impl Script {
         self.pump(ui)
             .await
             .unwrap_or_else(|| panic!("expected inference, got {}", ui.last_error))
+    }
+    pub async fn failed(&mut self, ui: &mut Ui, expected: &str) {
+        assert!(self.pump(ui).await.is_none(), "unexpected extra inference");
+        assert!(ui.last_error.contains(expected), "{}", ui.last_error);
     }
     pub async fn finish(&mut self, ui: &mut Ui, expected: &str) {
         assert!(self.pump(ui).await.is_none(), "unexpected extra inference");

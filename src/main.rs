@@ -558,6 +558,9 @@ fi"#;
             .load(id)?;
         for t in saved.turns {
             println!("› {}", clean(&t.prompt));
+            for message in &t.steering {
+                println!("› {}", clean(message));
+            }
             if t.images > 0 {
                 println!("[{} image(s) omitted]", t.images);
             }

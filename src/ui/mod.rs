@@ -552,6 +552,7 @@ impl Ui {
                 self.hint.clear();
                 self.session = s;
                 self.recount();
+                let next = self.queue.finished(result.is_ok());
                 let answer = turn_answer(&result);
                 self.log_finish(answer);
                 if let Some(text) = answer {
@@ -561,7 +562,6 @@ impl Ui {
                         self.note(text, GOLD);
                     }
                 }
-                let success = result.is_ok();
                 self.job = None;
                 self.commands.control = None;
                 self.commands.model = None;
@@ -585,7 +585,7 @@ impl Ui {
                     _ => (),
                 }
                 self.pending.push(Line::default());
-                match self.queue.finished(success) {
+                match next {
                     queue::Next::Wait => (),
                     queue::Next::Suggest => self.suggest(),
                     queue::Next::Run => self.start_queued(),

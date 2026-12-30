@@ -68,6 +68,9 @@ enum Record {
     Action {
         summary: String,
     },
+    Interrupted {
+        steering: Vec<String>,
+    },
     Complete {
         messages: Vec<Message>,
         todos: Vec<Todo>,
@@ -98,29 +101,42 @@ pub struct Turn {
     pub images: usize,
     pub answer: Option<String>,
     pub actions: Vec<String>,
+    pub steering: Vec<String>,
 }
 const RECENT_ACTIONS: usize = 16;
 
 /// Keep a failed turn useful to "continue" without fabricating tool calls,
 /// recovering partial responses or treating old actions as new instructions.
-pub fn remember_interruption(state: &mut Session, prompt: &str, actions: &[String]) {
-    if actions.is_empty() {
+pub fn remember_interruption(
+    state: &mut Session,
+    prompt: &str,
+    actions: &[String],
+    steering: &[String],
+) {
+    if actions.is_empty() && steering.is_empty() {
         return;
     }
     let recent = &actions[actions.len().saturating_sub(RECENT_ACTIONS)..];
     state.messages.push(Message::User(prompt.to_owned()));
+    state
+        .messages
+        .extend(steering.iter().cloned().map(Message::User));
     state.messages.push(Message::Assistant(rupi::Reply {
-        text: format!(
-            "[Turn interrupted. Recent recorded actions follow. Check the current files before continuing.]\n{}",
-            recent.join("\n")
-        ),
+        text: if recent.is_empty() {
+            "[Turn interrupted. Check the current files before continuing.]".into()
+        } else {
+            format!(
+                "[Turn interrupted. Recent recorded actions follow. Check the current files before continuing.]\n{}",
+                recent.join("\n")
+            )
+        },
         ..Default::default()
     }));
 }
 
 fn remember_unfinished(state: &mut Session, turns: &[Turn]) {
     if let Some(turn) = turns.last().filter(|turn| turn.answer.is_none()) {
-        remember_interruption(state, &turn.prompt, &turn.actions);
+        remember_interruption(state, &turn.prompt, &turn.actions, &turn.steering);
     }
 }
 
@@ -143,6 +159,19 @@ struct Progress {
     recent: Vec<String>,
     written: u64,
     closed: bool,
+}
+impl Progress {
+    fn checkpoint(&mut self, record: &Record) -> Result<()> {
+        ensure!(!self.closed, "session closed");
+        match append(&mut self.file, record) {
+            Ok(len) => self.written = len,
+            Err(err) => {
+                self.closed = true;
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
 }
 /// Observers can journal effects immediately without holding the session lock
 /// past cancellation or writing into the following turn.
@@ -175,14 +204,7 @@ impl Recorder {
                         log.recent.remove(0);
                     }
                     log.recent.push(summary.clone());
-                    let record = Record::Action { summary };
-                    match append(&mut log.file, &record) {
-                        Ok(len) => log.written = len,
-                        Err(err) => {
-                            log.closed = true;
-                            return Err(err);
-                        }
-                    }
+                    log.checkpoint(&Record::Action { summary })?;
                 }
             }
             _ => (),
@@ -398,15 +420,7 @@ impl Journal {
     pub fn save_queue(&mut self, items: Option<Vec<(String, Mode)>>) -> Result<()> {
         let record = Record::Queue { items };
         if let Some(pending) = &self.pending {
-            let mut log = pending.log.lock().unwrap();
-            ensure!(!log.closed, "session closed");
-            match append(&mut log.file, &record) {
-                Ok(len) => log.written = len,
-                Err(err) => {
-                    log.closed = true;
-                    return Err(err);
-                }
-            }
+            pending.log.lock().unwrap().checkpoint(&record)?;
         } else {
             let Some(cursor) = &self.cursor else {
                 return Ok(());
@@ -521,6 +535,22 @@ impl Journal {
             start: state.messages.len(),
             swarm: mode == Mode::Swarm,
         });
+        Ok(())
+    }
+    /// A successful turn already contains corrections in its transcript.
+    /// Save only delivered text when that transcript would be lost.
+    pub fn interrupted_input(&self, steering: &[String]) -> Result<()> {
+        if !steering.is_empty()
+            && let Some(pending) = &self.pending
+        {
+            pending
+                .log
+                .lock()
+                .unwrap()
+                .checkpoint(&Record::Interrupted {
+                    steering: steering.to_owned(),
+                })?;
+        }
         Ok(())
     }
     pub fn interrupt(&mut self) -> Vec<String> {
@@ -671,7 +701,7 @@ mod tests {
                 &Event::Result(&ToolResult::from_call(&call, Ok("Wrote 7 bytes".into()))),
             )?;
         }
-        remember_interruption(&mut state, "make files", &log.interrupt());
+        remember_interruption(&mut state, "make files", &log.interrupt(), &[]);
         let [Message::User(_), Message::Assistant(note)] = &state.messages[..] else {
             panic!()
         };
