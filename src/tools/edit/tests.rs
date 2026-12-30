@@ -6,11 +6,17 @@ fn multiple_replacements_on_one_line_do_not_hide_later_lines() -> Result<()> {
     let edits = ["a", "b", "c ", "d ", "e ", "f", "second"]
         .map(|old| json!({"oldText":old, "newText":old.to_uppercase()}));
     let (after, marks) = replace(text, &json!({"edits":edits}))?;
-    let report = write_result(&after, marks);
-    assert!(
-        report.contains("1 | A B C D E F") && report.contains("2 | SECOND"),
-        "{report}"
-    );
+    for temporary in [false, true] {
+        let report = write_result(&after, marks.clone(), temporary);
+        assert_eq!(
+            report.lines().next().unwrap().contains("temporary"),
+            temporary
+        );
+        assert!(
+            report.contains("1 | A B C D E F") && report.contains("2 | SECOND"),
+            "{report}"
+        );
+    }
     Ok(())
 }
 
