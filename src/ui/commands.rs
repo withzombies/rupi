@@ -102,11 +102,10 @@ impl Ui {
             return self.session.jobs.status(arg);
         }
         if cmd == "/bg" {
-            let ws = &self.settings.workspace;
             let id = self
                 .session
                 .jobs
-                .start(ws.clone(), arg, ws.bash_limits().0 as usize)?;
+                .start(self.settings.workspace.clone(), arg, 0)?;
             let scope = self.shell_scope();
             return Ok(format!("Background {id} · {scope} · shared · /jobs {id}"));
         }

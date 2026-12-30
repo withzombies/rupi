@@ -207,3 +207,40 @@ async fn agent_can_list_inspect_and_await_a_job_without_repeating_its_result() -
     assert_eq!(session.jobs.notifications().len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_approved_background_command_keeps_the_timer_the_user_saw() -> Result<()> {
+    struct ChangeFutureDefault(tools::Workspace);
+    #[async_trait::async_trait]
+    impl Observer for ChangeFutureDefault {
+        async fn approve_preview(&self, _: &str, _: &Call, preview: &tools::Preview) -> bool {
+            assert!(matches!(preview, tools::Preview::Shell { timeout: 0, .. }));
+            self.0.set_bash_timeout(Some(45)).unwrap();
+            true
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut agent = agent(&dir);
+    agent.access = Access::Ask;
+    agent.observer = Arc::new(ChangeFutureDefault(agent.workspace.clone()));
+    agent.model = respond(|r| {
+        if r.messages.len() == 1 {
+            Ok(call(
+                "bash",
+                json!({"command":"sleep 30", "background":true}),
+            ))
+        } else {
+            Ok(say("running"))
+        }
+    });
+    let mut session = Session::default();
+    agent
+        .run(&mut session, "run a long check", Mode::Chat)
+        .await?;
+    assert_eq!(agent.workspace.bash_limits(), (45, 45));
+    let control = session.jobs.control("#1")?;
+    assert_eq!(control.time_left(), None);
+    session.jobs.stop("#1")?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), control.finished()).await?;
+    Ok(())
+}

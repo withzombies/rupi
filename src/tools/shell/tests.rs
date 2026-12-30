@@ -179,3 +179,25 @@ async fn a_silent_test_can_complete_successfully_after_the_old_ceiling() -> Resu
     assert_eq!(handle.remaining(), Duration::ZERO);
     Ok(())
 }
+
+#[tokio::test]
+async fn file_approval_cannot_authorize_a_shell_command() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let preview = ws.preview(
+        "write",
+        &serde_json::json!({"path":"notes", "content":"ok"}),
+    )?;
+    let error = ws
+        .execute_checked(
+            "bash",
+            &serde_json::json!({"command":"touch unexpected"}),
+            Some(preview),
+            |_| panic!("wrong approval launched Bash"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("expected a shell approval"));
+    assert!(!dir.path().join("unexpected").exists());
+    Ok(())
+}

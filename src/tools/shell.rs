@@ -36,7 +36,7 @@ impl Workspace {
         command: &str,
         started: impl FnOnce(ShellControl),
     ) -> Result<String> {
-        Supervision::new(self.bash_limits().0 as usize)?
+        Supervision::new(self.bash_seconds(0))?
             .run(self, command, started)
             .await
     }
@@ -51,11 +51,7 @@ impl Workspace {
         ShellControl,
         impl Future<Output = Result<String>> + Send + use<>,
     )> {
-        Supervision::schedule(
-            self.clone(),
-            command.to_owned(),
-            self.bash_limits().0 as usize,
-        )
+        Supervision::schedule(self.clone(), command.to_owned(), self.bash_seconds(0))
     }
 
     /// Set the default and maximum duration in seconds for future commands,
@@ -86,6 +82,16 @@ impl Workspace {
         }
     }
 
+    /// Resolve a new command once. A previously approved timer is final.
+    pub(super) fn bash_seconds(&self, requested: u64) -> usize {
+        let (default, max) = self.bash_limits();
+        if requested == 0 {
+            default as usize
+        } else {
+            requested.min(max) as usize
+        }
+    }
+
     // Both launch paths must honor the same command, workspace and deadline
     // the user saw. Only future approvals pick up a new default timeout.
     pub(crate) fn bash_request<'a>(
@@ -110,22 +116,15 @@ impl Workspace {
             );
             return Ok((command, *timeout));
         }
-        let (default, max) = self.bash_limits();
-        let n = match args.get("timeout") {
-            None | Some(Value::Null) => default,
-            Some(value) => {
-                let seconds = value
-                    .as_f64()
-                    .filter(|&x| x >= 0.)
-                    .context("timeout must be a nonnegative number of seconds")?;
-                if seconds == 0. {
-                    default
-                } else {
-                    seconds.ceil() as u64
-                }
-            }
+        let requested = match args.get("timeout") {
+            None | Some(Value::Null) => 0,
+            Some(value) => value
+                .as_f64()
+                .filter(|&x| x >= 0.)
+                .context("timeout must be a nonnegative number of seconds")?
+                .ceil() as u64,
         };
-        Ok((command, n.min(max) as usize))
+        Ok((command, self.bash_seconds(requested)))
     }
 }
 

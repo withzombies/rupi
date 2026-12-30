@@ -210,3 +210,41 @@ async fn a_full_table_rejects_launches_before_claiming_an_id_or_starting_a_proce
     assert!(!root.path().join("unexpected").exists());
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn background_deadlines_follow_the_workspace_once_at_launch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::new(root.path())?;
+    let jobs = ShellJobs::default();
+    let launch = |seconds| jobs.start(ws.clone(), "touch unexpected", seconds);
+    let unlimited = launch(0)?;
+    ws.set_bash_timeout(Some(1200))?;
+    let default = launch(0)?;
+    let capped = launch(3600)?;
+    let shorter = launch(60)?;
+    ws.set_bash_timeout(None)?;
+    for (id, seconds) in [
+        (unlimited, None),
+        (default, Some(1200)),
+        (capped, Some(1200)),
+        (shorter, Some(60)),
+    ] {
+        let control = jobs.control(&id)?;
+        assert_eq!(
+            control.time_left(),
+            seconds.map(Duration::from_secs),
+            "{id}"
+        );
+        jobs.stop(&id)?;
+        assert!(control.clear_timeout().is_err());
+    }
+    for n in 1..=4 {
+        assert!(
+            jobs.wait(&format!("#{n}"), 1)
+                .await?
+                .contains("stopped by user")
+        );
+    }
+    assert!(!root.path().join("unexpected").exists());
+    Ok(())
+}

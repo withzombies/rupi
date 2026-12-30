@@ -191,7 +191,19 @@ impl ShellJobs {
     }
 
     /// Caller must authorize the command first, just like Workspace::execute.
+    /// Use zero for the workspace default. The same ceiling applies as for Bash.
     pub fn start(&self, workspace: Workspace, command: &str, seconds: usize) -> Result<String> {
+        let resolved = workspace.bash_seconds(seconds as u64);
+        self.start_resolved(workspace, command, resolved)
+    }
+
+    /// Agent launches already resolved the timer when preparing the approval.
+    pub(crate) fn start_resolved(
+        &self,
+        workspace: Workspace,
+        command: &str,
+        seconds: usize,
+    ) -> Result<String> {
         let (control, run) = shell::Supervision::schedule(workspace, command.to_owned(), seconds)?;
         let mut table = self.table.lock().unwrap();
         ensure!(
