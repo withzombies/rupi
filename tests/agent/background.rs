@@ -125,3 +125,85 @@ async fn failed_inference_cannot_consume_a_background_result() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn retained_shell_results_support_exact_reads_and_reject_invalid_arguments() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.access = Access::All;
+    let mut session = Session::default();
+    session.jobs.retain_logs(true);
+    a.model = respond(|r| {
+        assert!(r.tools.iter().any(|t| t.name == "shell_log"));
+        let Some(Message::Results(results)) = r.messages.last() else {
+            return Ok(calls([
+                ("bash", json!({"command":"printf abcdef"})),
+                ("bash", json!({"command":"printf logtext; exit 3"})),
+            ]));
+        };
+        if results[0].name == "bash" {
+            assert!(results[0].content.contains("[shell_log #1]\nabcdef"));
+            assert!(results[1].error && results[1].content.contains("shell_log #2"));
+            return Ok(calls([
+                ("shell_log", json!({})),
+                ("shell_log", json!({"id":"#1","offset":3})),
+                ("shell_log", json!({"id":"#2","query":"text"})),
+                ("shell_log", json!({"id":"#1","offset":-1})),
+                ("shell_log", json!({"id":"#1","query":10})),
+                ("shell_log", json!({"id":42})),
+            ]));
+        }
+        assert!(results[0].content.contains("#1 #2"));
+        assert!(results[1].content.ends_with("\ndef"));
+        assert!(results[2].content.ends_with("\nlogtext"));
+        for (r, key) in results[3..].iter().zip(["offset", "query", "id"]) {
+            assert!(r.error && r.content.contains(key), "{key} got {r:?}");
+        }
+        Ok(say("logs checked"))
+    });
+    assert_eq!(
+        a.run(&mut session, "run and verify", Mode::Chat).await?,
+        "logs checked"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_can_list_inspect_and_await_a_job_without_repeating_its_result() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let mut session = Session::default();
+    let release = dir.path().join("done");
+    session.jobs.start(
+        a.workspace.clone(),
+        "while [ ! -e done ]; do sleep 0.01; done; printf complete",
+        5,
+    )?;
+    a.model = respond(move |r| {
+        let Some(Message::Results(results)) = r.messages.last() else {
+            assert_eq!(r.messages.len(), 1, "a delivered result was sent twice");
+            return Ok(calls([
+                ("shell_status", json!({})),
+                ("shell_status", json!({"id":"#1"})),
+                ("shell_status", json!({"id":"#1","wait":"120"})),
+                ("shell_status", json!({"id":1})),
+            ]));
+        };
+        if results.len() > 1 {
+            assert!(results[0].content.contains("#1") && results[0].content.contains("running"));
+            assert!(results[1].content.contains("running"));
+            assert!(results[2].error && results[2].content.contains("wait"));
+            assert!(results[3].error && results[3].content.contains("id"));
+            std::fs::write(&release, "")?;
+            return Ok(call("shell_status", json!({"id":"#1","wait":4})));
+        }
+        assert!(
+            results[0].content.ends_with("exit 0\ncomplete"),
+            "{results:?}"
+        );
+        Ok(say("done"))
+    });
+    assert_eq!(a.run(&mut session, "check jobs", Mode::Chat).await?, "done");
+    assert_eq!(session.jobs.notifications().len(), 1);
+    Ok(())
+}

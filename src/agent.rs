@@ -7,7 +7,7 @@ mod stage;
 mod swarm;
 mod toolset;
 use crate::{
-    tools::{Workspace, clip, field},
+    tools::{Workspace, clip, count, field, optional_field},
     *,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -817,24 +817,16 @@ impl Agent {
                 Ok("Posted".into())
             }
             "shell_log" => run.board.jobs.log(
-                a["id"].as_str().unwrap_or(""),
-                a["query"].as_str().unwrap_or(""),
-                a["offset"].as_u64().unwrap_or(0) as usize,
+                optional_field(a, "id")?.unwrap_or(""),
+                optional_field(a, "query")?.unwrap_or(""),
+                count(a, "offset", 0)?,
             ),
             "shell_status" => {
-                let id = a
-                    .get("id")
-                    .map(|_| field(a, "id"))
-                    .transpose()?
-                    .unwrap_or("");
+                let id = optional_field(a, "id")?.unwrap_or("");
+                let seconds = count(a, "wait", 0)?;
                 if id.is_empty() {
                     return run.board.jobs.status("");
                 }
-                let seconds = a
-                    .get("wait")
-                    .map(|v| v.as_u64().context("wait must be a nonnegative integer"))
-                    .transpose()?
-                    .unwrap_or(0);
                 tokio::select! {
                     result=run.board.jobs.wait(id,seconds)=>result,
                     _=run.board.steering()=>run.board.jobs.wait(id, 0).await,

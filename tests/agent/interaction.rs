@@ -315,3 +315,42 @@ async fn steering_during_shell_observation_still_prevents_launch() -> Result<()>
     assert!(!dir.path().join("forbidden").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn steering_cuts_short_a_status_wait_and_leaves_the_job_running() -> Result<()> {
+    struct Redirect(MidTurn);
+    impl Observer for Redirect {
+        fn lead_input(&self, input: LeadInput) {
+            self.0.lead_input(input);
+        }
+        fn event(&self, _: &str, event: Event<'_>) {
+            if matches!(event, Event::Tool(c) if c.name == "shell_status") {
+                self.0.send("report progress now").unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let mut session = Session::default();
+    let id = session.jobs.start(a.workspace.clone(), "sleep 20", 25)?;
+    a.observer = Arc::new(Redirect(MidTurn::default()));
+    a.model = respond(|r| {
+        if r.messages.len() == 1 {
+            return Ok(call("shell_status", json!({"id":"#1","wait":120})));
+        }
+        assert!(matches!(r.messages.last(), Some(Message::User(s)) if s=="report progress now"));
+        assert!(r.messages.iter().any(
+            |m| matches!(m,Message::Results(v) if !v[0].error && v[0].content.contains("running"))
+        ));
+        Ok(say("still running"))
+    });
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        a.run(&mut session, "check", Mode::Chat),
+    )
+    .await??;
+    assert_eq!(result, "still running");
+    assert!(session.jobs.control(&id)?.active());
+    session.jobs.stop(&id)?;
+    Ok(())
+}

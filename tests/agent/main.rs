@@ -32,15 +32,26 @@ fn respond(f: impl Fn(Request<'_>) -> Result<Reply> + Send + Sync + 'static) -> 
 }
 
 struct Fake(tokio::sync::Barrier);
-fn call(name: &str, args: Value) -> Reply {
+fn calls<const N: usize>(tools: [(&str, Value); N]) -> Reply {
     Reply {
-        calls: vec![Call {
-            id: "id".into(),
-            name: name.into(),
-            args,
-        }],
+        calls: tools
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, args))| Call {
+                id: if i == 0 {
+                    "id".into()
+                } else {
+                    format!("id-{i}")
+                },
+                name: name.into(),
+                args,
+            })
+            .collect(),
         ..Default::default()
     }
+}
+fn call(name: &str, args: Value) -> Reply {
+    calls([(name, args)])
 }
 fn say(text: &str) -> Reply {
     Reply {

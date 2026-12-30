@@ -109,12 +109,15 @@ pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .with_context(|| format!("expected string {k}"))
 }
-fn count(v: &Value, k: &str, default: usize) -> Result<usize> {
+pub(crate) fn optional_field<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>> {
+    v.get(k).map(|_| field(v, k)).transpose()
+}
+pub(crate) fn count<T: TryFrom<u64>>(v: &Value, k: &str, default: T) -> Result<T> {
     match v.get(k) {
         None => Ok(default),
         Some(n) => n
             .as_u64()
-            .map(|n| n as usize)
+            .and_then(|n| T::try_from(n).ok())
             .with_context(|| format!("expected nonnegative integer {k}")),
     }
 }
