@@ -11,7 +11,7 @@ async fn steering_dismisses_a_real_approval_and_preserves_a_later_draft() -> Res
         .call("write", json!({"path":"old.txt","content":"draft"}));
     script.prompt(&mut ui).await;
     assert!(ui.panel == Panel::Question);
-    assert!(ui.inputs[0].permission && ui.inputs[0].title.contains("old.txt"));
+    assert!(ui.inputs[0].permission() && ui.inputs[0].title.contains("old.txt"));
     ui.key(KeyEvent::new(K::F(2), Mod::NONE));
     ui.paste_text("hold off");
     ui.key(KeyEvent::new(K::Enter, Mod::NONE));
@@ -42,7 +42,7 @@ async fn queued_turn_is_persisted_while_the_agent_waits_for_an_answer() -> Resul
         json!({"question":"Which color?","options":["red","blue"]}),
     );
     script.prompt(&mut ui).await;
-    assert!(!ui.inputs[0].permission);
+    assert!(!ui.inputs[0].permission());
     let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
     assert_eq!(saved.waiting, Some(vec![("next".into(), Mode::Chat)]));
     ui.key(KeyEvent::new(K::Tab, Mod::NONE));

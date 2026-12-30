@@ -558,9 +558,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
             Panel::History => " ↑↓ choose · Enter · Esc",
             Panel::Models => " Enter share history · r retry · Esc",
             Panel::Import => " Enter accept · Esc cancel",
-            Panel::Question if ui.inputs.front().is_some_and(|p| p.permission) => {
-                " Esc deny · F2 message · Enter select"
-            }
+            Panel::Question if ui.approving() => " Esc deny · F2 message · Enter select",
             Panel::Question => " Esc dismiss · ↑↓ choose · Enter",
             Panel::Agents => " j/k agent · c select · q",
             _ => " j/k scroll · a/b/t views · q",
@@ -581,7 +579,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
         );
         f.render_widget(
             Paragraph::new(if ui.panel == Panel::Question {
-                if ui.inputs[0].permission {
+                if ui.approving() {
                     " Esc deny · Tab / Shift-Tab choose · Enter confirm · F2 message".to_owned()
                 } else {
                     " Esc dismiss · Tab / Shift-Tab choose · Enter send · F2 message".to_owned()
@@ -817,7 +815,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
             let [question, options, answer] = Layout::vertical([
                 Min(2),
                 Length((p.options.len() as u16).min(body.height / 2)),
-                Length(if p.permission { 1 } else { 3 }),
+                Length(if p.permission() { 1 } else { 3 }),
             ])
             .areas(body);
             detail(
@@ -828,7 +826,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
                     .enumerate()
                     .map(|(i, s)| {
                         let line = Line::from(s.to_owned());
-                        if !p.permission {
+                        if !p.permission() {
                             line
                         } else if i == 0 {
                             line.fg(GOLD).bold()
@@ -852,7 +850,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
                     .iter()
                     .enumerate()
                     .map(|(i, o)| {
-                        Line::from(if p.permission {
+                        Line::from(if p.permission() {
                             o.clone()
                         } else {
                             format!("{}  {o}", i + 1)
@@ -861,7 +859,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
                     .collect(),
                 ui.index,
             );
-            if p.permission {
+            if p.permission() {
                 f.render_widget(" y allow once   n deny   / mode".fg(GOLD), answer)
             } else {
                 f.render_widget(&ui.answer, answer)

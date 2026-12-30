@@ -34,6 +34,12 @@ impl clipboard::Clipboard for MemoryClipboard {
     }
 }
 
+pub(super) fn approval(ui: &mut Ui, who: &str, title: &str) -> oneshot::Receiver<bool> {
+    let (prompt, reply) = Prompt::approval(title.into());
+    ui.update(who.into(), Update::Input(prompt));
+    reply
+}
+
 pub(super) fn key(ui: &mut Ui, code: K, modifiers: Mod) {
     assert!(
         ui.input(event::Event::Key(KeyEvent::new(code, modifiers)))

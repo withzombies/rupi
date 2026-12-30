@@ -423,3 +423,40 @@ async fn reviewing_a_compacted_conversation_still_operates_on_the_complete_plan(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_clarification_during_planning_waits_for_input_before_offering_implementation()
+-> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("/plan add an endpoint");
+    let call = model.next(&mut ui).await;
+    call.call(
+        "ask_user",
+        serde_json::json!({"question":"Where should it listen?"}),
+    );
+    model.prompt(&mut ui).await;
+    key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.panel == Panel::Question);
+    let frame = render(&mut ui, 90, 18);
+    assert!(frame.contains("Where should it listen?") && !frame.contains("Implement now"));
+    assert!(frame.contains("Enter an answer"), "{frame}");
+    ui.paste_text("local only");
+    key(&mut ui, K::Char('j'), Mod::CONTROL);
+    ui.paste_text("port 8080");
+    key(&mut ui, K::Enter, Mod::NONE);
+    let next = model.next(&mut ui).await;
+    assert_eq!(next.results[0].content, "local only\nport 8080");
+    next.call(
+        "ask_user",
+        serde_json::json!({"question":"Choose","options":["first","second"]}),
+    );
+    model.prompt(&mut ui).await;
+    key(&mut ui, K::Char('2'), Mod::NONE);
+    key(&mut ui, K::Enter, Mod::NONE);
+    let next = model.next(&mut ui).await;
+    assert_eq!(next.results[0].content, "second");
+    next.answer("Bind localhost on port 8080.");
+    model.finish(&mut ui, "Bind localhost on port 8080.").await;
+    assert!(ui.plan.focused() && ui.answer.is_empty());
+    Ok(())
+}

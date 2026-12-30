@@ -32,13 +32,6 @@ impl Commands {
     }
 }
 impl Ui {
-    pub(super) fn prune_prompts(&mut self) {
-        let stale = self.inputs.front().is_some_and(|p| p.answer.is_closed());
-        self.inputs.retain(|p| !p.answer.is_closed());
-        if stale {
-            self.next_question()
-        }
-    }
     fn send_post(&self, arg: &str) -> Result<()> {
         let swarm = self.swarm().context("No active swarm")?;
         let (to, body) = match arg.trim().strip_prefix('@') {
@@ -182,7 +175,7 @@ impl Ui {
         self.busy()
             && self.commands.live().is_empty()
             && (self.panel != Panel::None || self.edit.is_empty())
-            && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
+            && (self.panel != Panel::Question || self.approving())
     }
 
     /// Consume picker navigation before the text editor or a waiting permission.

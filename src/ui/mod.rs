@@ -13,6 +13,8 @@ mod input;
 mod model;
 mod paste;
 mod plan;
+mod question;
+use question::Prompt;
 mod queue;
 mod resume;
 mod selection;
@@ -26,7 +28,7 @@ mod turn;
 use turn::Turn;
 mod view;
 use super::*;
-use bridge::{Bridge, Prompt, Update};
+use bridge::{Bridge, Update};
 use crossterm::event::{self, KeyCode as K, KeyEvent, KeyModifiers as Mod};
 use input::{History, editor};
 use ratatui::{
@@ -547,16 +549,7 @@ impl Ui {
             }
             Update::Input(p) => {
                 m.state = "waiting for you".into();
-                self.inputs.push_back(p);
-                if self.inputs.len() == 1 {
-                    self.return_panel = (self.panel, self.index, self.scroll);
-                    // A prompt must not turn a "y" in a draft into approval.
-                    let composing = self.panel == Panel::None && !self.edit.is_empty();
-                    self.open(Panel::Question);
-                    if composing {
-                        self.panel = Panel::None;
-                    }
-                }
+                self.request_input(p);
             }
             Update::Finished(session, result) => self.finish_turn(session, result),
         }
@@ -791,49 +784,12 @@ impl Ui {
         }
         false
     }
-    fn answer(&mut self, cancel: bool) {
-        let Some(p) = self.inputs.pop_front() else {
-            return;
-        };
-        let custom = self.answer.lines().join("\n");
-        let value = if cancel {
-            None
-        } else if !p.permission && !custom.trim().is_empty() {
-            let option = custom
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|i| p.options.get(i));
-            Some(option.cloned().unwrap_or(custom))
-        } else {
-            p.options.get(self.index).cloned()
-        };
-        if !cancel && value.is_none() {
-            self.inputs.push_front(p);
-            return;
-        }
-        self.note(
-            format!("  ↪ {}", value.as_deref().unwrap_or("dismissed")),
-            MUTED,
-        );
-        let _ = p.answer.send(value);
-        self.next_question()
-    }
-    fn next_question(&mut self) {
-        if self.inputs.is_empty() {
-            (self.panel, self.index, self.scroll) = std::mem::take(&mut self.return_panel);
-        } else {
-            self.open(Panel::Question)
-        }
-    }
     fn key(&mut self, mut k: KeyEvent) -> Option<String> {
         // A held key can cross a focus change when a turn finishes or the
         // next approval arrives. Only a fresh press may commit a decision.
         if k.kind != event::KeyEventKind::Press
             && (matches!(k.code, K::Enter | K::Esc | K::BackTab)
-                || (self.panel == Panel::Import
-                    || self.panel == Panel::Question
-                        && self.inputs.front().is_some_and(|p| p.permission))
+                || (self.panel == Panel::Import || self.approving())
                     && matches!(k.code, K::Char('y' | 'n' | 'q' | 'c')))
         {
             return None;
@@ -844,10 +800,6 @@ impl Ui {
                 K::Char('j') if self.panel == Panel::None && self.commands.live().is_empty() => {
                     self.can_restore = false;
                     self.edit.insert_newline();
-                    return None;
-                }
-                K::Char('j') if self.panel == Panel::Question && !self.inputs[0].permission => {
-                    self.answer.insert_newline();
                     return None;
                 }
                 K::Char('p') => k = KeyEvent::new(K::Up, Mod::NONE),
@@ -919,29 +871,7 @@ impl Ui {
             return None;
         }
         if self.panel == Panel::Question {
-            let permission = self.inputs.front().is_some_and(|p| p.permission);
-            match code {
-                K::Esc => self.answer(true),
-                K::Char('y') if permission && k.modifiers.is_empty() => {
-                    self.index = 1;
-                    self.answer(false)
-                }
-                K::Char('n') if permission && k.modifiers.is_empty() => self.answer(true),
-                K::Enter => self.answer(false),
-                K::Char('j') if permission => self.scroll = self.scroll.saturating_add(4),
-                K::Char('k') if permission => self.scroll = self.scroll.saturating_sub(4),
-                K::PageDown => self.scroll = self.scroll.saturating_add(8),
-                K::PageUp => self.scroll = self.scroll.saturating_sub(8),
-                K::Up => self.index = self.index.saturating_sub(1),
-                K::Down | K::Tab | K::BackTab => {
-                    let n = self.inputs[0].options.len().max(1);
-                    self.index = (self.index + if code == K::BackTab { n - 1 } else { 1 }) % n;
-                }
-                _ if !permission => {
-                    self.answer.input(k);
-                }
-                _ => (),
-            }
+            self.question_key(k);
             return None;
         }
         if self.panel == Panel::History {

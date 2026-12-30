@@ -158,7 +158,7 @@ impl Ui {
                 self.plan = plan::PlanPrompt::Focused(plan::Decision::Revise);
                 self.answer.insert_str(s);
             }
-            Panel::Question if !self.inputs[0].permission => {
+            Panel::Question if !self.approving() => {
                 self.answer.insert_str(s);
             }
             _ if self.busy() => {

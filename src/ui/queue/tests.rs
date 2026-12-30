@@ -204,16 +204,7 @@ async fn automatic_start_preserves_history_navigation_and_its_unsent_draft() {
 async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
     let mut ui = testing::ui_with_model();
     ui.start("initial", Mode::Chat);
-    let (answer, mut reply) = tokio::sync::oneshot::channel();
-    ui.update(
-        "lead".into(),
-        Update::Input(Prompt {
-            title: "Run this?".into(),
-            options: vec!["Deny".into(), "Allow once".into()],
-            permission: true,
-            answer,
-        }),
-    );
+    let mut reply = testing::approval(&mut ui, "lead", "Run this?");
     key(&mut ui, K::Tab, Mod::NONE);
     assert_eq!(ui.index, 1);
     key(&mut ui, K::BackTab, Mod::SHIFT);
@@ -228,7 +219,7 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
     assert_eq!(ui.queue.items[0].draft, "after approval");
     assert!(reply.try_recv().is_err());
     key(&mut ui, K::Char('n'), Mod::NONE);
-    assert_eq!(reply.try_recv().unwrap(), None);
+    assert!(!reply.try_recv().unwrap());
     ui.cancel();
 }
 

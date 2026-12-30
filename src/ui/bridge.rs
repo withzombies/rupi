@@ -23,31 +23,13 @@ pub(super) enum Update {
     Input(Prompt),
     Finished(Session, Result<String>),
 }
-pub(super) struct Prompt {
-    pub title: String,
-    pub options: Vec<String>,
-    pub permission: bool,
-    pub answer: oneshot::Sender<Option<String>>,
-}
 pub(super) type Channel = UnboundedSender<(String, Update)>;
 pub(super) struct Bridge(pub Channel, pub PathBuf, pub sessions::Recorder);
 impl Bridge {
-    async fn input(
-        &self,
-        who: &str,
-        title: String,
-        options: Vec<String>,
-        permission: bool,
-    ) -> Option<String> {
-        let (tx, rx) = oneshot::channel();
-        let p = Prompt {
-            title: format!("{who}  ·  {title}"),
-            options,
-            permission,
-            answer: tx,
-        };
+    async fn input<T>(&self, who: &str, (mut p, rx): (Prompt, oneshot::Receiver<T>)) -> Option<T> {
+        p.title = format!("{who}  ·  {}", p.title);
         self.0.send((who.into(), Update::Input(p))).ok()?;
-        rx.await.ok().flatten()
+        rx.await.ok()
     }
 }
 #[async_trait::async_trait]
@@ -90,29 +72,19 @@ impl Observer for Bridge {
     async fn ask(&self, who: &str, q: &str, opts: &[String]) -> Option<String> {
         self.input(
             who,
-            clean(q),
-            opts.iter().map(|s| clean(s)).collect(),
-            false,
+            Prompt::question(clean(q), opts.iter().map(|s| clean(s)).collect()),
         )
         .await
+        .flatten()
     }
     async fn approve_preview(&self, who: &str, c: &Call, preview: &tools::Preview) -> bool {
-        self.input(
-            who,
-            if c.is_background_shell() {
-                format!(
-                    "Background command · continues after this turn\n{}",
-                    describe(&c.name, preview, &self.1)
-                )
-            } else {
-                describe(&c.name, preview, &self.1)
-            },
-            vec!["Deny".into(), "Allow once".into()],
-            true,
-        )
-        .await
-        .as_deref()
-            == Some("Allow once")
+        let mut title = describe(&c.name, preview, &self.1);
+        if c.is_background_shell() {
+            title.insert_str(0, "Background command · continues after this turn\n");
+        }
+        self.input(who, Prompt::approval(title))
+            .await
+            .unwrap_or(false)
     }
 }
 

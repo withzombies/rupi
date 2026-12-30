@@ -139,25 +139,16 @@ fn panels_render_and_switch_at_small_sizes() {
 #[test]
 fn approvals_and_user_questions_queue_separately() {
     let mut u = ui();
-    let (tx, mut one) = tokio::sync::oneshot::channel();
-    let (tx2, mut two) = tokio::sync::oneshot::channel();
-    for (answer, permission) in [(tx, false), (tx2, true)] {
-        u.update(
-            "worker".into(),
-            Update::Input(Prompt {
-                title: "Question".into(),
-                options: vec!["Deny".into(), "Allow once".into()],
-                permission,
-                answer,
-            }),
-        );
-    }
+    let (prompt, mut one) =
+        Prompt::question("Question".into(), vec!["Deny".into(), "Allow once".into()]);
+    u.update("worker".into(), Update::Input(prompt));
+    let mut two = testing::approval(&mut u, "worker", "Continue?");
     u.key(KeyEvent::new(K::Char('y'), Mod::NONE));
     u.key(KeyEvent::new(K::Enter, Mod::NONE));
     assert_eq!(one.try_recv().unwrap().as_deref(), Some("y"));
     assert!(render(&mut u, 80, 24).contains("allow once"));
     u.key(KeyEvent::new(K::Enter, Mod::NONE));
-    assert_eq!(two.try_recv().unwrap().as_deref(), Some("Deny"));
+    assert!(!two.try_recv().unwrap());
     assert!(u.panel == Panel::None)
 }
 
@@ -170,19 +161,10 @@ fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
     u.update("api".into(), Update::Start("implementation".into()));
     assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
 
-    let (answer, mut rx) = tokio::sync::oneshot::channel();
-    u.update(
-        "api".into(),
-        Update::Input(Prompt {
-            title: "Compile?".into(),
-            permission: true,
-            options: vec!["Deny".into(), "Allow once".into()],
-            answer,
-        }),
-    );
+    let mut rx = testing::approval(&mut u, "api", "Compile?");
     u.update("docs".into(), Update::Start("guide".into()));
     u.answer(false);
-    assert_eq!(rx.try_recv().unwrap().as_deref(), Some("Deny"));
+    assert!(!rx.try_recv().unwrap());
     assert!(u.panel == Panel::Agents);
     assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
     assert_eq!(u.scroll, 3);
@@ -285,16 +267,7 @@ async fn live_commands_even_during_approval() {
     let mut u = ui();
     testing::mark_busy(&mut u, Mode::Chat);
     let rx = u.run.as_ref().unwrap().access.subscribe();
-    let (answer, _wait) = tokio::sync::oneshot::channel();
-    u.update(
-        "alpha".into(),
-        Update::Input(Prompt {
-            title: "Review".into(),
-            options: vec![],
-            permission: true,
-            answer,
-        }),
-    );
+    let _wait = testing::approval(&mut u, "alpha", "Review");
     for (cmd, mode) in [
         ("/auto", Access::Write),
         ("/yolo", Access::All),
@@ -314,16 +287,7 @@ async fn approval_preserves_board_and_pastes_require_enter() {
     let mut u = ui();
     testing::mark_busy(&mut u, Mode::Swarm);
     u.open(Panel::Board);
-    let (answer, mut wait) = tokio::sync::oneshot::channel();
-    u.update(
-        "alpha".into(),
-        Update::Input(Prompt {
-            title: "Edit file?".into(),
-            options: vec!["Deny".into(), "Allow once".into()],
-            permission: true,
-            answer,
-        }),
-    );
+    let mut wait = testing::approval(&mut u, "alpha", "Edit file?");
     u.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
     assert!(wait.try_recv().is_err());
     u.paste_text("y");
@@ -355,23 +319,14 @@ async fn typing_through_an_approval_cannot_accept_it() {
     let mut u = ui();
     testing::mark_busy(&mut u, Mode::Chat);
     u.edit = editor("onl");
-    let (answer, mut wait) = tokio::sync::oneshot::channel();
-    u.update(
-        "lead".into(),
-        Update::Input(Prompt {
-            title: "Edit?".into(),
-            options: vec!["Deny".into(), "Allow".into()],
-            permission: true,
-            answer,
-        }),
-    );
+    let mut wait = testing::approval(&mut u, "lead", "Edit?");
     u.key(KeyEvent::new(K::Char('y'), Mod::NONE));
     assert_eq!(u.edit.lines(), ["only"]);
     assert!(wait.try_recv().is_err());
     u.key(KeyEvent::new(K::F(2), Mod::NONE));
     assert!(u.panel == Panel::Question);
     u.key(KeyEvent::new(K::Char('n'), Mod::NONE));
-    assert_eq!(wait.try_recv().unwrap(), None);
+    assert!(!wait.try_recv().unwrap());
     assert_eq!(u.edit.lines(), ["only"]);
     u.cancel();
 }
