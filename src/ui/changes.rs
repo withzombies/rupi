@@ -66,7 +66,15 @@ impl Snapshot {
         if after.root.is_none() {
             return "Partial snapshot · workspace unavailable, cannot compare changes.\n".into();
         }
-        let mut patch = String::new();
+        const LIMIT: usize = 50_000;
+        const TRUNCATED: &str = "\n[diff truncated]\n";
+        let mut patch = String::from(
+            "Turn changes · concurrent edits may be included · ignored files excluded\n",
+        );
+        if self.limited || after.limited {
+            patch.push_str("Partial snapshot · unreadable, binary or oversized files omitted.\n");
+        }
+        let header_len = patch.len();
         for path in self
             .files
             .keys()
@@ -94,29 +102,25 @@ impl Snapshot {
                 "Modified"
             };
             patch.push_str(&format!("{kind} {}\n", path.display()));
-            if matches!(old, Some(None)) || matches!(new, Some(None)) {
-                continue;
+            if !matches!(old, Some(None)) && !matches!(new, Some(None)) {
+                let diff = similar::TextDiff::configure()
+                    .timeout(Duration::from_millis(80))
+                    .diff_lines(
+                        old.and_then(Option::as_deref).unwrap_or(""),
+                        new.and_then(Option::as_deref).unwrap_or(""),
+                    );
+                patch.push_str(&diff.unified_diff().context_radius(2).to_string());
             }
-            let diff = similar::TextDiff::configure()
-                .timeout(Duration::from_millis(80))
-                .diff_lines(
-                    old.and_then(Option::as_deref).unwrap_or(""),
-                    new.and_then(Option::as_deref).unwrap_or(""),
-                );
-            patch.push_str(&diff.unified_diff().context_radius(2).to_string());
-            if patch.len() > 50000 {
-                patch.truncate(patch.floor_char_boundary(50000));
-                patch.push_str("\n[diff truncated]\n");
+            if patch.len() > LIMIT {
+                patch.truncate(patch.floor_char_boundary(LIMIT - TRUNCATED.len()));
+                patch.push_str(TRUNCATED);
                 break;
             }
         }
-        if patch.is_empty() {
+        if patch.len() == header_len {
             patch.push_str("No captured text changes.\n");
         }
-        if self.limited || after.limited {
-            patch.push_str("Partial snapshot · unreadable, binary or oversized files omitted.\n");
-        }
-        format!("Turn changes · concurrent edits may be included · ignored files excluded\n{patch}")
+        patch
     }
 }
 #[test]
@@ -168,4 +172,14 @@ fn only_confirmed_deletions_are_reported() {
         patch.contains("Partial snapshot") && !patch.contains("Deleted gone"),
         "{patch}"
     );
+}
+#[test]
+fn omitted_files_respect_diff_budget() {
+    let mut before = Snapshot::default();
+    for i in 0..5000 {
+        before.files.insert(format!("binary-{i}").into(), None);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let patch = before.compare(Snapshot::capture(dir.path()));
+    assert!(patch.len() <= 50000 && patch.contains("truncated"));
 }
