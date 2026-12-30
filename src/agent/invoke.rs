@@ -40,6 +40,7 @@ impl Agent {
                     !question.trim().is_empty() && options.len() <= 9,
                     "expected a question and at most nine options"
                 );
+                self.observer.phase(run.who, RunPhase::WaitingForAnswer);
                 self.observer
                     .ask(run.who, question, &options)
                     .await
@@ -203,6 +204,7 @@ impl Agent {
                 Access::Write if call.name != "bash" => None,
                 Access::Ask => {
                     let preview = files.preview(&call.name, &call.args)?;
+                    self.observer.phase(run.who, RunPhase::WaitingForApproval);
                     let decision = self.observer.approve_preview(run.who, call, &preview);
                     let approved = if let Some(rx) = &mut changes {
                         tokio::select! {

@@ -12,6 +12,26 @@ fn target() -> Target {
     }
 }
 #[test]
+fn a_shell_start_is_distinct_from_an_observed_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut journal = store(root.path());
+    journal.begin(&target(), "check", Mode::Chat, 0, &Session::default())?;
+    let recorder = journal.recorder();
+    let workspace = rupi::tools::Workspace::new(root.path())?;
+    let (control, _pending) = workspace.prepare_bash("echo PRIVATE")?;
+    recorder.observe("lead", &Event::Shell(control))?;
+    let saved = journal.load("latest")?;
+    assert!(saved.turns[0].actions.is_empty());
+    let message = saved.turns[0].details().last().unwrap();
+    assert!(
+        message.ends_with("lead · shell started") && !message.contains("PRIVATE"),
+        "{message}"
+    );
+    assert!(journal.interrupt().is_empty());
+    Ok(())
+}
+
+#[test]
 fn worker_lifecycle_records_never_become_actions_or_replayed_instructions() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut journal = store(root.path());

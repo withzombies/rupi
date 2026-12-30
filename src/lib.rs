@@ -260,6 +260,10 @@ pub enum RunPhase {
     /// Includes time spent waiting for a model slot or an endpoint retry.
     ModelRequest,
     #[cfg(feature = "coding")]
+    WaitingForApproval,
+    #[cfg(feature = "coding")]
+    WaitingForAnswer,
+    #[cfg(feature = "coding")]
     WaitingForWorkers,
     /// Ordinary delegation reports included in the lead's next step.
     #[cfg(feature = "coding")]

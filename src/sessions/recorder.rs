@@ -55,22 +55,21 @@ impl Recorder {
             return Ok(());
         };
         let mut log = log.lock().unwrap();
-        match phase {
-            RunPhase::ModelRequest => {
-                log.notice(who, Checkpoint::Activity, "model request started")
-            }
-            RunPhase::WaitingForWorkers => {
-                log.notice(who, Checkpoint::Activity, "waiting for workers")
-            }
+        let label = match phase {
+            RunPhase::ModelRequest => "model request started",
+            RunPhase::WaitingForWorkers => "waiting for workers",
+            RunPhase::WaitingForApproval => "waiting for approval",
+            RunPhase::WaitingForAnswer => "waiting for an answer",
             RunPhase::WorkerReports(count) => {
                 let noun = if count == 1 { "report" } else { "reports" };
-                log.notice(
+                return log.notice(
                     who,
                     Checkpoint::Worker,
                     &format!("received {count} worker {noun}"),
-                )
+                );
             }
-        }
+        };
+        log.notice(who, Checkpoint::Activity, label)
     }
 
     pub async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
