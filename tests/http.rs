@@ -753,24 +753,45 @@ async fn padded_read_keys_work_without_changing_literals_or_mutation_arguments()
 #[tokio::test]
 async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
     let (url, server) = server(vec![
-        json!({"choices":[{"message":{"content":"checked"}}]}).to_string(),
+        json!({"choices":[{"message":{"reasoning_content":"first draft","tool_calls":[{"id":"probe","function":{"name":"read","arguments":{"path":"status"}}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"checked","reasoning_content":"second draft"}}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"recommend","arguments":"not JSON"}}]}}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"stop","arguments":{"status":"complete","reason":"verified"}}}]}}]}).to_string(),
     ]);
     let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("status"), "42 passed").unwrap();
     let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
     let agent = Agent::new(
         Arc::new(ep.model("test")),
         tools::Workspace::new(temp.path()).unwrap(),
     );
+    let mut session = Session::default();
     let result = agent
-        .run(&mut Session::default(), "check", Mode::Persistent)
+        .run(&mut session, "check", Mode::Persistent)
         .await
         .unwrap();
     assert_eq!(result, "checked\ncomplete: verified");
     let requests = server.join().unwrap();
-    assert_eq!(requests[1].1["tools"], requests[2].1["tools"]);
-    assert_eq!(requests[2].1["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        requests[1].1["messages"][2]["reasoning_content"],
+        "first draft"
+    );
+    assert_eq!(requests[2].1["tools"], requests[3].1["tools"]);
+    for (_, review) in &requests[2..] {
+        assert_eq!(review["tools"].as_array().unwrap().len(), 2);
+        let evidence = review["messages"].as_array().unwrap();
+        assert_eq!(evidence[2]["tool_calls"][0]["id"], "probe");
+        assert_eq!(evidence[3]["content"], "42 passed");
+        assert_eq!(evidence[4]["content"], "checked");
+        assert!(
+            evidence
+                .iter()
+                .all(|m| m.get("reasoning_content").is_none())
+        );
+    }
+    assert!(
+        matches!(&session.messages[3], Message::Assistant(reply) if reply.reasoning == "second draft")
+    );
 }
 
 #[test]

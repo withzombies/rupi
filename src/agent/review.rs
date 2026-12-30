@@ -51,7 +51,15 @@ impl Agent {
                 &["status", "reason"],
             ),
         ];
+        // The reviewer starts a separate conversation. Give it the lead's
+        // observable actions, results and answers. Keep prior reasoning on
+        // the lead's own thread for subsequent implementation steps.
         let mut messages = history.to_vec();
+        for message in &mut messages {
+            if let Message::Assistant(reply) = message {
+                reply.reasoning = String::new();
+            }
+        }
         messages.push(Message::User(format!(
             "Original request: {objective}\nIf asked to keep going, what should the agent do next?"
         )));
