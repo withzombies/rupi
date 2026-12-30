@@ -1,5 +1,6 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
+mod index;
 mod replay;
 use crate::activity::Action;
 use anyhow::{Context, Result, ensure};
@@ -314,14 +315,15 @@ impl Journal {
                 continue;
             };
             let meta = file.metadata()?;
-            let Ok((h, n)) = self.header(&mut BufReader::new(file)) else {
+            let mut reader = BufReader::new(file);
+            let Ok((h, n)) = self.header(&mut reader) else {
                 continue;
             };
-            if meta.len() > n {
+            if let Some(target) = index::latest_target(&mut reader, n, meta.len(), h.target)? {
                 entries.push(Entry {
                     id: id.into(),
                     title: h.title,
-                    target: h.target,
+                    target,
                     modified: meta.modified()?,
                 });
             }
@@ -619,12 +621,37 @@ mod tests {
             log.begin(&model, "prompt", Mode::Chat, 0, &state)?;
             log.finish(&state, "ok")?;
         }
-        assert_eq!(log.list()?.len(), 1);
+        log.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
+        let entries = log.list()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].target.label, next.label);
         let saved = log.load("latest")?;
         assert_eq!(saved.target.label, next.label);
         assert_eq!(saved.turns.len(), 2);
         Ok(())
     }
+    #[test]
+    fn unfinished_first_record_cannot_hide_a_resumable_session() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut log = store(temp.path());
+        let state = Session::default();
+        log.begin(&target(), "valid", Mode::Chat, 0, &state)?;
+        log.finish(&state, "ok")?;
+        let id = log.id().unwrap().to_owned();
+        log.reset();
+        log.begin(&target(), "partial", Mode::Chat, 0, &state)?;
+        log.interrupt();
+        let file = log.open(log.id().unwrap(), true)?;
+        let len = file.metadata()?.len();
+        file.set_len(len - 1)?;
+        let entries = log.list()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(log.load("latest")?.turns[0].prompt, "valid");
+        assert_eq!(file.metadata()?.len(), len - 1);
+        Ok(())
+    }
+
     #[test]
     fn interrupted_swarm_has_the_same_bounded_history_live_and_after_another_turn() -> Result<()> {
         let temp = tempfile::tempdir()?;
