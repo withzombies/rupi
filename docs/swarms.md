@@ -10,13 +10,15 @@ Use `/swarm` when work can proceed in parallel **and** the parts need to agree. 
 
 ## What happens on a turn
 
-1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. Empty projects go straight to delegation. This happens after you request a swarm and is independent of HTTP model discovery.
+1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. The prompt asks it to check the code and build for missing pieces, since documentation can be stale. Empty projects go straight to delegation. This happens after you request a swarm and is independent of HTTP model discovery.
 2. **Assign work.** The lead calls `subagent` with named tasks. The initial batch requires at least two workers when the limit permits. The call returns immediately. Workers have their own transcripts and share the project. Only the lead can start workers.
 3. **Work together.** The lead regains its ordinary tools, including `read`, `write`, `edit`, `bash` and `web_search` when enabled. It can publish decisions, inspect progress, work on its own files, and assign additional tasks when slots open. Workers can contact peers directly.
 4. **Collect reports.** Each worker saves its last step for a report, including any unfinished work. A failed assignment shows `!` in the roster and sends a failure report to the lead. Reusing an idle name for a follow-up restores that worker's successful context within this turn. Failed requests with incomplete tool exchanges are discarded.
 5. **Integrate.** An early final answer cannot finish a swarm while a worker is active or a post is unread. Near the step limit the lead stops launching jobs and waits for active workers to finish within their own budgets. It reserves the last eighth of its steps, between one and six, for integration and reporting.
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
+
+The harness enforces delegation, file ownership for edits and writes, and waiting for worker reports. The model chooses what to build and how to test it. Describe important behavior to preserve in the request and check it independently. For example, [a slow dependency can reveal a regression](evaluation.md#test-responsiveness-under-load) even when all existing tests pass.
 
 The first successful `write` or `edit` to a project file in each assignment wakes the lead with a **[Progress]** post. The lead can check integration while the worker continues. Private scratch files don't trigger a post. If an assignment fails, the report includes up to six changed paths from file tools and the last Bash command's result when available. The lead still needs to verify the files and run any missing checks.
 

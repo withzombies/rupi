@@ -53,6 +53,15 @@ Use a project and prompt that go together. This example assumes an existing C++ 
 
 To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt unchanged. To isolate the cost of reasoning on a supported model, repeat with `--effort none`. Inspect correctness as well as elapsed time. A passing example project doesn't establish compatibility with all of nginx.
 
+### Test responsiveness under load
+
+A server can pass every HTTP check on cached files and still block its event loop during slow disk or DNS work. Check the starting source before judging a rewrite. The README may describe an older implementation.
+
+1. In a separate copy of the output, instrument the static file and DNS functions to signal that work has started, then pause for 750 ms. Keep this test change out of the patch you evaluate.
+2. Start a static request. Wait for the signal, then time a second connection to `/health`. Check the status and body of both responses. Repeat with a proxied request that triggers DNS resolution.
+3. Run each case several times. Compare the health latency with an idle baseline and confirm the slow request is still outstanding when the health check finishes. Use a generous limit, such as half the injected delay. An absent signal means the test missed its target.
+4. If a run fails, save the original output. Evaluate a specific repair request on another copy and record the extra time and mode separately.
+
 ### Reading a slow run
 
 After ten seconds the TUI shows the longest **model request** in the footer. Open the agents panel with `a` or the swarm board with `b` to check individual workers. With `-v`, the CLI reports elapsed time and received output size every 30 seconds.
