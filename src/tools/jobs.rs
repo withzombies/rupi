@@ -4,7 +4,9 @@ use super::*;
 use std::{collections::HashSet, sync::Mutex};
 use tokio::{sync::Notify, task::JoinHandle};
 
+const MAX_RUNNING: usize = 16;
 const RETAINED_JOBS: usize = 64;
+const RETAINED_LOGS: usize = 8;
 
 #[derive(Default)]
 pub struct ShellJobs {
@@ -102,17 +104,20 @@ impl Table {
     fn running(&self) -> usize {
         self.jobs.iter().filter(|j| j.result.is_none()).count()
     }
-    fn log(&mut self, id: &str) -> Capture {
-        if !self.retain {
-            return Capture::new();
+    /// A foreground capture and a background job share the same namespace.
+    /// Evicting a log must never free its ID or discard the job's outcome.
+    fn register(&mut self, control: &ShellControl) -> String {
+        self.next += 1;
+        let id = format!("#{}", self.next);
+        if self.retain {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            control.capture(Arc::downgrade(&log));
+            if self.logs.len() >= RETAINED_LOGS {
+                self.logs.pop_front();
+            }
+            self.logs.push_back((id.clone(), log));
         }
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let handle = Arc::downgrade(&log);
-        if self.logs.len() >= 8 {
-            self.logs.pop_front();
-        }
-        self.logs.push_back((id.into(), log));
-        handle
+        id
     }
 }
 impl ShellJobs {
@@ -125,13 +130,7 @@ impl ShellJobs {
     }
     pub(crate) fn capture(&self, control: &ShellControl) -> Option<String> {
         let mut table = self.table.lock().unwrap();
-        if !table.retain {
-            return None;
-        }
-        table.next += 1;
-        let id = format!("#{}", table.next);
-        control.capture(table.log(&id));
-        Some(id)
+        table.retain.then(|| table.register(control))
     }
     pub fn logging(&self) -> bool {
         self.table.lock().unwrap().retain
@@ -143,6 +142,9 @@ impl ShellJobs {
             "Log retention off · /logs on for future commands"
         );
         if id.is_empty() {
+            if table.logs.is_empty() {
+                return Ok("No retained logs yet".into());
+            }
             return Ok(format!(
                 "Retained logs · {}",
                 table
@@ -193,16 +195,14 @@ impl ShellJobs {
         let (control, run) = shell::Supervision::schedule(workspace, command.to_owned(), seconds)?;
         let mut table = self.table.lock().unwrap();
         ensure!(
-            table.running() < 16,
-            "16 background shells running · stop or wait for one"
+            table.running() < MAX_RUNNING,
+            "{MAX_RUNNING} background shells running · stop or wait for one"
         );
         if table.jobs.len() >= RETAINED_JOBS {
             let old = table.jobs.iter().position(|j| j.result.is_some()).unwrap();
             table.jobs.remove(old);
         }
-        table.next += 1;
-        let id = format!("#{}", table.next);
-        control.capture(table.log(&id));
+        let id = table.register(&control);
         // Publish the result under the same lock used by status and delivery.
         // A running task must never keep its own job table alive.
         let owner = Arc::downgrade(&self.table);

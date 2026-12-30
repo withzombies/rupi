@@ -134,3 +134,79 @@ async fn running_job_has_live_output_and_cancels_on_last_drop() -> Result<()> {
     timeout(Duration::from_secs(2), control.finished()).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn foreground_and_background_logs_share_ids_but_not_a_retention_queue() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::new(root.path())?;
+    let jobs = ShellJobs::default();
+    let (control, command) = ws.prepare_bash("printf one")?;
+    assert!(jobs.capture(&control).is_none());
+    assert_eq!(jobs.status("")?, "No background shells");
+    jobs.retain_logs(true);
+    assert_eq!(jobs.capture(&control).as_deref(), Some("#1"));
+    command.await?;
+    let id = jobs.start(ws.clone(), "printf two", 5)?;
+    assert_eq!(id, "#2");
+    assert!(jobs.wait(&id, 5).await?.ends_with("two"));
+    assert!(jobs.log("#1", "", 0)?.ends_with("one"));
+    assert!(jobs.log("#2", "", 0)?.ends_with("two"));
+    assert!(jobs.status("#1").is_err());
+    for n in 3..=10 {
+        let (control, _command) = ws.prepare_bash("never executed")?;
+        assert_eq!(jobs.capture(&control), Some(format!("#{n}")));
+    }
+    assert_eq!(
+        jobs.log("", "", 0)?,
+        "Retained logs · #3 #4 #5 #6 #7 #8 #9 #10"
+    );
+    assert!(jobs.log("#2", "", 0).is_err());
+    assert!(jobs.status("#2")?.ends_with("two"));
+    jobs.retain_logs(false);
+    jobs.retain_logs(true);
+    assert_eq!(jobs.log("", "", 0)?, "No retained logs yet");
+    assert_eq!(jobs.start(ws, "printf more", 5)?, "#11");
+    assert!(jobs.wait("#11", 5).await?.ends_with("more"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_table_rejects_launches_before_claiming_an_id_or_starting_a_process() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::new(root.path())?;
+    let jobs = ShellJobs::default();
+    for n in 1..=16 {
+        let id = jobs.start(ws.clone(), "touch unexpected", 10)?;
+        assert_eq!(id, format!("#{n}"));
+    }
+    assert!(jobs.start(ws.clone(), "touch unexpected", 10).is_err());
+    assert_eq!(jobs.running(), 16);
+    assert!(
+        jobs.outcomes()
+            .iter()
+            .all(|(_, state, _)| *state == "unfinished")
+    );
+    for n in 1..=16 {
+        jobs.stop(&format!("#{n}"))?;
+    }
+    assert!(jobs.status("")?.contains("stopping"));
+    for n in 1..=16 {
+        let status = jobs.wait(&format!("#{n}"), 5).await?;
+        assert!(status.contains("failed"), "{status}");
+    }
+    assert!(!root.path().join("unexpected").exists());
+    assert!(jobs.messages().is_empty());
+    for n in 17..=RETAINED_JOBS + 3 {
+        let id = jobs.start(ws.clone(), "touch unexpected", 10)?;
+        assert_eq!(id, format!("#{n}"));
+        jobs.stop(&id)?;
+        assert!(jobs.wait(&id, 5).await?.contains("failed"));
+    }
+    assert!(jobs.status("#3").is_err());
+    assert!(jobs.status("#4").is_ok());
+    assert_eq!(jobs.outcomes().len(), RETAINED_JOBS);
+    assert!(jobs.messages().is_empty());
+    assert!(jobs.delivered.lock().unwrap().len() <= RETAINED_JOBS);
+    assert!(!root.path().join("unexpected").exists());
+    Ok(())
+}

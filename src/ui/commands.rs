@@ -86,9 +86,14 @@ impl Ui {
                 jobs.retain_logs(arg == "on");
                 return Ok(format!("Shell log retention {arg}"));
             }
-            let (id, query) = arg.split_once(' ').unwrap_or((arg, ""));
-            if let Some(n) = query.strip_prefix("offset ") {
-                return jobs.log(id, "", n.parse()?);
+            let (id, query) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+            let query = query.trim_start();
+            if let Some(n) = query
+                .strip_prefix("offset")
+                .and_then(|rest| rest.strip_prefix(char::is_whitespace))
+            {
+                let bytes = n.trim().parse().context("Use /logs #ID offset BYTES")?;
+                return jobs.log(id, "", bytes);
             }
             return jobs.log(id, query, 0);
         }

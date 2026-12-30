@@ -428,3 +428,36 @@ async fn shift_tab_respects_the_running_mode_and_never_unlocks_a_plan() {
     ui.live_submit("/access yolo");
     assert_eq!((ui.mode(), ui.settings.access), (Mode::Plan, Access::Ask));
 }
+
+#[tokio::test]
+async fn shell_commands_list_control_and_search_the_same_job_in_idle_and_live_editors() -> Result<()>
+{
+    let (_root, mut u, _provider) = testing::project()?;
+    u.submit("/jobs");
+    assert!(u.hint.contains("No background"));
+    u.submit("/logs on");
+    u.submit("/logs");
+    assert_eq!(u.hint, "No retained logs yet");
+    u.submit("/bg printf '0123456789'");
+    assert!(u.hint.contains("#1"));
+    u.submit("/timeout #1 30");
+    assert_eq!(u.hint, "#1 · 30s left");
+    testing::wait_for_jobs(&u).await?;
+    testing::mark_busy(&mut u, Mode::Chat);
+    u.live_submit("/jobs #1");
+    assert!(u.hint.contains("exit 0"));
+    u.live_submit("/logs #1   567");
+    assert!(u.hint.contains("0123456789"), "{}", u.hint);
+    u.live_submit("/logs #1 offset 5");
+    assert!(u.hint.ends_with("56789") && !u.hint.contains("01234"));
+    u.live_submit("/logs #1 offset nope");
+    assert!(u.hint.contains("offset"), "{}", u.hint);
+    u.live_submit("/timeout #1 50 extra");
+    assert!(u.hint.contains("/timeout"));
+    u.live_submit("/logs off");
+    assert!(!u.session.jobs.logging());
+    u.live_submit("/logs #1");
+    assert!(u.hint.contains("retention off"));
+    u.cancel();
+    Ok(())
+}
