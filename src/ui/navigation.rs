@@ -7,6 +7,7 @@ pub(super) enum Panel {
     None,
     Help,
     Agents,
+    Jobs,
     Board,
     Todos,
     History,
@@ -21,16 +22,50 @@ pub(super) enum Panel {
 #[derive(Default)]
 pub(super) struct Scroll {
     pub offset: usize,
-    follow: bool,
+    pub follow: bool,
+    maximum: usize,
+    seen: usize,
 }
 
 impl Scroll {
+    pub fn for_panel(panel: Panel) -> Self {
+        Self {
+            follow: panel.activity(),
+            ..Self::default()
+        }
+    }
+
+    pub fn unseen(&mut self, count: usize) -> usize {
+        if self.follow {
+            self.seen = count;
+        }
+        count.saturating_sub(self.seen)
+    }
+
     pub fn by(&mut self, lines: isize) {
         self.follow = false;
         self.offset = self.offset.saturating_add_signed(lines);
     }
 
+    pub fn end(&mut self) {
+        self.follow = true;
+        self.offset = self.maximum;
+    }
+
+    /// Use the last rendered boundary for keyboard navigation. A resize
+    /// or a shorter live preview alone must never unpause a reader.
+    pub fn page_live(&mut self, lines: isize) {
+        if lines < 0 && self.offset > 0 {
+            self.follow = false;
+        }
+        self.offset = self.offset.saturating_add_signed(lines);
+        if lines > 0 && self.offset >= self.maximum {
+            self.follow = true;
+        }
+    }
+
     pub fn position(&mut self, maximum: usize) -> usize {
+        self.maximum = maximum;
         self.offset = if self.follow {
             maximum
         } else {
@@ -86,6 +121,7 @@ impl Ui {
     /// A queued turn can replace the entire roster while the viewer is open.
     pub(super) fn clear_members(&mut self) {
         self.members.clear();
+        self.monitor.agent = None;
         if self.panel == Panel::Agents {
             self.open(Panel::Agents);
         }
@@ -118,9 +154,27 @@ impl Ui {
         if p == Panel::History {
             self.load_history()
         }
+        self.monitor.dismiss();
+        if self.panel == Panel::Agents
+            && let Some(name) = self.members.keys().nth(self.index)
+        {
+            self.monitor.agent = Some((name.clone(), std::mem::take(&mut self.scroll)));
+        }
+        if p.activity() {
+            self.monitor.last = Some(p)
+        }
         self.panel = p;
-        self.scroll = Scroll::default();
+        self.scroll = Scroll::for_panel(p);
         self.index = 0;
+        if p == Panel::Agents {
+            self.index = self.roster().first().copied().unwrap_or(0);
+            if let Some((name, scroll)) = self.monitor.agent.take()
+                && let Some(i) = self.members.keys().position(|s| s == &name)
+            {
+                self.index = i;
+                self.scroll = scroll;
+            }
+        }
         self.query.clear();
         if p == Panel::Question {
             self.answer = editor("");
@@ -169,6 +223,10 @@ impl Ui {
     pub(super) fn panel_shortcut(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(Mod::CONTROL);
         let alt = key.modifiers.contains(Mod::ALT);
+        if ctrl && key.code == K::Char('o') {
+            self.toggle_activity();
+            return true;
+        }
         let toggle = match key.code {
             K::F(1) => Some(Panel::Help),
             K::Char('a') if alt => Some(Panel::Agents),
@@ -186,11 +244,17 @@ impl Ui {
         false
     }
 
+    pub(super) fn select_row(&mut self, index: usize) {
+        if self.index != index {
+            self.index = index;
+            self.scroll = Scroll::for_panel(self.panel);
+        }
+    }
+
     pub(super) fn panel_key(&mut self, code: K) -> Option<String> {
         let n = match self.panel {
             Panel::Models => self.list.models.len(),
             Panel::Sessions => self.saved_sessions.len(),
-            Panel::Agents => self.members.len(),
             _ => 0,
         };
         match code {
@@ -200,7 +264,6 @@ impl Ui {
             K::Char('t') => self.open(Panel::Todos),
             K::Char(' ') => self.scroll.by(5),
             K::Char('u') => self.scroll.by(-5),
-            K::Char('c') if self.panel == Panel::Agents => self.select_output(),
             K::Char('r') if self.panel == Panel::Models => return Some("/models".into()),
             K::Enter if self.panel == Panel::Models => self.choose(self.index),
             K::Enter if self.panel == Panel::Sessions => {
@@ -212,22 +275,16 @@ impl Ui {
                     self.hint = clean(&format!("{e:#}"));
                 }
             }
-            K::Tab | K::Right if self.panel != Panel::Models => self.open(match self.panel {
-                Panel::Agents => Panel::Board,
-                _ => Panel::Agents,
-            }),
-            K::Up | K::Char('k') if n > 0 => {
-                self.index = self.index.saturating_sub(1);
-                self.scroll = Scroll::default()
-            }
-            K::Down | K::Char('j') if n > 0 => {
-                self.index = (self.index + 1).min(n - 1);
-                self.scroll = Scroll::default()
-            }
+            K::Tab | K::Right if self.panel != Panel::Models => self.open(Panel::Agents),
+            K::Up | K::Char('k') if n > 0 => self.select_row(self.index.saturating_sub(1)),
+            K::Down | K::Char('j') if n > 0 => self.select_row((self.index + 1).min(n - 1)),
             K::Up | K::Char('k') | K::PageUp => self.scroll.by(-8),
             K::Down | K::Char('j') | K::PageDown => self.scroll.by(8),
-            K::End => self.scroll.follow = true,
-            K::Home => self.scroll = Scroll::default(),
+            K::End => self.scroll.end(),
+            K::Home => {
+                self.scroll.follow = false;
+                self.scroll.offset = 0;
+            }
             _ => (),
         }
 

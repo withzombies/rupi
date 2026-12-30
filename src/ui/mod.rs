@@ -14,6 +14,7 @@ mod input;
 mod member;
 use member::{End, Member, Meter, Phase};
 mod model;
+mod monitor;
 mod navigation;
 use navigation::{Bookmark, Panel, Scroll};
 mod paste;
@@ -87,6 +88,7 @@ struct Ui {
     pastes: paste::Pastes,
     can_restore: bool,
     pasted_during_run: bool,
+    monitor: monitor::Monitor,
     panel: Panel,
     index: usize,
     scroll: Scroll,
@@ -147,6 +149,7 @@ impl Ui {
             pastes: Default::default(),
             can_restore: false,
             pasted_during_run: false,
+            monitor: Default::default(),
             panel: Panel::None,
             index: 0,
             scroll: Default::default(),
@@ -206,3 +209,6 @@ impl Ui {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod activity_tests;

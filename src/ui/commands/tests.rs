@@ -204,7 +204,7 @@ async fn saved_board_ignores_reused_names_in_later_turns() {
     assert!(ui.panel == Panel::Board);
     let text = testing::render(&mut ui, 40, 22);
     assert!(
-        text.contains("·  dev") && text.contains("build passed"),
+        text.contains("dev → lead") && text.contains("build passed"),
         "{text}"
     );
     ui.cancel();
@@ -214,7 +214,7 @@ async fn saved_board_ignores_reused_names_in_later_turns() {
     ui.open(Panel::Board);
     let text = testing::render(&mut ui, 40, 22);
     assert!(
-        text.contains("dev  working") && !text.contains("build passed"),
+        text.contains("Waiting for posts") && !text.contains("build passed"),
         "{text}"
     );
     ui.cancel();
@@ -344,6 +344,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
         "{screen}"
     );
     ui.open(Panel::Agents);
+    testing::key(&mut ui, K::Down, Mod::NONE);
     testing::key(&mut ui, K::Char('x'), Mod::CONTROL);
     let copied = testing::copied(&mut ui);
     assert!(copied.lines().any(|line| line == "linking"), "{copied}");
@@ -532,7 +533,8 @@ async fn shell_commands_list_control_and_search_the_same_job_in_idle_and_live_ed
 {
     let (_root, mut u, _provider) = testing::project()?;
     u.submit("/jobs");
-    assert!(u.hint.contains("No background"));
+    assert!(u.panel == Panel::Jobs);
+    u.open(Panel::None);
     u.submit("/logs on");
     u.submit("/logs");
     assert_eq!(u.hint, "No retained logs yet");

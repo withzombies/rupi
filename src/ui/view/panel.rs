@@ -15,7 +15,7 @@ fn choices(f: &mut Frame, area: Rect, items: Vec<Line<'static>>, index: usize) {
         .highlight_style(Style::new().bg(MINT).fg(INK).add_modifier(Modifier::BOLD));
     f.render_stateful_widget(list, area, &mut state)
 }
-fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut Scroll) {
+pub(super) fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut Scroll) {
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     let max = p
         .line_count(area.width.max(1))
@@ -52,16 +52,12 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
         commands::picker(f, ui, content);
         return;
     }
-    if ui.panel == Panel::Board {
-        return board::draw(f, ui, content);
+    if ui.panel.activity() {
+        return activity_view::draw(f, ui, content);
     }
     let (name, help) = match ui.panel {
         Panel::Import => ("Review image upload", "Enter accept   Esc cancel"),
         Panel::Help => ("Keyboard & commands", "↑ ↓ scroll"),
-        Panel::Agents => (
-            "Agents",
-            "↑ ↓ select   PgUp PgDn scroll   End follow   c copy text",
-        ),
         Panel::Todos => ("Tasks", "PgUp PgDn scroll   Tab agents"),
         Panel::Sandbox => ("Sandbox", " /sandbox reset · q back"),
         Panel::Sessions => ("Sessions", "j/k select   Enter resume   q back"),
@@ -74,7 +70,7 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
             "Waiting for you",
             "↑ ↓ choose   Enter send   F2 message lead   PgUp PgDn scroll",
         ),
-        Panel::None | Panel::Board | Panel::Select => return,
+        Panel::None | Panel::Agents | Panel::Jobs | Panel::Board | Panel::Select => return,
     };
     let pending = if ui.panel == Panel::Question && ui.inputs.len() > 1 {
         format!(" · +{} waiting", ui.inputs.len() - 1)
@@ -94,7 +90,6 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
             Panel::Import => " Enter accept · Esc cancel",
             Panel::Question if ui.approving() => " Esc deny · F2 message · Enter select",
             Panel::Question => " Esc dismiss · ↑↓ choose · Enter",
-            Panel::Agents => " j/k agent · c select · q",
             _ => " j/k scroll · a/b/t views · q",
         };
         f.render_widget(hint.fg(MUTED), keys)
@@ -274,45 +269,7 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
             lines.push(Line::from("  /sandbox reset removes extra grants.").fg(MUTED));
             detail(f, body, lines, &mut ui.scroll)
         }
-        Panel::Agents => {
-            if ui.members.is_empty() {
-                f.render_widget(" No agent activity yet.".fg(MUTED), body);
-                return;
-            }
-            let [left, right] = if narrow {
-                Layout::vertical([Length((ui.members.len() as u16).min(3)), Min(1)]).areas(body)
-            } else {
-                Layout::horizontal([Percentage(28), Min(1)]).areas(body)
-            };
-            let items = ui
-                .members
-                .iter()
-                .map(|(name, m)| Line::from(format!("{} {name}", m.icon())))
-                .collect();
-            choices(f, left, items, ui.index);
-            if let Some((name, m)) = ui.members.iter_mut().nth(ui.index) {
-                let [status, transcript] = Layout::vertical([Length(1), Min(0)]).areas(right);
-                f.render_widget(
-                    Line::from(format!("  {}", m.activity())).fg(MINT).bold(),
-                    status,
-                );
-                let mut lines = m.live_lines(ui.thinking);
-                if let Some(shell) = m.shell() {
-                    lines.push(
-                        Line::from(format!(
-                            "{} · /kill {name} · /timeout {name} N",
-                            shell.countdown()
-                        ))
-                        .fg(GOLD),
-                    );
-                }
-                let visible = m
-                    .transcript
-                    .viewport(ui.thinking, transcript, &mut ui.scroll, lines);
-                f.render_widget(visible, transcript)
-            }
-        }
-        Panel::Select | Panel::Board => unreachable!(),
+        Panel::Select | Panel::Agents | Panel::Jobs | Panel::Board => unreachable!(),
         Panel::Todos => {
             let lines = ui
                 .session

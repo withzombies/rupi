@@ -71,10 +71,12 @@ fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
     assert!(text.contains("inference unavailable") && !text.contains("✓ dev"));
     assert_eq!(u.last_error, "inference unavailable");
     assert!(u.members["dev"].done());
-    u.open(Panel::Board);
-    assert!(render(&mut u, 100, 20).contains("! dev  failed"));
+    u.open(Panel::Agents);
+    let frame = render(&mut u, 100, 20);
+    assert!(frame.contains("! dev") && frame.contains("failed"));
     u.update("dev".into(), Update::Start("try again".into()));
-    assert!(render(&mut u, 100, 20).contains("● dev  working"));
+    let frame = render(&mut u, 100, 20);
+    assert!(frame.contains("● dev") && frame.contains("working"));
 }
 #[tokio::test(start_paused = true)]
 async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
@@ -140,7 +142,7 @@ async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reas
         pending.contains("model 74s") && pending.contains("waiting"),
         "{pending}"
     );
-    u.open(Panel::Board);
+    testing::key(&mut u, K::Enter, Mod::NONE);
     assert!(render(&mut u, 40, 20).contains("model 74s"));
     u.update("docs".into(), Update::text("secret".repeat(512), true));
     tokio::time::advance(Duration::from_secs(3)).await;
@@ -173,11 +175,14 @@ fn panels_render_and_switch_at_small_sizes() {
     ui.key(KeyEvent::new(K::Char('t'), Mod::CONTROL));
     assert!(render(&mut ui, 90, 22).contains("thinking detail"));
     ui.key(KeyEvent::new(K::Tab, Mod::NONE));
+    assert!(ui.panel == Panel::Jobs);
+    testing::key(&mut ui, K::Tab, Mod::NONE);
     assert!(render(&mut ui, 90, 22).contains("Swarm board"));
     for p in [
         Panel::None,
         Panel::Help,
         Panel::Board,
+        Panel::Jobs,
         Panel::Agents,
         Panel::Models,
         Panel::Sandbox,
@@ -266,13 +271,11 @@ fn board_roster_filter_follow_and_zoom() {
     u.open(Panel::Board);
     for w in [40, 110] {
         let text = render(&mut u, w, 24);
-        for s in ["Roster", "Posts", "Message", "beta status"] {
+        for s in ["Agents", "Jobs", "Board", "beta status"] {
             assert!(text.contains(s), "{s} absent")
         }
     }
-    for k in ['1', 'j', 'p'] {
-        u.key(KeyEvent::new(K::Char(k), Mod::NONE));
-    }
+    u.key(KeyEvent::new(K::Char('p'), Mod::NONE));
     let text = render(&mut u, 90, 24);
     assert!(text.contains("alpha status") && !text.contains("beta status"));
     u.key(KeyEvent::new(K::Char('z'), Mod::NONE));
@@ -482,7 +485,7 @@ async fn navigating_a_live_board_never_changes_permissions() {
     ui.open(Panel::Board);
     testing::key(&mut ui, K::BackTab, Mod::SHIFT);
     assert_eq!(ui.settings.access, Access::Ask);
-    assert!(ui.panel == Panel::Board);
+    assert!(ui.panel == Panel::Jobs);
 }
 
 #[test]

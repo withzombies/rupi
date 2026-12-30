@@ -396,3 +396,25 @@ async fn live_timeout_controls_reach_an_approved_untimed_bash_and_keep_partial_o
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn activity_tabs_return_to_the_same_composer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (base, _provider) = server(vec![json!({"data":[{"id":"mock"}]}).to_string()]);
+    let mut t = Terminal::launch(root.path(), &base, &["--no-log"])?;
+    t.expect("! shell")?;
+    t.send("keep this draft")?;
+    t.expect("keep this draft")?;
+    t.send("\x0f")?;
+    t.expect("Activity")?;
+    t.send("\t")?;
+    // Ratatui only repaints cells that changed from the previous tab.
+    t.expect("jobs yet.")?;
+    t.send("3")?;
+    t.expect("posts")?;
+    t.send("\x0f")?;
+    t.expect("keep this draft")?;
+    t.send("\x1b")?;
+    t.expect("Draft cleared")?;
+    t.exit().await
+}

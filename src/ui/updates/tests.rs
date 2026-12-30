@@ -117,6 +117,50 @@ fn code_preview_attributes_workers_and_keeps_other_tools_quiet() {
 }
 
 #[tokio::test]
+async fn following_an_agent_shows_only_its_live_draft_until_the_request_ends() {
+    use rupi::http::{FileField, FilePreview};
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Chat);
+    let _worker = infer(&mut u, "api");
+    let _lead = infer(&mut u, "lead");
+    u.update("api".into(), Update::text("earlier\n".repeat(40), false));
+    u.open(Panel::Agents);
+    testing::key(&mut u, K::Down, Mod::NONE);
+    testing::key(&mut u, K::Enter, Mod::NONE);
+    for (who, code) in [("api", "fn newest() {}"), ("lead", "fn other() {}")] {
+        u.update(
+            who.into(),
+            Update::Draft(code::Draft::new(FilePreview {
+                path: "code.rs",
+                field: FileField::NewText,
+                text: code,
+            })),
+        );
+    }
+    let frame = render(&mut u, 76, 15);
+    assert!(
+        frame.contains("+ fn newest() {}") && !frame.contains("fn other()"),
+        "{frame}"
+    );
+    assert!(!u.agent_lines().unwrap().join("\n").contains("newest"));
+    u.update("api".into(), Update::usage(Some(50), 200));
+    assert!(!render(&mut u, 76, 15).contains("newest"));
+}
+
+#[tokio::test]
+async fn live_reply_shows_the_latest_wrapped_words_while_streaming() {
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Chat);
+    let _lead = infer(&mut u, "lead");
+    u.update("lead".into(), Update::text("begin ".repeat(120), false));
+    u.update("lead".into(), Update::text("tail-end".into(), false));
+    for width in [90, 56, 35] {
+        let frame = render(&mut u, width, 6);
+        assert!(frame.contains("tail-end"), "{frame}");
+    }
+}
+
+#[tokio::test]
 async fn code_preview_scrolls_the_active_draft_without_committing_discarded_code() {
     use rupi::http::{FileField, FilePreview};
     let mut u = testing::ui_with_model();

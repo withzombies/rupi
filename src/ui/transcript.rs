@@ -32,6 +32,10 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
+    pub(super) fn line_count(&self) -> usize {
+        self.rows.len() + usize::from(!self.partial.is_empty())
+    }
+
     pub(super) fn push(&mut self, line: Line<'static>) {
         self.rows.push(Row {
             line,

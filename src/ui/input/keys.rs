@@ -47,6 +47,9 @@ impl Ui {
             self.interrupt();
             return None;
         }
+        if self.activity_confirm(k) {
+            return None;
+        }
         if self.command_key(k) {
             return None;
         }
@@ -77,8 +80,8 @@ impl Ui {
             return None;
         }
         match self.panel {
-            Panel::Board => {
-                self.board_key(code);
+            p if p.activity() => {
+                self.activity_key(code);
                 return None;
             }
             Panel::None => (),

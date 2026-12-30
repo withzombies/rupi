@@ -73,7 +73,8 @@ impl Ui {
             "/usage" if arg.is_empty() => self.show_usage(),
             "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
             "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
-            "/timeout" | "/kill" | "/jobs" | "/logs" => self.bash_command(cmd, arg),
+            "/jobs" if !arg.is_empty() => self.bash_command(cmd, arg),
+            "/timeout" | "/kill" | "/logs" => self.bash_command(cmd, arg),
             "/access" => match Access::from_str(arg, true) {
                 Ok(access) => self.set_access(access),
                 Err(_) => self.control_error("Choose read, ask, auto or yolo"),
@@ -105,6 +106,8 @@ impl Ui {
             "/stop" if self.busy() => self.cancel(),
             _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
             "/select" => self.select_output(),
+            "/activity" => self.toggle_activity(),
+            "/jobs" => self.open(Panel::Jobs),
             "/agents" => self.open(Panel::Agents),
             "/board" => self.open(Panel::Board),
             "/todo" => self.open(Panel::Todos),

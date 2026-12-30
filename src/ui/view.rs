@@ -7,6 +7,7 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+mod activity_view;
 mod footer;
 mod panel;
 mod status;

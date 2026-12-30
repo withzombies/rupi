@@ -37,7 +37,7 @@ impl Draft {
         1 + self.lines.len() as u16
     }
 
-    pub fn draw(&self, f: &mut Frame, owner: &str, area: Rect) {
+    fn heading(&self, owner: &str) -> (Line<'static>, &'static str, Color) {
         let (tool, mark, color) = match self.field {
             FileField::Content => ("write", "+", ADDED),
             FileField::OldText => ("edit", "−", REMOVED),
@@ -49,6 +49,22 @@ impl Draft {
             tool.fg(MINT).bold(),
             format!("  {}", self.path).fg(MUTED),
         ]);
+        (title, mark, color)
+    }
+
+    /// Only the visible tail of the agent panel gets these provisional
+    /// lines. They disappear on retry and stay out of the copyable history.
+    pub fn live_lines(&self, owner: &str) -> impl Iterator<Item = Line<'static>> {
+        let (title, mark, color) = self.heading(owner);
+        std::iter::once(title).chain(
+            self.lines
+                .iter()
+                .map(move |text| Line::from(format!("    {mark} {text}")).fg(color)),
+        )
+    }
+
+    pub fn draw(&self, f: &mut Frame, owner: &str, area: Rect) {
+        let (title, mark, color) = self.heading(owner);
         let [head, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         f.render_widget(title, head);

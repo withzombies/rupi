@@ -112,7 +112,7 @@ impl Ui {
                 if let Some(run) = &mut self.run {
                     run.swarm = Some(input);
                 }
-                self.note("  swarm · lead assigning work · ⌥B board", LILAC);
+                self.note("  swarm · lead assigning work · ^O activity", LILAC);
             }
             Update::Inference(started, retry) => {
                 let replaced = member
@@ -195,6 +195,7 @@ impl Ui {
                     self.board.assign(&who, &task);
                 }
                 let m = member.or_default();
+                m.started = Some(Instant::now());
                 m.phase = Phase::Working;
                 m.transcript.push(Line::from(task.clone()).fg(MINT));
                 self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);

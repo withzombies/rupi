@@ -191,7 +191,14 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
             .transcript
             .preview(ui.thinking, usize::from(bottom.width) * 2)
     {
-        f.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), bottom)
+        let preview = Paragraph::new(line).wrap(Wrap { trim: false });
+        let top = preview
+            .line_count(bottom.width.max(1))
+            .saturating_sub(usize::from(bottom.height));
+        f.render_widget(
+            preview.scroll((top.try_into().unwrap_or(u16::MAX), 0)),
+            bottom,
+        )
     }
 }
 fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
@@ -233,11 +240,11 @@ fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
         Line::from(" /queue · ⌥↑ recall last · Esc stop & pause").fg(GOLD)
     } else if matches!(activity, Activity::Shell(..)) {
         Line::from(
-            " Esc stop · Enter steer · Tab queue · /kill [name] · /timeout name N · ⌥A agents",
+            " Esc stop · Enter steer · Tab queue · /kill [name] · /timeout name N · ^O activity",
         )
         .fg(GOLD)
     } else if ui.busy() && matches!(activity, Activity::Request(..)) {
-        Line::from(" Enter steer · Tab queue · /retry [name] · ⌥A agents · Esc stop").fg(GOLD)
+        Line::from(" Enter steer · Tab queue · /retry [name] · ^O activity · Esc stop").fg(GOLD)
     } else if !ui.busy() && !ui.edit.is_empty() {
         Line::from(" Esc clear draft · Enter send · /help").fg(MUTED)
     } else if narrow {
@@ -246,7 +253,7 @@ fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
         } else if !ui.images.is_empty() {
             " Return send · ⌫ remove · /detach all"
         } else {
-            " /help · /copy · /attach · /history"
+            " /help · ^O activity · /history"
         })
         .fg(MUTED)
     } else {
@@ -260,7 +267,7 @@ fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
             format!("   ^T thinking {}", if ui.thinking { "on" } else { "off" })
                 .fg(if ui.thinking { LILAC } else { MUTED }),
         );
-        hints.push("   ⌥A agents   ⌥T tasks".fg(MUTED));
+        hints.push("   ^O activity   ⌥T tasks".fg(MUTED));
         Line::from(hints)
     }
 }

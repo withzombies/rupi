@@ -7,6 +7,7 @@ mod rate;
 use rate::Minute;
 
 struct Inference {
+    identity: Arc<()>,
     started: Instant,
     first: Option<Instant>,
     retry: Option<oneshot::Sender<()>>,
@@ -60,6 +61,8 @@ pub(super) struct Member {
     pub shell: Option<tools::ShellControl>,
     pub action: Option<activity::Action>,
     pub phase: Phase,
+    pub started: Option<Instant>,
+    pub elapsed: Duration,
     request: Option<Inference>,
 }
 
@@ -114,8 +117,10 @@ impl Member {
         started: Instant,
         retry: oneshot::Sender<()>,
     ) -> bool {
+        self.started.get_or_insert(started);
         let replaced = self.end_request(meter);
         self.request = Some(Inference {
+            identity: Arc::new(()),
             started,
             first: None,
             retry: Some(retry),
@@ -189,10 +194,19 @@ impl Member {
         self.action = None;
         self.shell = None;
         if !self.done() {
+            if let Some(start) = self.started.take() {
+                self.elapsed = start.elapsed()
+            }
             self.phase = Phase::Finished(end);
         }
     }
 
+    pub fn request_id(&self) -> Option<Arc<()>> {
+        self.request
+            .as_ref()
+            .filter(|_| self.retryable())
+            .map(|r| r.identity.clone())
+    }
     pub fn retryable(&self) -> bool {
         self.request
             .as_ref()
@@ -226,6 +240,13 @@ impl Member {
             format!("model {}s · waiting", wait.as_secs())
         };
         Some((request.started, label))
+    }
+
+    pub fn timing(&self) -> String {
+        let elapsed = self.started.map(|t| t.elapsed()).unwrap_or(self.elapsed);
+        self.slow_request()
+            .map(|(_, label)| label)
+            .unwrap_or_else(|| format!("{}s · {}", elapsed.as_secs(), self.state()))
     }
 
     pub fn activity(&self) -> String {

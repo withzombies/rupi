@@ -313,7 +313,7 @@ async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
     ui.start("initial", Mode::Chat);
     ui.open(Panel::Agents);
     key(&mut ui, K::Tab, Mod::NONE);
-    assert!(ui.panel == Panel::Board);
+    assert!(ui.panel == Panel::Jobs);
     ui.open(Panel::None);
     ui.commands.set_live("/sto");
     key(&mut ui, K::Tab, Mod::NONE);
