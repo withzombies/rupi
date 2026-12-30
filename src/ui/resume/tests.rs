@@ -203,7 +203,7 @@ async fn a_saved_plan_selected_from_the_session_picker_waits_for_f2_and_uses_the
 async fn restored_team_posts_and_missing_images_are_visible_without_restarting_workers()
 -> Result<()> {
     let (_root, mut ui, _model) = testing::project()?;
-    ui.log_start("review screenshot", Mode::Swarm, 1)?;
+    ui.log_start(sessions::Prompt::plain("review screenshot", Mode::Swarm), 1)?;
     ui.session.messages.push(Message::user(
         "review screenshot",
         vec![Image::new("image/png", b"sample")?],
@@ -276,10 +276,19 @@ async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits(
 
 #[tokio::test]
 async fn an_interruption_before_any_action_recovers_only_the_draft() -> Result<()> {
-    for current in [Mode::Goal, Mode::Chat] {
+    for (current, explicit) in [(Mode::Goal, false), (Mode::Chat, false), (Mode::Chat, true)] {
         let (_root, mut ui, mut model) = testing::project()?;
         ui.default_mode = current;
-        ui.submit("/goal inspect the parser");
+        let prompt = if explicit {
+            "/goal inspect the parser"
+        } else {
+            "inspect the parser"
+        };
+        if explicit {
+            ui.submit(prompt);
+        } else {
+            ui.start(prompt, Mode::Goal);
+        }
         let _pending = model.next(&mut ui).await;
         ui.cancel();
         ui.pending.clear();
@@ -292,9 +301,9 @@ async fn an_interruption_before_any_action_recovers_only_the_draft() -> Result<(
         );
         assert_eq!(
             shown.contains("Prefix the draft with /goal"),
-            current != Mode::Goal
+            current != Mode::Goal && !explicit
         );
-        assert_eq!(ui.edit.lines(), ["inspect the parser"]);
+        assert_eq!(ui.edit.lines(), [prompt]);
         assert!(ui.session.messages.is_empty() && !ui.busy());
         ui.edit = editor("");
         ui.submit("continue");
@@ -349,7 +358,7 @@ async fn interrupted_goal_explains_how_to_continue_without_changing_mode_or_acce
         assert!(text.contains(part), "missing {part} in {text}");
     }
     assert!(!ui.busy());
-    assert_eq!(ui.edit.lines(), ["inspect this project"]);
+    assert_eq!(ui.edit.lines(), ["/goal inspect this project"]);
     assert_eq!(ui.mode(), Mode::Chat);
     assert_eq!(ui.settings.access, Access::Read);
     ui.edit = editor("");

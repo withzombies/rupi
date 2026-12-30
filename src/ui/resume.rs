@@ -42,7 +42,14 @@ impl Ui {
     fn restore_interruption(&mut self, turn: &sessions::Turn, recovered: usize) {
         let latest = turn.steering.last().unwrap_or(&turn.prompt);
         let draft = self.pastes.fold(clean(latest));
-        self.edit = Turn::new(draft, turn.mode).editable(self.default_mode);
+        // A correction is a separate message, even if its parent was a command.
+        let explicit = turn.command.is_some() && turn.steering.is_empty();
+        let recovered_turn = if explicit {
+            Turn::command(draft, turn.mode)
+        } else {
+            Turn::new(draft, turn.mode)
+        };
+        self.edit = recovered_turn.editable(self.default_mode);
 
         let mut hint = if recovered == 0 {
             "The unfinished request is only in the draft · send it in full. Typing ‘continue’ won't include it."
@@ -52,8 +59,8 @@ impl Ui {
         let current = self.default_mode;
         if turn.mode != current {
             let name = sessions::mode_name(turn.mode);
-            let how = if turn.mode == Mode::Plan {
-                "The restored draft stays in /plan".to_owned()
+            let how = if turn.mode == Mode::Plan || (explicit && recovered == 0) {
+                format!("The restored draft stays in /{name}")
             } else if recovered == 0 {
                 format!("Prefix the draft with /{name} to resume in {:?}", turn.mode)
             } else {
@@ -77,7 +84,8 @@ impl Ui {
         );
         let mut omitted = 0;
         for (i, t) in saved.turns.iter().enumerate() {
-            for message in t.prompts() {
+            self.history.remember(&t.prompt, t.command);
+            for message in &t.steering {
                 self.history.push(message);
             }
             omitted += t.images;
@@ -142,10 +150,10 @@ impl Ui {
         }
     }
 
-    pub(super) fn log_start(&mut self, task: &str, mode: Mode, images: usize) -> Result<()> {
+    pub(super) fn log_start(&mut self, prompt: sessions::Prompt<'_>, images: usize) -> Result<()> {
         let waiting = self.saved_queue();
         if let (Some(log), Some(model)) = (&mut self.journal, &self.choice) {
-            log.begin_with_queue(&model.into(), task, mode, images, &self.session, waiting)?;
+            log.begin_with_queue(&model.into(), prompt, images, &self.session, waiting)?;
             // The prompt and remaining queue share one journal record.
             self.queue.checkpointed();
         }

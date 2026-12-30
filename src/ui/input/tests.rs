@@ -2,6 +2,75 @@ use super::*;
 use crate::ui::testing::{render, ui};
 use crate::ui::*;
 
+#[tokio::test]
+async fn up_and_reverse_search_recall_goal_as_a_command_and_send_just_its_argument() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/goal check the build");
+    let request = model.next(&mut ui).await;
+    assert_eq!(request.users, ["check the build"]);
+    request.call(
+        "finish_goal",
+        serde_json::json!({
+            "status":"complete", "summary":"done", "evidence":"verified"
+        }),
+    );
+    model.finish(&mut ui, "complete: done\nverified").await;
+    ui.submit("check the build");
+    model.complete(&mut ui, "plain answer").await;
+
+    for source in ["live", "restart", "workspace"] {
+        match source {
+            "restart" => {
+                ui.submit("/restart");
+            }
+            "workspace" => {
+                ui.clear();
+                ui.history = History::default();
+                ui.history_loaded = false;
+            }
+            _ => (),
+        }
+        ui.edit = editor("unfinished");
+        testing::key(&mut ui, K::Up, Mod::NONE);
+        assert_eq!(ui.edit.lines(), ["check the build"], "{source}");
+        testing::key(&mut ui, K::Up, Mod::NONE);
+        assert_eq!(ui.edit.lines(), ["/goal check the build"], "{source}");
+        testing::key(&mut ui, K::Down, Mod::NONE);
+        testing::key(&mut ui, K::Down, Mod::NONE);
+        assert_eq!(ui.edit.lines(), ["unfinished"]);
+        testing::key(&mut ui, K::Char('r'), Mod::CONTROL);
+        for c in "/goal".chars() {
+            testing::key(&mut ui, K::Char(c), Mod::NONE);
+        }
+        testing::key(&mut ui, K::Enter, Mod::NONE);
+        assert_eq!(ui.edit.lines(), ["/goal check the build"], "{source}");
+    }
+    let recalled = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&recalled);
+    assert_eq!(ui.mode(), Mode::Goal);
+    let retried = model.next(&mut ui).await;
+    assert_eq!(retried.users, ["check the build"]);
+    assert!(retried.tools.iter().any(|t| t == "finish_goal"));
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_keeps_mode_commands_visible_when_their_arguments_are_folded() {
+    for cmd in ["/goal", "/swarm", "/plan", "/persistent", "/chat"] {
+        let mut ui = testing::ui_with_model();
+        let argument = format!("!!literal [pasted 1 lines #1] {}", "λ".repeat(800));
+        let folded = ui.pastes.fold(argument.clone());
+        ui.submit(&format!("{cmd} {folded}"));
+        ui.cancel();
+        testing::key(&mut ui, K::Up, Mod::NONE);
+        let draft = ui.edit.lines().join("\n");
+        assert!(draft.starts_with(&format!("{cmd} ")), "{draft}");
+        assert!(draft.len() < 80);
+        assert_eq!(ui.pastes.expand(&draft), format!("{cmd} {argument}"));
+    }
+}
+
 #[test]
 fn control_a_e_move_to_logical_line_edges_while_wrapped() {
     let mut ui = ui();
@@ -53,10 +122,10 @@ fn older_prompts_are_deduplicated_and_never_displace_the_draft() {
     let mut h = History::default();
     h.push("recent");
     h.older(vec![
-        "recent".into(),
-        "prior".into(),
-        "prior".into(),
-        "old".into(),
+        ("recent".into(), None),
+        ("prior".into(), None),
+        ("prior".into(), None),
+        ("old".into(), None),
     ]);
     assert_eq!(h.search(""), ["recent", "prior", "old"]);
     assert_eq!(h.recall(true, "unfinished".into()), "recent");

@@ -25,6 +25,7 @@ impl Replay {
                 images,
                 target,
                 mode,
+                explicit,
             } => {
                 if remaining.is_some() {
                     self.waiting = remaining;
@@ -33,8 +34,10 @@ impl Replay {
                     self.target = Some(t);
                 }
                 remember_unfinished(&mut self.state, &self.turns);
+                let mode = Mode::from_str(&mode, true).unwrap_or_default();
                 self.turns.push(Turn {
-                    mode: Mode::from_str(&mode, true).unwrap_or_default(),
+                    mode,
+                    command: recalled_mode(mode, explicit),
                     prompt,
                     images,
                     answer: None,

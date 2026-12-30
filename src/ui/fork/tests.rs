@@ -26,7 +26,7 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
         dir.path().join("logs"),
         root.canonicalize()?,
     ));
-    ui.log_start("start", Mode::Chat, 0)?;
+    ui.log_start(sessions::Prompt::plain("start", Mode::Chat), 0)?;
     ui.session.messages.push(Message::User("start".into()));
     ui.session.messages.push(Message::Assistant(Reply {
         text: "answer".into(),

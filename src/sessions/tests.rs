@@ -202,7 +202,10 @@ fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
     assert_eq!(saved.state.messages.len(), 6);
     assert_eq!(saved.state.posts.len(), 1);
     assert_eq!(saved.turns.len(), 2);
-    assert_eq!(log.prompts()?, ["again", "review"]);
+    assert_eq!(
+        log.prompts()?,
+        [("again".into(), None), ("review".into(), None)]
+    );
     assert_eq!(log.list()?.len(), 1);
     assert!(log.load("../forbidden").is_err());
     let other_project = Journal::new(temp.path().join("logs"), temp.path().join("other"));
@@ -218,8 +221,7 @@ fn prompt_recall_budgets_the_prompt_independently_of_waiting_turns() -> Result<(
     let long = "λ".repeat(40_000);
     log.begin_with_queue(
         &target(),
-        "short prompt",
-        Mode::Chat,
+        Prompt::plain("short prompt", Mode::Chat),
         0,
         &state,
         Some(vec![(long.clone(), Mode::Chat)]),
@@ -227,7 +229,7 @@ fn prompt_recall_budgets_the_prompt_independently_of_waiting_turns() -> Result<(
     log.finish(&state, "ok", AnswerKind::Reply, vec![])?;
     log.begin(&target(), &long, Mode::Chat, 0, &state)?;
     log.finish(&state, "done", AnswerKind::Reply, vec![])?;
-    assert_eq!(log.prompts()?, ["short prompt"]);
+    assert_eq!(log.prompts()?, [("short prompt".into(), None)]);
     Ok(())
 }
 
@@ -245,7 +247,7 @@ fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Re
     let id = writer.id().unwrap().to_owned();
     let mut file = writer.open(&id, true)?;
     file.write_all(br#"{"type":"prompt","prompt":"partial"}"#)?;
-    assert_eq!(other.prompts()?, ["work"]);
+    assert_eq!(other.prompts()?, [("work".into(), None)]);
     other.resume(other.load(&id)?);
     other.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
     let saved = writer.load(&id)?;
@@ -383,6 +385,43 @@ fn recovery_keeps_test_counts_and_action_time_without_reinterpreting_the_exit_st
     assert!(
         recovery.text.contains("32 total, 0 failed")
             && recovery.text.contains("Check the current files")
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_and_explicit_mode_recall_agree_in_workspace_history_and_replay() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    log.begin(&target(), "implicit", Mode::Goal, 0, &Session::default())?;
+    log.interrupt();
+    let file = temp
+        .path()
+        .join("logs")
+        .join(format!("{}.jsonl", log.id().unwrap()));
+    let mut file = OpenOptions::new().append(true).open(file)?;
+    for row in [
+        r#"{"type":"prompt","mode":"goal","images":0,"prompt":"legacy"}"#,
+        r#"{"type":"prompt","mode":"chat","images":0,"prompt":"/goal literal"}"#,
+        r#"{"type":"prompt","mode":"chat","images":0,"prompt":"once","explicit":true}"#,
+    ] {
+        writeln!(file, "{row}")?;
+    }
+    let expected = [
+        ("once".to_owned(), Some(Mode::Chat)),
+        ("/goal literal".to_owned(), None),
+        ("legacy".to_owned(), Some(Mode::Goal)),
+        ("implicit".to_owned(), None),
+    ];
+    assert_eq!(log.prompts()?, expected);
+    let turns = log.load("latest")?.turns;
+    assert_eq!(
+        turns
+            .into_iter()
+            .rev()
+            .map(|t| (t.prompt, t.command))
+            .collect::<Vec<_>>(),
+        expected
     );
     Ok(())
 }

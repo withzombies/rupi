@@ -18,6 +18,7 @@ pub(super) struct Running {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
     Prompt(Mode),
+    ModeCommand(Mode),
     PlanDecision(plan::Decision),
     DiffReview,
 }
@@ -33,7 +34,7 @@ impl Purpose {
 
     pub(super) fn mode(self) -> Mode {
         match self {
-            Self::Prompt(mode) => mode,
+            Self::Prompt(mode) | Self::ModeCommand(mode) => mode,
             Self::PlanDecision(plan::Decision::Implement) => Mode::Chat,
             Self::PlanDecision(plan::Decision::Revise) | Self::DiffReview => Mode::Plan,
         }
@@ -69,12 +70,16 @@ impl Turn {
     }
 
     pub(super) fn editable(&self, current: Mode) -> TextArea<'static> {
-        if self.purpose.mode() == Mode::Plan && current != Mode::Plan {
-            // Keep the mode visible even when the entire body is a paste marker.
-            editor(&format!("/plan {}", self.draft))
-        } else {
-            editor(&input::quote_prompt(&self.draft))
-        }
+        let command = match self.purpose {
+            Purpose::ModeCommand(mode) => Some(mode),
+            _ if self.purpose.mode() == Mode::Plan && current != Mode::Plan => Some(Mode::Plan),
+            _ => None,
+        };
+        editor(&input::history_draft(&self.draft, command))
+    }
+
+    pub(super) fn command(draft: impl Into<String>, mode: Mode) -> Self {
+        Self::with_purpose(draft.into(), Purpose::ModeCommand(mode))
     }
 
     pub(super) fn decision(draft: String, choice: plan::Decision) -> Self {
@@ -213,7 +218,12 @@ impl Ui {
         let draft = &turn.draft;
         let expanded = self.pastes.expand(draft);
         let task = expanded.as_str();
-        self.log_start(task, mode, turn.images.len())
+        let prompt = sessions::Prompt {
+            text: task,
+            mode,
+            explicit: matches!(purpose, Purpose::ModeCommand(_)),
+        };
+        self.log_start(prompt, turn.images.len())
             .context("Cannot save prompt")?;
         let choice = self
             .choice
@@ -235,7 +245,7 @@ impl Ui {
         }
         self.commands.clear_next();
         self.partial_answer.clear();
-        self.history.remember(task);
+        self.history.remember(task, prompt.command());
         self.last_prompt = task.into();
         let images = std::mem::take(&mut turn.images);
         if !images.is_empty() {

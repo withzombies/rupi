@@ -1,3 +1,4 @@
+use super::{Mode, sessions};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{TextArea, WrapMode};
 
@@ -75,6 +76,13 @@ pub(super) fn unquote_prompt(draft: &str) -> &str {
         .unwrap_or(draft)
 }
 
+pub(super) fn history_draft(text: &str, command: Option<Mode>) -> String {
+    match command {
+        Some(mode) => format!("/{} {text}", sessions::mode_name(mode)),
+        None => quote_prompt(text),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct History {
     items: Vec<String>,
@@ -82,25 +90,29 @@ pub(super) struct History {
     draft: String,
 }
 impl History {
-    pub fn older(&mut self, newest_first: Vec<String>) {
+    pub fn older(&mut self, newest_first: Vec<(String, Option<Mode>)>) {
         let mut seen = std::collections::HashSet::new();
         let mut all = std::mem::take(&mut self.items)
             .into_iter()
             .rev()
-            .chain(newest_first.into_iter().map(|s| quote_prompt(&s)))
+            .chain(
+                newest_first
+                    .into_iter()
+                    .map(|(s, cmd)| history_draft(&s, cmd)),
+            )
             .filter(|s| seen.insert(s.clone()))
             .collect::<Vec<_>>();
         all.reverse();
         self.items = all;
     }
     pub fn push(&mut self, s: &str) {
-        self.remember(s);
+        self.remember(s, None);
         self.reset()
     }
     // Automatic starts can arrive while the user is browsing older prompts.
     // The cursor and the draft they left behind still belong to that editor.
-    pub fn remember(&mut self, s: &str) {
-        self.record(quote_prompt(s));
+    pub fn remember(&mut self, s: &str, command: Option<Mode>) {
+        self.record(history_draft(s, command));
     }
     pub fn push_shell(&mut self, command: &str) {
         self.record(format!(

@@ -65,7 +65,7 @@ impl Ui {
                 if arg.is_empty() {
                     self.default_mode = mode
                 } else {
-                    self.start_command(Turn::new(arg, mode), Some(draft))
+                    self.start_command(Turn::command(arg, mode), Some(draft))
                 }
             }
             // Preserve significant whitespace in ordinary prompts.

@@ -5,6 +5,7 @@ fn prompt(waiting: Option<Vec<(String, Mode)>>) -> Record {
         waiting,
         prompt: "work".into(),
         mode: "chat".into(),
+        explicit: None,
         images: 0,
         target: None,
     }

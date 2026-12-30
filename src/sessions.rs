@@ -79,6 +79,35 @@ impl AnswerKind {
     }
 }
 
+/// A model request excludes the slash prefix. Only a recognized one-shot
+/// mode command should put it back when the user recalls the prompt.
+#[derive(Clone, Copy)]
+pub struct Prompt<'a> {
+    pub text: &'a str,
+    pub mode: Mode,
+    pub explicit: bool,
+}
+
+impl<'a> Prompt<'a> {
+    pub fn plain(text: &'a str, mode: Mode) -> Self {
+        Self {
+            text,
+            mode,
+            explicit: false,
+        }
+    }
+
+    pub fn command(self) -> Option<Mode> {
+        self.explicit.then_some(self.mode)
+    }
+}
+
+fn recalled_mode(mode: Mode, explicit: Option<bool>) -> Option<Mode> {
+    // Legacy records only identify the effective mode. Preserve it on recall
+    // for non-chat turns without interpreting any user text as a command.
+    explicit.unwrap_or(mode != Mode::Chat).then_some(mode)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
@@ -92,6 +121,8 @@ enum Record {
         target: Option<Target>,
         prompt: String,
         mode: String,
+        #[serde(default)]
+        explicit: Option<bool>,
         images: usize,
     },
     Action {
@@ -135,6 +166,7 @@ impl Entry {
 }
 pub struct Turn {
     pub mode: Mode,
+    pub command: Option<Mode>,
     pub kind: AnswerKind,
     pub prompt: String,
     pub images: usize,
@@ -432,10 +464,12 @@ impl Journal {
         Ok(entries)
     }
     /// Prompt recall is lazy and never deserializes tool responses or images.
-    pub fn prompts(&self) -> Result<Vec<String>> {
+    pub fn prompts(&self) -> Result<Vec<(String, Option<Mode>)>> {
         #[derive(Deserialize)]
         struct Line {
-            prompt: Option<String>,
+            prompt: String,
+            mode: Option<String>,
+            explicit: Option<bool>,
         }
         let mut prompts = vec![];
         for entry in self.list()?.into_iter().take(32) {
@@ -445,11 +479,16 @@ impl Journal {
             records(reader, |line| {
                 if !index::is_payload(line)
                     && let Ok(Line {
-                        prompt: Some(prompt),
+                        prompt,
+                        mode,
+                        explicit,
                     }) = serde_json::from_slice(line)
                     && prompt.len() <= 65536
                 {
-                    recent.push(crate::clean(&prompt));
+                    let command = mode
+                        .and_then(|mode| Mode::from_str(&mode, true).ok())
+                        .and_then(|mode| recalled_mode(mode, explicit));
+                    recent.push((crate::clean(&prompt), command));
                 }
                 Ok(())
             })?;
@@ -528,17 +567,21 @@ impl Journal {
         images: usize,
         state: &Session,
     ) -> Result<()> {
-        self.begin_with_queue(target, prompt, mode, images, state, None)
+        self.begin_with_queue(target, Prompt::plain(prompt, mode), images, state, None)
     }
     pub fn begin_with_queue(
         &mut self,
         target: &Target,
-        prompt: &str,
-        mode: Mode,
+        input: Prompt<'_>,
         images: usize,
         state: &Session,
         waiting: Option<Vec<(String, Mode)>>,
     ) -> Result<()> {
+        let Prompt {
+            text: prompt,
+            mode,
+            explicit,
+        } = input;
         ensure!(self.pending.is_none(), "a turn is already being logged");
         let mut file = if let Some(cursor) = &self.cursor {
             self.open_append(cursor)?
@@ -579,6 +622,7 @@ impl Journal {
                 target: Some(target.clone()),
                 prompt: prompt.into(),
                 mode: mode_name(mode),
+                explicit: Some(explicit),
                 images,
             },
         )?;

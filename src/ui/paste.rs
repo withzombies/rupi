@@ -60,6 +60,14 @@ impl Pastes {
     /// History contains expanded text. A marker in it is always literal,
     /// even if the current editor happens to know a marker with that name.
     pub fn recall(&mut self, text: &str) -> TextArea<'static> {
+        if (text.len() > THRESHOLD || text.contains(PREFIX))
+            && let Some((command, argument)) = text.split_once(' ')
+            && command
+                .strip_prefix('/')
+                .is_some_and(|name| Mode::from_str(name, false).is_ok())
+        {
+            return editor(&format!("{command} {}", self.marker(argument.to_owned())));
+        }
         if input::unquote_prompt(text) != text && (text.len() > THRESHOLD || text.contains(PREFIX))
         {
             // A marker already protects the command prefix. Keep only the

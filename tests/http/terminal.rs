@@ -129,6 +129,44 @@ fn assert_approval(body: &serde_json::Value, proposal: &str) {
 }
 
 #[tokio::test]
+async fn up_repeats_a_one_shot_goal_instead_of_starting_a_chat() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let finish = |summary| {
+        reply(json!({"tool_calls":[{"id":"g","function":{
+            "name":"finish_goal",
+            "arguments":{"status":"complete","summary":summary,"evidence":"checked"}
+        }}]}))
+    };
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        finish("first goal finished"),
+        finish("second goal finished"),
+    ]);
+    let mut terminal = Terminal::launch(root.path(), &base, &["--no-log", "/goal check it"])?;
+    terminal.expect("first goal finished")?;
+    terminal.send("\x1b[A")?;
+    terminal.expect("/goal check it")?;
+    terminal.send("\r")?;
+    terminal.expect("second goal finished")?;
+    terminal.quit().await?;
+    let requests = provider.join().unwrap();
+    for (_, body) in &requests[1..] {
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "finish_goal")
+        );
+        assert_eq!(
+            body["messages"].as_array().unwrap().last().unwrap()["content"],
+            "check it"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (base, provider) = server(vec![
