@@ -158,10 +158,60 @@ async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
 }
 
 #[tokio::test]
+async fn host_shell_search_guidance_reaches_the_lead_and_its_workers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.workspace.set_shell_sandbox(false);
+    a.workers = 1;
+    a.max_steps = 3;
+    let agents = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let seen = agents.clone();
+    a.model = respond(move |r| {
+        let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+        if has("bash") {
+            seen.lock().unwrap().insert(r.agent.to_owned());
+            for part in [
+                "host shell",
+                "workspace and granted paths",
+                "unless asked",
+                "PATH",
+                "missing tools",
+            ] {
+                assert!(
+                    r.system.contains(part),
+                    "{} missing {part:?} in {}",
+                    r.agent,
+                    r.system
+                );
+            }
+        } else {
+            assert!(!r.system.contains("workspace and granted paths"));
+        }
+        if r.tools.len() == 1 && has("subagent") {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"build","task":"Check the compiler"}]}),
+            ));
+        }
+        Ok(say("checked"))
+    });
+    a.run(&mut Session::default(), "check dependencies", Mode::Swarm)
+        .await?;
+    assert_eq!(
+        *agents.lock().unwrap(),
+        ["lead".into(), "build".into()].into()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = agent(&d);
     a.model = respond(|request| {
+        assert!(!request.system.contains("host shell"));
+        assert!(!request.system.contains("workspace and granted paths"));
         let bash = request
             .tools
             .iter()
