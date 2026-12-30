@@ -98,7 +98,9 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         spans.push("  web".fg(MINT));
     }
     if !ui.images.is_empty() {
-        spans.push(format!("  {} img", ui.images.len()).fg(LILAC))
+        for i in 1..=ui.images.len() {
+            spans.push(format!(" [image #{i}]").fg(LILAC))
+        }
     }
     if !matches!(mode, Mode::Chat | Mode::Plan) {
         spans.push(format!("  {}", format!("{mode:?}").to_lowercase()).fg(LILAC))
@@ -357,14 +359,25 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("Board z / o / c", "Zoom message, open worker, copy post"),
     ("/stop", "Cancel a run, keeping completed edits"),
-    ("Up / Down", "Recall a prompt or restore your draft"),
+    (
+        "Ctrl-X",
+        "Copy the highlighted history item, session prompt, post or agent transcript",
+    ),
+    (
+        "Ctrl-U / K / W",
+        "Clear to start, end or previous word. Ctrl-Y restores.",
+    ),
+    (
+        "Up / Down",
+        "Recall a prompt or restore your draft · also Ctrl-P / Ctrl-N",
+    ),
     (
         "Ctrl-R",
         "Search session history · repeat to go farther back",
     ),
     (
-        "Tab / Alt-Enter",
-        "Complete a path or command / insert a newline",
+        "Tab / Ctrl-J",
+        "Complete a path or command / insert a newline (also Alt-Enter)",
     ),
     ("Shift-Tab", "Cycle ask → auto → yolo → plan"),
     ("Ctrl-T", "Toggle provider thinking blocks"),
@@ -510,6 +523,9 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 .block(Block::default().borders(Borders::TOP)),
             keys,
         );
+    }
+    if !ui.hint.is_empty() {
+        f.render_widget(Paragraph::new(ui.hint.as_str()).fg(GOLD), keys);
     }
     match ui.panel {
         Panel::Import => {

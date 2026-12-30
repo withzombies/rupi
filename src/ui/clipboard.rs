@@ -132,13 +132,29 @@ pub fn code_block(s: &str) -> Option<&str> {
     }
     None
 }
-pub fn remote() -> bool {
-    ["REX_BLOCK", "REX_SESSION", "SSH_CONNECTION", "SSH_TTY"]
+fn rex() -> bool {
+    ["REX_BLOCK", "REX_SESSION"]
+        .iter()
+        .any(|k| env::var_os(k).is_some())
+}
+fn remote() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"]
         .iter()
         .any(|k| env::var_os(k).is_some())
 }
 fn osc52(s: &str) -> String {
     format!("\x1b]52;c;{}\x07", STANDARD.encode(s))
+}
+fn terminal_copy(s: &str) -> Result<()> {
+    ensure!(io::stdout().is_terminal(), "no terminal clipboard");
+    ensure!(
+        s.len().div_ceil(3) * 4 <= 100_000,
+        "too long for terminal copy"
+    );
+    let mut out = io::stdout().lock();
+    out.write_all(osc52(s).as_bytes())?;
+    out.flush()?;
+    Ok(())
 }
 #[derive(Default)]
 pub struct Clipboard(Option<arboard::Clipboard>);
@@ -155,14 +171,17 @@ impl Clipboard {
     }
     pub fn copy(&mut self, s: &str) -> Result<&'static str> {
         ensure!(!s.is_empty(), "nothing to copy");
-        if !remote() && self.local().is_ok_and(|c| c.set_text(s).is_ok()) {
-            return Ok("Copied");
+        // A local Rex block can have both a Mac pasteboard and a connected
+        // mobile client. Send to both. Never touch a remote host's clipboard.
+        let native = !remote() && self.local().is_ok_and(|c| c.set_text(s).is_ok());
+        if !native || rex() {
+            let terminal = terminal_copy(s);
+            if !native {
+                terminal?;
+                return Ok("Sent to terminal clipboard");
+            }
         }
-        ensure!(s.len() <= 100_000, "too long for terminal copy");
-        let mut out = io::stdout().lock();
-        out.write_all(osc52(s).as_bytes())?;
-        out.flush()?;
-        Ok("Sent to terminal clipboard")
+        Ok("Copied")
     }
     pub fn paste(&mut self) -> Result<Content> {
         ensure!(!remote(), "Use the terminal Paste key or composer");

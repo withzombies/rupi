@@ -6,6 +6,7 @@ mod commands;
 mod compose;
 mod inline;
 mod input;
+mod paste;
 mod resume;
 mod selection;
 mod view;
@@ -100,6 +101,8 @@ struct Ui {
     edit: TextArea<'static>,
     history: History,
     history_loaded: bool,
+    pastes: paste::Pastes,
+    can_restore: bool,
     pasted_during_run: bool,
     panel: Panel,
     index: usize,
@@ -148,6 +151,8 @@ impl Ui {
             edit: editor(""),
             history: History::default(),
             history_loaded: false,
+            pastes: Default::default(),
+            can_restore: false,
             pasted_during_run: false,
             panel: Panel::None,
             index: 0,
@@ -436,14 +441,16 @@ impl Ui {
             self.note("  cancelled · completed edits remain", GOLD)
         }
     }
-    fn start(&mut self, task: &str, mode: Mode) {
+    fn start(&mut self, draft: &str, mode: Mode) {
+        let expanded = self.pastes.expand(draft);
+        let task = expanded.as_str();
         if let Err(e) = self.log_start(task, mode) {
-            self.edit = editor(task);
+            self.edit = editor(draft);
             self.note(format!("Cannot save prompt: {e:#}"), GOLD);
             return;
         }
         let Some(choice) = &self.choice else {
-            self.edit = editor(task);
+            self.edit = editor(draft);
             self.note("No model · /models to refresh", GOLD);
             return;
         };
@@ -488,7 +495,7 @@ impl Ui {
             ..Default::default()
         };
         self.active = mode;
-        for (i, line) in clean(task).lines().enumerate() {
+        for (i, line) in clean(draft).lines().enumerate() {
             let prefix = if i == 0 { "› " } else { "  " };
             self.pending.push(Line::from(vec![
                 prefix.fg(MINT).bold(),
@@ -521,6 +528,8 @@ impl Ui {
         }
         self.last_prompt.clear();
         self.images.clear();
+        self.pastes = Default::default();
+        self.can_restore = false;
         self.commands.clear_next();
         self.last_answer.clear();
         self.partial_answer.clear();
@@ -779,8 +788,37 @@ impl Ui {
             self.open(Panel::Question)
         }
     }
-    fn key(&mut self, k: KeyEvent) -> Option<String> {
+    fn key(&mut self, mut k: KeyEvent) -> Option<String> {
         self.hint.clear();
+        if k.modifiers == Mod::CONTROL {
+            match k.code {
+                K::Char('j') if self.panel == Panel::None && !self.busy() => {
+                    self.can_restore = false;
+                    self.edit.insert_newline();
+                    return None;
+                }
+                K::Char('j') if self.panel == Panel::Question && !self.inputs[0].permission => {
+                    self.answer.insert_newline();
+                    return None;
+                }
+                K::Char('p') => k = KeyEvent::new(K::Up, Mod::NONE),
+                K::Char('n') => k = KeyEvent::new(K::Down, Mod::NONE),
+                K::Char('x') if self.panel == Panel::Select => {
+                    k = KeyEvent::new(K::Char('y'), Mod::NONE)
+                }
+                K::Char('x') => {
+                    if let Some(text) = self.picker_text() {
+                        self.hint = self
+                            .clipboard
+                            .copy(&text)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|e| e.to_string());
+                    }
+                    return None;
+                }
+                _ => (),
+            }
+        }
         if self.panel == Panel::Select {
             self.select_key(k);
             return None;
@@ -811,8 +849,7 @@ impl Ui {
             } else if self.panel != Panel::None {
                 self.open(Panel::None)
             } else {
-                self.edit = editor("");
-                self.history.reset()
+                self.clear_draft()
             }
             return None;
         }
@@ -867,7 +904,8 @@ impl Ui {
                 }
                 K::Enter => {
                     if let Some(s) = self.history.search(&self.query).get(self.index) {
-                        self.edit = editor(s);
+                        self.edit = self.pastes.recall(s);
+                        self.can_restore = false;
                         self.history.reset();
                         self.open(Panel::None)
                     }
@@ -956,6 +994,13 @@ impl Ui {
             return None;
         }
         match code {
+            K::Char('u' | 'k' | 'w') if ctrl => {
+                self.can_restore = match code {
+                    K::Char('u') => self.edit.delete_line_by_head(),
+                    K::Char('k') => self.edit.delete_line_by_end(),
+                    _ => self.edit.delete_word(),
+                };
+            }
             K::Char('d') if ctrl && self.edit.lines().join("").is_empty() => {
                 return Some("/quit".into());
             }
@@ -975,34 +1020,42 @@ impl Ui {
                     }
                 }
             }
+            K::Backspace if self.pastes.backspace(&mut self.edit) => self.can_restore = false,
             K::Backspace if self.edit.lines().join("\n").is_empty() && !self.images.is_empty() => {
                 self.images.pop();
             }
             K::Enter if alt || k.modifiers.contains(Mod::SHIFT) => {
+                self.can_restore = false;
                 self.edit.insert_newline();
             }
             K::Enter => {
+                self.can_restore = false;
                 let s = self.edit.lines().join("\n");
                 self.edit = editor("");
                 return Some(s);
             }
             K::Up if self.edit.cursor().0 == 0 => {
                 self.load_history();
-                self.edit = editor(&self.history.recall(true, self.edit.lines().join("\n")))
+                self.can_restore = false;
+                self.edit = self
+                    .pastes
+                    .recall(&self.history.recall(true, self.edit.lines().join("\n")))
             }
             K::Down if self.edit.cursor().0 + 1 == self.edit.lines().len() => {
-                self.edit = editor(&self.history.recall(false, self.edit.lines().join("\n")))
+                self.can_restore = false;
+                self.edit = self
+                    .pastes
+                    .recall(&self.history.recall(false, self.edit.lines().join("\n")))
             }
-            K::Esc => {
-                self.edit = editor("");
-                self.history.reset()
-            }
+            K::Esc => self.clear_draft(),
             K::Tab if self.edit.lines().join("").is_empty() && !self.commands.next.is_empty() => {
                 self.accept_suggestion()
             }
             K::Tab => self.complete(),
             _ => {
-                self.edit.input(k);
+                if self.edit.input(k) {
+                    self.can_restore = false;
+                }
             }
         }
         None
@@ -1101,6 +1154,7 @@ pub(super) async fn run(
     ui.commands.suggest = suggest;
     let mut submitted = (!first.is_empty()).then_some(first);
     let mut input_changed = true;
+    let mut pending = VecDeque::new();
     loop {
         if let Some(s) = submitted.take() {
             if matches!(s.trim(), "/models" | "/model") {
@@ -1167,17 +1221,20 @@ pub(super) async fn run(
             });
         // No idle refreshes. Some terminal clients abandon the user's drag
         // selection on any output, including an unchanged cursor reset.
-        if ui.panel != Panel::Select || input_changed {
-            screen.draw(&mut ui)?;
-        }
-        if (ui.busy() || ui.commands.task.is_some())
-            && !event::poll(Duration::from_millis(if ui.busy() { 50 } else { 200 }))?
-        {
-            input_changed = false;
-            continue;
+        if pending.is_empty() {
+            if ui.panel != Panel::Select || input_changed {
+                screen.draw(&mut ui)?;
+            }
+            if (ui.busy() || ui.commands.task.is_some())
+                && !event::poll(Duration::from_millis(if ui.busy() { 50 } else { 200 }))?
+            {
+                input_changed = false;
+                continue;
+            }
+            pending = paste::read_batch()?;
         }
         input_changed = true;
-        match event::read()? {
+        match pending.pop_front().unwrap() {
             event::Event::Key(k) if k.kind != event::KeyEventKind::Release => submitted = ui.key(k),
             event::Event::Paste(s) => ui.paste_text(&s),
             _ => (),

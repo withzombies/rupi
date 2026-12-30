@@ -1,0 +1,136 @@
+//! Large pastes stay out of the editor's wrapping and undo hot paths. The
+//! history and model see the original text, including significant whitespace.
+use super::*;
+use ratatui_textarea::CursorMove;
+use std::collections::BTreeMap;
+
+pub const THRESHOLD: usize = 1024;
+
+#[derive(Default)]
+pub(super) struct Pastes {
+    bodies: BTreeMap<String, String>,
+    seq: usize,
+}
+
+impl Pastes {
+    pub fn fold(&mut self, text: String) -> String {
+        if text.len() <= THRESHOLD && !text.contains("[pasted ") {
+            return text;
+        }
+        self.seq += 1;
+        let lines = 1 + text.matches('\n').count();
+        let marker = format!("[pasted {lines} lines #{}]", self.seq);
+        self.bodies.insert(marker.clone(), text);
+        marker
+    }
+    pub fn expand(&self, text: &str) -> String {
+        // Only expand the original markers once. A quoted marker inside a
+        // pasted document is data and must never refer to a different paste.
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((prefix, tail)) = rest.split_once("[pasted ") {
+            out.push_str(prefix);
+            rest = &rest[prefix.len()..];
+            if let Some(end) = rest.find(']')
+                && let Some(body) = self.bodies.get(&rest[..=end])
+            {
+                out.push_str(body);
+                rest = &rest[end + 1..];
+            } else {
+                out.push_str("[pasted ");
+                rest = tail;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+    pub fn recall(&self, text: &str) -> TextArea<'static> {
+        let mut draft = text.to_owned();
+        for (marker, body) in &self.bodies {
+            if body.len() > THRESHOLD && draft.contains(body) {
+                draft = draft.replace(body, marker);
+            }
+        }
+        editor(&draft)
+    }
+    pub fn backspace(&self, edit: &mut TextArea<'_>) -> bool {
+        if self.bodies.is_empty() || edit.selection_range().is_some() {
+            return false;
+        }
+        let pos = edit.cursor();
+        let before: String = edit.lines()[pos.0].chars().take(pos.1).collect();
+        let Some(start) = before.rfind("[pasted ") else {
+            return false;
+        };
+        let marker = &before[start..];
+        if !self.bodies.contains_key(marker) {
+            return false;
+        }
+        for _ in 0..marker.len() {
+            edit.move_cursor(CursorMove::Back);
+        }
+        edit.delete_str(marker.len())
+    }
+}
+
+#[test]
+fn nested_or_unknown_markers_remain_literal() {
+    let mut p = Pastes::default();
+    let one = p.fold("x".repeat(1025));
+    let two = p.fold(format!("{one} literal"));
+    assert_eq!(p.expand(&two), format!("{one} literal"));
+    assert_eq!(p.expand("[pasted 1 lines #999]"), "[pasted 1 lines #999]");
+    assert_eq!(p.fold("a".repeat(1024)), "a".repeat(1024));
+}
+
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn literal(e: &event::Event) -> Option<char> {
+    let event::Event::Key(k) = e else {
+        return None;
+    };
+    if k.kind == event::KeyEventKind::Release {
+        return None;
+    }
+    match k.code {
+        K::Char('j') if k.modifiers == Mod::CONTROL => Some('\n'),
+        K::Char(c) if (k.modifiers - Mod::SHIFT).is_empty() => Some(c),
+        K::Enter if k.modifiers.is_empty() => Some('\r'),
+        K::Tab if k.modifiers.is_empty() => Some('\t'),
+        _ => None,
+    }
+}
+
+/// Some terminal clients send a paste as many keypresses. Preserve ordinary
+/// keystrokes exactly. Only wait for the next chunk once a burst is underway.
+pub(super) fn read_batch() -> io::Result<VecDeque<event::Event>> {
+    let mut pending = VecDeque::new();
+    let mut text = String::new();
+    loop {
+        let e = event::read()?;
+        let Some(c) = literal(&e) else {
+            pending.push_back(e);
+            break;
+        };
+        if text.len() <= MAX_BYTES {
+            text.push(c);
+        }
+        if text.len() < THRESHOLD {
+            pending.push_back(e)
+        } else if !pending.is_empty() {
+            pending.clear()
+        }
+        let delay = if text.len() >= 64 {
+            Duration::from_millis(20)
+        } else {
+            Duration::ZERO
+        };
+        if !event::poll(delay)? {
+            break;
+        }
+    }
+    if text.len() >= THRESHOLD {
+        pending.push_front(event::Event::Paste(text));
+    }
+    Ok(pending)
+}

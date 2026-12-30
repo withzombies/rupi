@@ -42,21 +42,22 @@ impl Selection {
 }
 
 impl Ui {
+    pub(super) fn agent_lines(&self) -> Option<Vec<String>> {
+        let m = self.members.values().nth(self.index)?;
+        let mut lines: Vec<_> = m
+            .lines
+            .iter()
+            .filter(|l| self.thinking || !l.style.add_modifier.contains(Modifier::ITALIC))
+            .map(ToString::to_string)
+            .collect();
+        if (!m.thinking || self.thinking) && !m.partial.is_empty() {
+            lines.push(m.partial.clone())
+        }
+        Some(lines)
+    }
     pub(super) fn select_output(&mut self) {
         let mut lines: Vec<String> = if self.panel == Panel::Agents {
-            let Some(m) = self.members.values().nth(self.index) else {
-                return;
-            };
-            let mut lines: Vec<_> = m
-                .lines
-                .iter()
-                .filter(|l| self.thinking || !l.style.add_modifier.contains(Modifier::ITALIC))
-                .map(ToString::to_string)
-                .collect();
-            if !m.thinking || self.thinking {
-                lines.push(m.partial.clone())
-            }
-            lines
+            self.agent_lines().unwrap_or_default()
         } else {
             let mut lines: Vec<_> = self.scrollback.lines.iter().cloned().collect();
             lines.extend(self.pending.iter().map(ToString::to_string));

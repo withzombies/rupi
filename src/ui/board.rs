@@ -79,7 +79,7 @@ impl Board {
             .map(|(i, _)| i)
             .collect()
     }
-    fn post(&self) -> Option<&Post> {
+    pub(super) fn post(&self) -> Option<&Post> {
         self.visible().get(self.selected).map(|i| &self.posts[*i])
     }
     fn move_selection(&mut self, delta: isize) {
