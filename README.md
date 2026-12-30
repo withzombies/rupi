@@ -166,3 +166,11 @@ cargo test --locked --no-default-features --features coding --all-targets
 ```
 
 Tests use local HTTP fixtures, scripted models, temporary workspaces and real sandboxed commands. No provider credentials are required.
+
+For an optional live evaluation, start Superalloy on port 8080 with a tool-capable model, check that `rupi --sandbox-check` can compile C++, then run
+
+```sh
+cargo test --locked --test live -- --ignored --nocapture
+```
+
+This uses the first model in the Superalloy catalog. Four workers write independent C++ functions in a disposable project. The lead writes the entry point. The test checks who wrote each file, collects reports and runs two independent builds inside the sandbox. Model behavior and timing can vary.

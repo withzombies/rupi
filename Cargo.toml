@@ -22,6 +22,10 @@ name = "agent"
 required-features = ["coding"]
 
 [[test]]
+name = "live"
+required-features = ["coding"]
+
+[[test]]
 name = "tools"
 required-features = ["coding"]
 
