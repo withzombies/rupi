@@ -24,7 +24,7 @@ The advertised `subagent` tool takes a `tasks` array of `{name, task}` objects. 
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 
-During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Open the board with **Alt-B** to see who needs help. Reassigning a failed worker clears its failure marker.
+During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Press **Ctrl-O** then **1** to see who needs help. Reassigning a failed worker clears its failure marker.
 
 The harness enforces delegation, file ownership for edits and writes, and waiting for worker reports. The model chooses what to build and how to test it. Describe important behavior to preserve in the request and check it independently. For example, [a slow dependency can reveal a regression](evaluation.md#test-responsiveness-under-load) even when all existing tests pass.
 
@@ -50,23 +50,34 @@ A worker checking the board also gets a short recap of its last four direct mess
 
 If an update arrives while a worker uses its last step to report, the lead gets the worker's report and a warning about the unhandled update. When the lead reaches its own last step, the board delivers queued messages and closes to new posts. Send any remaining requests as a new turn.
 
-Press **Alt-B** while working or enter `/board`. On a narrow terminal, the roster, posts and selected message stack vertically. Press **z** to give the message the whole panel.
+## Inspect activity
 
-If one worker stalls in inference, check its activity with **Alt-A**. `/retry NAME` drops that pending model response and resends the same conversation and tool definitions. The automatic NemoChonk profile requests a direct answer for that attempt. A partial file write cannot run. New posts still arrive between steps. Use `/kill NAME` for a running Bash command.
+Open **Ctrl-O** or `/activity` to see a list beside a reader. Below 80 columns, press **Enter** on an item to read it. **Ctrl-O** returns you to the draft and reopens the last tab next time.
 
 | Key | Action |
 | --- | --- |
-| 1 / 2 / 3 | Focus the roster, posts or details |
-| Tab or arrows | Switch sections and move through items |
-| j / k, [ / ] | Move through a section or jump between posts |
-| p / f | Filter by the selected member or follow new posts |
-| m | Compose a message. From the roster this addresses the selected member. |
-| z / o | Zoom a message or open its author's activity |
-| c / q | Copy a post or close the board |
+| 1 / 2 / 3 | Agents, Jobs or Board |
+| Tab / Shift-Tab or ← / → | Switch tabs |
+| ↑ / ↓ or j / k | Select an item or scroll the expanded reader |
+| Enter or z | Expand or collapse the reader |
+| PgUp / PgDn, Home / End | Scroll, jump to the start or follow the latest output |
+| f | Pause or resume following |
+| m | Message an active swarm member from Agents or reply to a Board post |
+| p, [ / ] | Cycle participant filters on the Board or jump between posts |
+| o | Open the selected post's author in Agents |
+| c | Select transcript text in Agents or copy a Board message |
+| r / x | Retry the selected model request in Agents or stop the selected shell in Jobs. Confirm with y. |
+| Esc / q | Back one level or close Activity |
 
-`/agents` shows each transcript, tool summaries and diagnostics for the current turn. While a model is generating a large tool call, **preparing write** shows the argument size so far. A file changes only after the provider finishes the call, the arguments validate and the current policy permits it.
+**Board** distinguishes a voluntary **Update**, the automatic **First edit** notice and the final **Report**. Workers are prompted to share blockers, decisions, failed approaches and handoffs when they affect someone else's next step. A read-only inspection may produce just a report. Pausing the reader leaves message delivery running. Restored posts are labeled **Saved** because the journal doesn't distinguish their origin.
 
-The board keeps the last swarm's posts when you switch to another task. If the author's transcript is unavailable, **o** zooms the selected post. From the roster, **Enter** filters the saved posts for that member. A new swarm starts with a fresh board.
+**Jobs** shows foreground commands alongside running and retained background jobs. Private `!!` output stays local. Viewing a job leaves its completion notification available. Use `/jobs #1` for an inline result.
+
+**Agents** follows the latest lines by default. Scroll up to pause and press **End** to catch up. If an inference stalls, `/retry NAME` drops that pending response and resends the same conversation and tool definitions. The automatic NemoChonk profile requests a direct answer for that attempt. A partial file write cannot run. New posts still arrive between steps. Use `/kill NAME` for a running Bash command.
+
+Agent transcripts show tool summaries and diagnostics for the current turn. While a model is generating a large tool call, **preparing write** shows the argument size so far. The selected agent's latest edit or write lines appear as it streams. A file changes only after the provider finishes the call, the arguments validate and the current policy permits it.
+
+The board keeps the last swarm's posts when you switch to another task. If the author's transcript is unavailable, **o** expands the selected post. A new swarm starts with a fresh board.
 
 ## How much parallelism?
 
@@ -78,7 +89,7 @@ The coding agent checks the complete batch for JSON object arguments, nonempty t
 
 To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 
-The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **Alt-A** to see which tool it last used.
+The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Open `/agents` to see which tool it last used.
 
 The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
 

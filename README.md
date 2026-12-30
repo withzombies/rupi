@@ -77,7 +77,7 @@ The default budget is 48 model steps per agent. Set `--max-steps` for longer tas
 
 ### Inspect and review changes
 
-While the lead or a worker streams an `edit` or `write`, watch the latest four lines above the prompt. Retrying or stopping the request clears the draft. When the tool call arrives, the terminal keeps a preview of the proposed code in scrollback. Edits show green `+` additions, red `−` deletions and nearby context. Writes show the numbered file content. Long previews keep the first and last 12 lines. Use **Alt-A** for a longer excerpt or `/changes` after the turn to see what changed on disk.
+While the lead or a worker streams an `edit` or `write`, watch the latest four lines above the prompt. Retrying or stopping the request clears the draft. When the tool call arrives, the terminal keeps a preview of the proposed code in scrollback. Edits show green `+` additions, red `−` deletions and nearby context. Writes show the numbered file content. Long previews keep the first and last 12 lines. Use **Ctrl-O**, then **1** for a longer excerpt or `/changes` after the turn to see what changed on disk.
 
 After an agent's foreground Bash command, Rupi shows up to six changed paths in the terminal and saves the recap with the action, even if the command failed. Use `--verbose` in print mode or with `--show-session` to see these recaps. Rupi compares file metadata before and after the command. Concurrent edits and timestamp-only changes can appear. Ignored files, symlinks, changes outside the workspace and paths missed by a partial scan are excluded. Background jobs and commands you enter with `!` or `!!` have no recap of their own.
 
@@ -87,7 +87,7 @@ Use `/changes` after a completed, non-plan interactive turn. The diff compares w
 
 ### Drive the swarm
 
-Press **Alt-B** during a run for the board, **Alt-A** to inspect a worker, **Alt-T** for tasks, or **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
+Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
 
 Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](docs/swarms.md)
 
@@ -203,7 +203,7 @@ Ask Rupi to “run the tests in the background while you review the diff” or t
 
 | Command | Effect |
 | --- | --- |
-| `/jobs` | List running and recent commands with their IDs and status. |
+| `/jobs` | Open Jobs to see foreground shells and retained background jobs. Press x and confirm with y to stop the selected command. |
 | `/jobs #1` | Check elapsed time, time left and recent output, or inspect the final result. |
 | `/timeout #1 300` | Give that job five minutes from now. Use `/timeout #1 off` to remove its deadline. |
 | `/kill #1` | Stop that job and retain partial output. |
@@ -228,7 +228,10 @@ Jobs use the current host or sandbox settings and any configured Bash deadline. 
 | Ctrl-J or Alt-Enter | Insert a newline. |
 | Ctrl-T, Shift-Tab | Toggle thinking or cycle permissions. Shift-Tab moves backward in questions and approvals. While idle the cycle includes plan mode. |
 | `/suggest on` | Request a follow-up after each answer. Tab in an empty prompt loads it for editing. This costs an extra model call. |
-| `/agents`, `/board`, `/todo` | Inspect worker transcripts, messages and the task list. Use Tab, arrows or j/k, then q to return. |
+| Ctrl-O, `/activity` | Toggle Activity. Open a tab directly with `/agents`, `/jobs` or `/board`. |
+| 1 / 2 / 3, Tab, ← / → | Switch Activity tabs. ↑ / ↓ or j / k selects a row. Enter expands it. Esc goes back and q closes Activity. |
+| PgUp, End, f | Scroll up to pause following. End catches up and f toggles following. |
+| m, r, x | Message a swarm member, retry an active model request in Agents or stop a shell in Jobs. Retry and stop require confirmation. |
 | `/help`, `/quit` | See all shortcuts or exit. |
 
 Output uses normal terminal selection. **Ctrl-C** copies an editor selection. With nothing selected it cancels a run or clears a draft. **Ctrl-V** pastes from the local clipboard. Cmd-C and Cmd-V work through the terminal or when forwarded to rupi. Large pastes fold into a marker and expand at submission.
