@@ -230,7 +230,14 @@ pub(crate) async fn infer(
         !options.require_tool || !tools.is_empty(),
         "no tools available"
     );
-    let delta = |s: &str| observer.event(agent, Event::Delta(s));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let streamed = AtomicBool::new(false);
+    let delta = |s: &str| {
+        if !s.is_empty() {
+            streamed.store(true, Ordering::Relaxed);
+            observer.event(agent, Event::Delta(s));
+        }
+    };
     let thinking = |s: &str| observer.event(agent, Event::Thinking(s));
     let progress = |p: ToolProgress<'_>| observer.event(agent, Event::Preparing(p));
     let reply = model
@@ -246,6 +253,11 @@ pub(crate) async fn infer(
         })
         .await?;
     check_calls(&reply.calls)?;
+    // A provider can return the entire answer without calling delta. Give
+    // every observer the text before Usage closes this inference.
+    if !streamed.load(Ordering::Relaxed) && !reply.text.is_empty() {
+        observer.event(agent, Event::Delta(&reply.text));
+    }
     let bytes = reply.text.len()
         + reply.reasoning.len()
         + reply

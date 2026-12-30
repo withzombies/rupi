@@ -147,3 +147,47 @@ async fn parallel_tools_respect_limit_and_return_in_call_order() {
         ["a", "b", "c", "d"]
     );
 }
+
+#[tokio::test]
+async fn observers_receive_each_answer_once_before_usage_even_for_non_streaming_models()
+-> Result<()> {
+    #[derive(Default)]
+    struct Capture(std::sync::Mutex<Vec<String>>);
+    impl Observer for Capture {
+        fn event(&self, _: &str, event: Event<'_>) {
+            let text = match event {
+                Event::Delta(text) => text.to_owned(),
+                Event::Usage { .. } => "end".to_owned(),
+                _ => return,
+            };
+            self.0.lock().unwrap().push(text);
+        }
+    }
+    struct Provider(bool);
+    #[async_trait::async_trait]
+    impl Model for Provider {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            (r.delta)("");
+            if self.0 {
+                (r.delta)("plan");
+                (r.delta)(" ready");
+            }
+            Ok(Reply {
+                text: "plan ready".into(),
+                ..Default::default()
+            })
+        }
+    }
+    for (stream, expected) in [
+        (false, vec!["plan ready", "end"]),
+        (true, vec!["plan", " ready", "end"]),
+    ] {
+        let capture = Arc::new(Capture::default());
+        let mut driver = Driver::new(Arc::new(Provider(stream)), "test");
+        driver.observer = capture.clone();
+        driver.user("plan")?;
+        driver.step().await?;
+        assert_eq!(*capture.0.lock().unwrap(), expected);
+    }
+    Ok(())
+}

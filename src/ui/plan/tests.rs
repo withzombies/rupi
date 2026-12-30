@@ -13,6 +13,13 @@ async fn approval_starts_a_chat_turn_with_the_actual_plan_and_the_same_permissio
     let proposal = "Create greeting.txt with a short welcome.";
     request.answer(proposal);
     model.finish(&mut ui, proposal).await;
+    assert_eq!(
+        ui.pending
+            .iter()
+            .filter(|s| s.to_string() == proposal)
+            .count(),
+        1
+    );
     let frame = render(&mut ui, 82, 6);
     for label in ["Plan ready", "Implement", "Revise", "Enter", "Esc"] {
         assert!(frame.contains(label), "missing {label} in {frame}");

@@ -200,6 +200,8 @@ pub enum Event<'a> {
         bytes: usize,
     },
     Result(&'a ToolResult),
+    /// A nonempty answer fragment, or the full text for a model that
+    /// returns a reply without streaming any text.
     Delta(&'a str),
     Preparing(ToolProgress<'a>),
     Tool(&'a Call),
