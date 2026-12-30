@@ -100,7 +100,7 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 
 - `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
 - `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
-- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort. It requests `none` for short, forced calls to a single named tool. If a coding step returns only reasoning and no action or answer, it also tries `none` for that one retry.
+- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort. It requests `none` for short, forced calls to a single named tool. It also tries `none` for one retry after a reasoning-only response, an output cutoff or an incomplete persistent review. Incomplete calls never run.
 - `/effort low` sets the effort for every request. `/effort none` requests a direct answer on models that support it. `/effort default` leaves the choice to the server. The startup equivalent is `--effort`. `/thinking` changes only what you see.
 
 You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.

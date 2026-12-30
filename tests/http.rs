@@ -1088,6 +1088,59 @@ fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
 }
 
 #[tokio::test]
+async fn truncated_work_and_review_retry_directly_without_replaying_actions() {
+    for (effort, retry) in [(None, "none"), (Some(Effort::Low), "low")] {
+        let cutoff = sse(vec![
+            json!({"choices":[{"delta":{"reasoning_content":"unfinished","tool_calls":[{"index":0,"id":"bad","function":{"name":"write","arguments":"{\"path\":\"bad\",\"content\":\"cut\"}"}}]}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+        ]);
+        let (url, server) = server(vec![
+            json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string(),
+            cutoff,
+            json!({"choices":[{"message":{"tool_calls":[{"id":"ok","function":{"name":"write","arguments":{"path":"ok","content":"done"}}}]}}]}).to_string(),
+            json!({"choices":[{"message":{"content":"written"}}]}).to_string(),
+            json!({"choices":[{"message":{"reasoning_content":"unfinished review"},"finish_reason":"length"}]}).to_string(),
+            json!({"choices":[{"message":{"tool_calls":[{"id":"stop","function":{"name":"stop","arguments":{"status":"complete","reason":"verified"}}}]}}]}).to_string(),
+        ]);
+        let mut config = discovery::Config::default();
+        let mut ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+        ep.effort = effort;
+        config.providers.insert("fixture".into(), ep);
+        let catalog = config.discover().await;
+        let model = &catalog.models[0];
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(
+            Arc::new(model.endpoint.model(&model.id)),
+            tools::Workspace::new(tmp.path()).unwrap(),
+        );
+        agent.access = Access::Write;
+        let answer = agent
+            .run(&mut Session::default(), "make a file", Mode::Persistent)
+            .await
+            .unwrap();
+        assert_eq!(answer, "written\ncomplete: verified");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("ok")).unwrap(),
+            "done"
+        );
+        assert!(!tmp.path().join("bad").exists());
+        let req = server.join().unwrap();
+        let efforts: Vec<_> = req[1..]
+            .iter()
+            .map(|(_, body)| body["reasoning_effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, ["low", retry, "low", "low", retry]);
+        assert_eq!(req[1].1["max_tokens"], req[2].1["max_tokens"]);
+        assert_eq!(req[4].1["max_tokens"], 2048);
+        assert_eq!(req[5].1["max_tokens"], 4096);
+        for (first, second) in [(1, 2), (4, 5)] {
+            assert_eq!(req[first].1["tools"], req[second].1["tools"]);
+            assert!(!req[second].1["messages"].to_string().contains("unfinished"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
     for api in [Api::OpenAi, Api::Anthropic] {
         let d = tempfile::tempdir().unwrap();

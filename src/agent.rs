@@ -584,6 +584,9 @@ impl Agent {
                             && step + 1 < self.max_steps =>
                     {
                         retried_length = true;
+                        // On profiles that support it, leave the retry's budget
+                        // for a complete call instead of another long preamble.
+                        prefer_direct = true;
                         self.observer.event(who,Event::Next("Output limit reached. Discarding incomplete calls and retrying once with a smaller step."));
                         history.push(Message::User("[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.".into()));
                         continue;

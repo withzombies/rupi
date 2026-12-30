@@ -84,7 +84,7 @@ impl Agent {
                 StepOptions {
                     require_tool: true,
                     max_tokens: Some(if attempt == 0 { 2048 } else { 4096 }),
-                    ..Default::default()
+                    prefer_direct: attempt > 0,
                 },
             )
             .await;
