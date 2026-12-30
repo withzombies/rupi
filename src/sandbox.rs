@@ -11,9 +11,9 @@ use tokio::process::Command;
 /// HOME and emits cache/file watcher warnings even for a simple git status.
 pub(crate) fn script(command: &str) -> String {
     #[cfg(target_os = "macos")]
-    const SETUP: &str = r#"if [[ -r /Library/Preferences/com.apple.dt.Xcode.plist && -d /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk && $(/usr/bin/xcode-select -p 2>/dev/null) == /Applications/Xcode.app/Contents/Developer ]]; then
-    export PATH="/Applications/Xcode.app/Contents/Developer/usr/bin:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:$PATH"
-    export SDKROOT="/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+    const SETUP: &str = r#"if [[ -n "$DEVELOPER_DIR" && -r /Library/Preferences/com.apple.dt.Xcode.plist && -d "$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" ]]; then
+    export PATH="$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$PATH"
+    export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
 fi
 "#;
     #[cfg(not(target_os = "macos"))]
@@ -47,14 +47,58 @@ pub(crate) fn shell(workspace: &Workspace, scratch: &Path) -> Result<Command> {
     let defaults =
         std::env::split_paths("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
     let tool_bins = workspace.toolchains().iter().map(|p| p.join("bin"));
-    cmd.env_clear()
-        .env("PATH", std::env::join_paths(tool_bins.chain(defaults))?)
+    cmd.env("PATH", std::env::join_paths(tool_bins.chain(defaults))?)
         .env("LANG", "en_US.UTF-8")
         .env("TMPDIR", scratch)
         .env("HOME", scratch)
         .current_dir(workspace.root())
         .args(["--noprofile", "--norc", "-c"]);
     Ok(cmd)
+}
+
+fn launcher(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear();
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn xcode_bundle(developer: &Path) -> Option<&Path> {
+    let bundle = developer.parent()?.parent()?;
+    if !developer.ends_with("Contents/Developer") || bundle.parent()? != Path::new("/Applications")
+    {
+        return None;
+    }
+    let name = bundle.file_name()?.to_str()?;
+    if name != "Xcode.app" {
+        let version = name.strip_prefix("Xcode_")?.strip_suffix(".app")?;
+        if !version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    Some(bundle)
+}
+
+// Resolve the system selection before applying Seatbelt. In particular, a
+// hosted runner's Xcode.app may point to a versioned bundle. Ignore caller
+// environment overrides and validate the resolved path before granting reads.
+#[cfg(target_os = "macos")]
+fn selected_xcode() -> Option<PathBuf> {
+    let selection = std::process::Command::new("/usr/bin/xcode-select")
+        .env_clear()
+        .arg("-p")
+        .output()
+        .ok()?;
+    if !selection.status.success() {
+        return None;
+    }
+    let developer = Path::new(std::str::from_utf8(&selection.stdout).ok()?.trim())
+        .canonicalize()
+        .ok()?;
+    xcode_bundle(&developer).map(Path::to_owned)
 }
 
 #[cfg(target_os = "macos")]
@@ -78,7 +122,7 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
 (allow file-read*
     (subpath "/System") (subpath "/usr") (subpath "/bin") (subpath "/sbin")
     (subpath "/opt/homebrew") (subpath "/Library/Developer")
-    (subpath "/Applications/Xcode.app") (subpath "/private/etc")
+    (subpath "/private/etc")
     (subpath "/private/var/db/timezone")
     (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random")
     (literal "/dev/urandom") (subpath "/dev/fd"))
@@ -94,7 +138,14 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
 "#,
         );
     }
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let mut cmd = launcher("/usr/bin/sandbox-exec");
+    if let Some(bundle) = selected_xcode() {
+        cmd.arg("-D")
+            .arg(format!("XCODE={}", bundle.display()))
+            .env("DEVELOPER_DIR", bundle.join("Contents/Developer"));
+        profile.push_str(r#"(allow file-read* (subpath (param "XCODE")))"#);
+        profile.push('\n');
+    }
     for (i, path) in workspace
         .roots()
         .iter()
@@ -126,7 +177,7 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
 
 #[cfg(target_os = "linux")]
 fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
-    let mut cmd = Command::new("/usr/bin/bwrap");
+    let mut cmd = launcher("/usr/bin/bwrap");
     cmd.args([
         "--die-with-parent",
         "--unshare-all",
@@ -175,4 +226,24 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn platform(_: &Workspace, _: &Path) -> Result<Command> {
     anyhow::bail!("no supported shell sandbox on this platform")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_standard_or_versioned_xcode_bundles_can_supply_sandbox_tools() {
+    for name in ["Xcode.app", "Xcode_16.4.app", "Xcode_26.1.1.app"] {
+        let bundle = Path::new("/Applications").join(name);
+        let developer = bundle.join("Contents/Developer");
+        assert_eq!(xcode_bundle(&developer), Some(bundle.as_path()));
+    }
+    for path in [
+        "/tmp/Xcode_16.4.app/Contents/Developer",
+        "/Applications/Other.app/Contents/Developer",
+        "/Applications/Xcode_16.4.app/Other/Contents/Developer",
+        "/Applications/Xcode_16.foo.app/Contents/Developer",
+        "/Applications/Xcode_.app/Contents/Developer",
+        "/Library/Developer/CommandLineTools",
+    ] {
+        assert_eq!(xcode_bundle(Path::new(path)), None, "{path}");
+    }
 }
