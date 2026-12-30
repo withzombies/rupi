@@ -4,13 +4,33 @@ use crate::clean;
 pub(crate) use checks::reported_counts;
 use rupi::{Call, Post, ToolResult};
 use std::path::Path;
+
+fn single_line(s: &str) -> String {
+    clean(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(crate) fn short(s: &str, n: usize) -> String {
-    let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = single_line(s);
     if s.chars().count() > n {
         format!("{}…", s.chars().take(n).collect::<String>())
     } else {
         s
     }
+}
+
+/// Keep the root and the filename, including a read's line number.
+pub(crate) fn short_path(s: &str) -> String {
+    const LIMIT: usize = 96;
+    const PREFIX: usize = 16;
+    let s = single_line(s);
+    let n = s.chars().count();
+    if n <= LIMIT {
+        return s;
+    }
+    let mut path = s.chars().take(PREFIX).collect::<String>();
+    path.push('…');
+    path.extend(s.chars().skip(n - (LIMIT - PREFIX - 1)));
+    path
 }
 
 pub(crate) fn post_preview(post: &Post) -> String {
@@ -141,7 +161,12 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             .unwrap_or("")
             .to_owned(),
     };
-    format!("{}  {}", clean(&c.name), short(&detail, 96))
+    let detail = if matches!(c.name.as_str(), "read" | "write" | "edit" | "ls") {
+        short_path(&detail)
+    } else {
+        short(&detail, 96)
+    };
+    format!("{}  {detail}", clean(&c.name))
         .trim_end()
         .to_owned()
 }

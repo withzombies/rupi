@@ -222,6 +222,37 @@ fn code_preview_counts_code_lines_across_many_edits() {
 }
 
 #[tokio::test]
+async fn code_preview_keeps_the_filename_when_the_parent_path_is_wide() {
+    use rupi::http::{FileField, FilePreview};
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Chat);
+    let _worker = infer(&mut u, "backend-review");
+    let path = format!(
+        "/private/var/{}/rupi-check/kqueue_lifecycle_test.cpp",
+        "長".repeat(100)
+    );
+    u.update(
+        "backend-review".into(),
+        Update::Draft(code::Draft::new(FilePreview {
+            path: &path,
+            field: FileField::Content,
+            text: "int main() {",
+        })),
+    );
+    for width in [74, 140] {
+        let frame = render(&mut u, width, 11);
+        assert!(
+            frame.contains("backend-review · write") && frame.contains("kqueue_lifecycle_test.cpp"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains('…') && frame.contains("+ int main()"),
+            "{frame}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn code_preview_keeps_the_newest_text_visible_on_a_long_line() {
     use rupi::http::{FileField, FilePreview};
     let mut u = testing::ui_with_model();

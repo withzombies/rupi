@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn long_file_actions_keep_the_filename_extension_and_read_location() {
+    let path = format!(
+        "/private/var/{}/rupi-temp/kqueue_connect_lifecycle_test.cpp",
+        "占位\n".repeat(60)
+    );
+    for name in ["read", "write", "edit"] {
+        let mut args = serde_json::json!({"path":path});
+        if name == "read" {
+            args["offset"] = 123.into();
+        }
+        let call = Call {
+            id: "id".into(),
+            name: name.into(),
+            args,
+        };
+        let label = summary(&call, Path::new("/work"));
+        assert!(
+            label.contains("/private/") && label.contains('…'),
+            "{label}"
+        );
+        assert!(
+            label.contains("kqueue_connect_lifecycle_test.cpp"),
+            "{label}"
+        );
+        assert!(
+            !label.contains('\n') && label.chars().count() <= name.len() + 98,
+            "{label}"
+        );
+        assert_eq!(label.ends_with(" · line 123"), name == "read");
+    }
+}
+
+#[test]
 fn tool_and_failure_previews_keep_the_actionable_part() {
     let root = Path::new("/work/repo");
     let call = |name: &str, args| Call {

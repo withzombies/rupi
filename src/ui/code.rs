@@ -28,7 +28,7 @@ impl Draft {
         Self {
             at: Instant::now(),
             field: preview.field,
-            path: short(preview.path, 96),
+            path: activity::short_path(preview.path),
             lines,
         }
     }
@@ -47,7 +47,7 @@ impl Draft {
             "  ⋯ ".fg(MUTED),
             format!("{owner} · ").fg(LILAC),
             tool.fg(MINT).bold(),
-            format!("  {}", self.path).fg(MUTED),
+            "  ".fg(MUTED),
         ]);
         (title, mark, color)
     }
@@ -55,7 +55,8 @@ impl Draft {
     /// Only the visible tail of the agent panel gets these provisional
     /// lines. They disappear on retry and stay out of the copyable history.
     pub fn live_lines(&self, owner: &str) -> impl Iterator<Item = Line<'static>> {
-        let (title, mark, color) = self.heading(owner);
+        let (mut title, mark, color) = self.heading(owner);
+        title.spans.push(self.path.clone().fg(MUTED));
         std::iter::once(title).chain(
             self.lines
                 .iter()
@@ -67,21 +68,27 @@ impl Draft {
         let (title, mark, color) = self.heading(owner);
         let [head, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        f.render_widget(title, head);
+        draw_tail(f, head, title, Line::from(self.path.as_str()).fg(MUTED));
         let start = self.lines.len().saturating_sub(usize::from(body.height));
         for (row, text) in body.rows().zip(&self.lines[start..]) {
-            let line = Line::from(text.as_str()).fg(color);
-            let clipped = line.width() + 6 > usize::from(row.width);
-            let prefix = format!("    {mark} {}", if clipped { "…" } else { "" });
-            let [gutter, body] = Layout::horizontal([
-                Constraint::Length(if clipped { 7 } else { 6 }),
-                Constraint::Min(0),
-            ])
-            .areas(row);
-            f.render_widget(prefix.fg(color), gutter);
-            f.render_widget(if clipped { line.right_aligned() } else { line }, body);
+            let prefix = Line::from(format!("    {mark} ")).fg(color);
+            draw_tail(f, row, prefix, Line::from(text.as_str()).fg(color));
         }
     }
+}
+
+fn draw_tail(f: &mut Frame, row: Rect, mut prefix: Line<'_>, line: Line<'_>) {
+    let clipped = prefix.width() + line.width() > usize::from(row.width);
+    if clipped {
+        prefix.spans.push("…".fg(MUTED));
+    }
+    let [gutter, body] = Layout::horizontal([
+        Constraint::Length(prefix.width() as u16),
+        Constraint::Min(0),
+    ])
+    .areas(row);
+    f.render_widget(prefix, gutter);
+    f.render_widget(if clipped { line.right_aligned() } else { line }, body);
 }
 
 impl Ui {
