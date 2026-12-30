@@ -146,6 +146,7 @@ struct Run<'a> {
     who: &'a str,
     roster: &'a [String],
     cursor: usize,
+    last_check: usize,
 }
 impl Run<'_> {
     fn lead(&self) -> bool {
@@ -207,7 +208,7 @@ impl Run<'_> {
                 if self.lead() {
                     "Read worker activity and new posts. Use wait=120 to yield until the next update (up to 120 seconds)."
                 } else {
-                    "Read team activity and new posts. Optionally wait up to 30 seconds for a dependency."
+                    "Read new posts, recent direct messages and team activity. Optionally wait up to 30 seconds for a dependency."
                 },
                 json!({"wait":{"type":"number"}}),
                 &[],
@@ -305,6 +306,7 @@ impl Agent {
             who: "lead",
             roster: &[],
             cursor: 0,
+            last_check: 0,
         };
         let result = if mode == Mode::Swarm {
             self.observer.event("lead", Event::Swarm(board.input()));
@@ -729,10 +731,14 @@ impl Agent {
             "post" => {
                 let to = a["to"].as_str().map(str::to_owned);
                 if let Some(t) = &to {
-                    ensure!(
-                        t == "lead" || run.board.pool.is_active(t),
-                        "member {t} is not active; use subagent to resume idle workers"
-                    )
+                    if t != "lead" && !run.board.pool.is_active(t) {
+                        if run.lead() {
+                            bail!("member {t} is not active. Use subagent to resume idle workers.")
+                        }
+                        bail!(
+                            "member {t} is not active. Check board for earlier messages or ask the lead."
+                        )
+                    }
                 }
                 let p = Post {
                     from: run.who.into(),
@@ -747,13 +753,7 @@ impl Agent {
                 run.board.post(p);
                 Ok("Posted".into())
             }
-            "board" => {
-                let posts = run
-                    .board
-                    .wait(run.who, &mut run.cursor, a["wait"].as_u64().unwrap_or(0))
-                    .await;
-                Ok(format!("{}\n{posts}", run.board.pool.status()))
-            }
+            "board" => Ok(run.check_board(a["wait"].as_u64().unwrap_or(0)).await),
             name => {
                 if name == "bash" {
                     shell::check(field(a, "command")?)?;
@@ -851,6 +851,7 @@ impl Agent {
                     board: run.board,
                     roster,
                     cursor: 0,
+                    last_check: 0,
                 };
                 let result = self
                     .turn(child, &mut history)
@@ -895,6 +896,46 @@ fn goal(a: &Value, n: usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn board_recap_is_scoped_bounded_and_does_not_keep_waking_waiters() {
+        let board = Board::default();
+        let send = |name: &str, message: &str| {
+            board.post(Post {
+                from: "api".into(),
+                to: Some(name.into()),
+                message: message.into(),
+            })
+        };
+        for i in 0..6 {
+            send("client", &format!("version {i}"));
+        }
+        send("docs", "separate task");
+        let mut client = Run {
+            who: "client",
+            board: &board,
+            owners: None,
+            mode: Mode::Swarm,
+            roster: &[],
+            cursor: board.read("client", 0).0,
+            last_check: 0,
+        };
+        let start = tokio::time::Instant::now();
+        let recent = client.check_board(5).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(recent.contains("already delivered"));
+        assert_eq!(recent.matches("api → client").count(), 4);
+        assert!(!recent.contains("version 1") && !recent.contains("separate task"));
+        assert!(recent.find("version 2").unwrap() < recent.find("version 5").unwrap());
+
+        let still = client.check_board(5).await;
+        assert!(start.elapsed() >= Duration::from_secs(5));
+        assert!(still.contains("No new posts") && still.contains("version 5"));
+        send("client", "new revision");
+        let fresh = client.check_board(5).await;
+        assert_eq!(fresh.matches("new revision").count(), 1);
+        assert!(!fresh.contains("separate task"));
+    }
+
     #[test]
     fn paged_board_preserves_late_warnings_and_direct_message_scope() {
         let board = Board::default();

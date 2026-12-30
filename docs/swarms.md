@@ -28,6 +28,8 @@ A swarm ends with its turn. The board is shared in memory. Saved sessions retain
 
 The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`. To change a task owned by an idle worker, message the lead.
 
+A worker checking the board also gets a short recap of its last four direct messages when space permits. The first check after automatic delivery returns immediately. Further waits block for new messages. This lets a worker find an earlier decision even after a newer instruction arrives.
+
 If an update arrives while a worker uses its last step to report, the lead gets the worker's report and a warning about the unhandled update. When the lead reaches its own last step, the board delivers queued messages and closes to new posts. Send any remaining requests as a new turn.
 
 Press **b** while working or enter `/board`. Narrow terminals show one section at a time.

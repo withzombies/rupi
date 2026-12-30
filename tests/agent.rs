@@ -673,7 +673,21 @@ impl Model for Steer {
                 json!({"tasks":[{"name":"ui","task":"update layout"}]}),
             ),
             "lead" if history.contains("Report: compact ready") => say("integrated"),
-            "ui" if history.contains("you → ui: use the compact layout") => say("compact ready"),
+            "ui" if history.contains("you → ui: use the compact layout") => {
+                // Check the board after an automatic delivery. The first
+                // explicit check should return immediately with that message.
+                match r.messages.last() {
+                    Some(Message::Results(results)) if results[0].name == "board" => {
+                        assert!(
+                            results[0]
+                                .content
+                                .contains("you → ui: use the compact layout")
+                        );
+                        say("compact ready")
+                    }
+                    _ => call("board", json!({"wait":30})),
+                }
+            }
             _ => call("board", json!({"wait":10})),
         })
     }

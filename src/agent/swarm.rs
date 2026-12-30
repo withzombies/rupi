@@ -85,6 +85,50 @@ impl Board {
     }
 }
 
+impl Run<'_> {
+    // A peer can send the answer before a worker calls board, or the lead
+    // can post a reminder immediately afterwards. Keep a small, explicitly
+    // labelled recap without replaying old messages as unread ones.
+    pub(super) async fn check_board(&mut self, mut wait: u64) -> String {
+        let mut recent = Vec::new();
+        if !self.lead() {
+            let posts = self.board.posts.lock().unwrap();
+            for (i, p) in posts[..self.cursor].iter().enumerate().rev() {
+                if p.to.as_deref() != Some(self.who) || p.from == self.who {
+                    continue;
+                }
+                if i >= self.last_check {
+                    wait = 0;
+                }
+                recent.push(format!(
+                    "#{} {} → {}: {}",
+                    i + 1,
+                    p.from,
+                    self.who,
+                    p.message
+                ));
+                if recent.len() == 4 {
+                    break;
+                }
+            }
+        }
+        let posts = self.board.wait(self.who, &mut self.cursor, wait).await;
+        self.last_check = self.cursor;
+        let mut result = format!("{}\n{posts}", self.board.pool.status());
+        if !recent.is_empty() {
+            recent.reverse();
+            let recap = format!(
+                "\nRecent direct messages (already delivered):\n{}",
+                recent.join("\n")
+            );
+            if result.len() + recap.len() <= MAX {
+                result.push_str(&recap);
+            }
+        }
+        result
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pool {
     state: Mutex<State>,
@@ -243,6 +287,7 @@ impl Pool {
             board,
             roster: &[],
             cursor,
+            last_check: cursor,
         };
         let result = agent.turn(run, &mut history).await;
         let report = match result {
