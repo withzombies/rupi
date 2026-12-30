@@ -5,6 +5,8 @@ pub(super) mod clipboard;
 mod commands;
 mod compose;
 mod context;
+mod driver;
+pub(super) use driver::{Startup, run};
 mod fork;
 mod inline;
 mod input;
@@ -1465,131 +1467,6 @@ impl Ui {
             self.note(matches.join("   "), MUTED)
         }
     }
-}
-
-pub(super) struct Startup {
-    pub mode: Mode,
-    pub thinking: bool,
-    pub first: String,
-    pub images: Vec<Image>,
-    pub suggest: bool,
-    pub journal: Option<sessions::Journal>,
-    pub saved: Option<sessions::Saved>,
-}
-pub(super) async fn run(
-    config: Config,
-    list: Catalog,
-    choice: Option<Choice>,
-    settings: Settings,
-    Startup {
-        mode,
-        thinking,
-        first,
-        images,
-        suggest,
-        journal,
-        saved,
-    }: Startup,
-) -> Result<()> {
-    let mut screen = Screen::new()?;
-    let mut ui = Ui::new(settings, mode, choice, list, thinking);
-    ui.journal = journal;
-    if let Some(saved) = saved {
-        ui.restore(saved);
-        if !first.is_empty() {
-            ui.edit = editor("");
-        }
-    }
-    ui.images = images;
-    ui.commands.suggest = suggest;
-    // Only typed commands can start local processes. Let the user review
-    // an initial /bg line before executing it.
-    let mut submitted = if first.split_whitespace().next() == Some("/bg") {
-        ui.edit = editor(&first);
-        None
-    } else {
-        (!first.is_empty()).then_some(first)
-    };
-    let mut input_changed = true;
-    let mut pending = VecDeque::new();
-    loop {
-        if let Some(s) = submitted.take() {
-            if matches!(s.trim(), "/models" | "/model") {
-                ui.hint = "refreshing models…".into();
-                screen.draw(&mut ui)?;
-                ui.list = config.discover().await;
-                ui.hint.clear();
-                ui.refresh_choice();
-            }
-            if ui.submit(&s) {
-                break;
-            }
-        }
-        if std::mem::take(&mut ui.check_model)
-            && let Some(c) = &mut ui.choice
-        {
-            c.check_vision().await;
-            model::remember(&mut ui.list, c);
-        }
-        ui.poll_command().await;
-        let watching_jobs = ui.session.jobs.running() > 0;
-        for notice in ui.session.jobs.notifications() {
-            ui.note(format!("  Background {notice}"), LILAC);
-        }
-        while let Ok((who, u)) = ui.rx.try_recv() {
-            ui.update(who, u)
-        }
-        ui.sync_queue();
-        ui.queue.prune();
-        ui.prune_prompts();
-        if ui.commands.task.as_ref().is_some_and(|t| t.is_finished())
-            && let Ok(Ok(s)) = ui.commands.task.take().unwrap().await
-        {
-            ui.commands.next = s
-        }
-        if ui.busy() && ui.rx.is_closed() && ui.rx.is_empty() {
-            ui.cancel();
-            ui.note("Agent stopped unexpectedly", GOLD)
-        }
-        let command = ui.command_text().starts_with('/') || ui.shell_draft();
-        ui.edit.set_style(if command {
-            ratatui::style::Style::default().fg(MINT).bold()
-        } else {
-            ratatui::style::Style::default()
-        });
-        ui.edit
-            .set_placeholder_text(if ui.commands.next.is_empty() {
-                "Ask rupi or type /help".to_owned()
-            } else {
-                format!("Tab › {}", ui.commands.next)
-            });
-        // No idle refreshes. Some terminal clients abandon the user's drag
-        // selection on any output, including an unchanged cursor reset.
-        if pending.is_empty() {
-            if ui.panel != Panel::Select || input_changed {
-                screen.draw(&mut ui)?;
-            }
-            let running = ui.busy() || ui.user_shell.is_some() || watching_jobs;
-            if (running || ui.commands.task.is_some())
-                && !event::poll(Duration::from_millis(if running { 50 } else { 200 }))?
-            {
-                input_changed = false;
-                continue;
-            }
-            pending = paste::read_batch()?;
-        }
-        input_changed = true;
-        match pending.pop_front().unwrap() {
-            event::Event::Key(k) if k.kind != event::KeyEventKind::Release => submitted = ui.key(k),
-            event::Event::Paste(s) => ui.paste_text(&s),
-            _ => (),
-        }
-    }
-    drop(screen);
-    if let Some(id) = ui.journal.as_ref().and_then(sessions::Journal::id) {
-        eprintln!("Saved {id} · rupi --resume {id} with the same endpoint and session flags");
-    }
-    Ok(())
 }
 
 #[tokio::test]

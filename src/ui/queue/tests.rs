@@ -314,7 +314,7 @@ async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()
         let third = model.next(&mut ui).await;
         assert_eq!(third.users, ["original", "correction", "later"]);
         third.answer("done");
-        model.finish(&mut ui).await;
+        model.finish(&mut ui, "done").await;
     })
     .await?;
     let saved = ui.journal.as_ref().unwrap().load("latest")?;

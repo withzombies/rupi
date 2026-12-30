@@ -26,9 +26,22 @@ pub(super) fn ui_with_model() -> Ui {
 pub(super) struct Inference {
     pub users: Vec<String>,
     pub images: usize,
+    pub results: Vec<ToolResult>,
     reply: oneshot::Sender<Reply>,
 }
 impl Inference {
+    pub fn call(self, name: &str, args: serde_json::Value) {
+        self.reply
+            .send(Reply {
+                calls: vec![Call {
+                    id: "script".into(),
+                    name: name.into(),
+                    args,
+                }],
+                ..Default::default()
+            })
+            .expect("request cancelled");
+    }
     pub fn answer(self, text: &str) {
         self.reply
             .send(Reply {
@@ -44,6 +57,15 @@ struct Scripted(mpsc::UnboundedSender<Inference>);
 impl Model for Scripted {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
         let (reply, response) = oneshot::channel();
+        let results = request
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Results(results) => Some(results.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
         let images = request
             .messages
             .iter()
@@ -64,6 +86,7 @@ impl Model for Scripted {
             .send(Inference {
                 users,
                 images,
+                results,
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("script ended"))?;
@@ -81,7 +104,11 @@ pub(super) fn script(ui: &mut Ui) -> Script {
 
 impl Script {
     async fn pump(&mut self, ui: &mut Ui) -> Option<Inference> {
-        while ui.busy() {
+        loop {
+            ui.tick().await;
+            if !ui.busy() {
+                return None;
+            }
             tokio::select! {
                 biased;
                 update = ui.rx.recv() => {
@@ -91,16 +118,33 @@ impl Script {
                 request = self.0.recv() => return Some(request.expect("script disconnected")),
             }
         }
-        None
+    }
+    pub async fn prompt(&mut self, ui: &mut Ui) {
+        loop {
+            ui.tick().await;
+            if !ui.inputs.is_empty() {
+                return;
+            }
+            assert!(ui.busy(), "turn ended before input was requested");
+            tokio::select! {
+                biased;
+                update = ui.rx.recv() => {
+                    let (who, update) = update.expect("expected user interaction");
+                    ui.update(who, update);
+                }
+                _ = self.0.recv() => panic!("inference arrived before user interaction"),
+            }
+        }
     }
     pub async fn next(&mut self, ui: &mut Ui) -> Inference {
         self.pump(ui)
             .await
             .unwrap_or_else(|| panic!("expected inference, got {}", ui.last_error))
     }
-    pub async fn finish(&mut self, ui: &mut Ui) {
+    pub async fn finish(&mut self, ui: &mut Ui, expected: &str) {
         assert!(self.pump(ui).await.is_none(), "unexpected extra inference");
-        assert!(ui.last_error.is_empty(), "{}", ui.last_error);
+        // A recovered tool error remains available to /copy error.
+        assert_eq!(ui.last_answer, expected, "{}", ui.last_error);
     }
 }
 
@@ -120,7 +164,7 @@ async fn retry_replaces_only_the_inflight_request_and_preserves_the_draft() -> R
         assert!(old.reply.is_closed());
         assert_eq!(retry.users, old.users);
         retry.answer("answer");
-        model.finish(&mut ui).await;
+        model.finish(&mut ui, "answer").await;
     })
     .await?;
     assert_eq!(ui.edit.lines(), ["still drafting"]);
@@ -149,7 +193,7 @@ async fn cancelling_an_inflight_request_preserves_its_job_notification() -> Resu
         let retry = model.next(&mut ui).await;
         assert_eq!(retry.users, [original.users[0].as_str(), "retry"]);
         retry.answer("ok");
-        model.finish(&mut ui).await;
+        model.finish(&mut ui, "ok").await;
         assert!(ui.session.jobs.notifications().is_empty());
     })
     .await?;

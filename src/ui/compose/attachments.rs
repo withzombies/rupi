@@ -52,7 +52,7 @@ async fn text_model_gets_previous_captions_but_only_a_vision_model_gets_the_pixe
             assert_eq!(request.images, images);
             assert!(request.users[0].starts_with("caption"));
             request.answer("done");
-            model.finish(&mut ui).await;
+            model.finish(&mut ui, "done").await;
         }
     })
     .await?;
@@ -101,7 +101,7 @@ async fn confirm_sends_a_folded_caption_once_and_only_after_consent() -> Result<
         assert_eq!(request.images, 1);
         assert_eq!(request.users, [caption]);
         request.answer("ok");
-        model.finish(&mut ui).await;
+        model.finish(&mut ui, "ok").await;
     })
     .await?;
     assert!(ui.images.is_empty());
