@@ -87,7 +87,12 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             }
         }
         "read" | "write" | "edit" | "ls" => {
-            let p = if rel.is_empty() { "." } else { &rel };
+            let p = match a.get("path") {
+                None if c.name != "ls" => "[missing path]",
+                Some(_) if text("path").is_empty() => "[invalid path]",
+                _ if rel.is_empty() => ".",
+                _ => &rel,
+            };
             if let Some(offset) = a["offset"].as_u64() {
                 format!("{p} · line {offset}")
             } else {

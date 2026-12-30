@@ -41,6 +41,49 @@ async fn malformed_complete_batch_is_discarded_and_retried_once_before_any_write
 }
 
 #[tokio::test]
+async fn merged_mistral_tool_names_discard_the_batch_and_request_a_single_call() {
+    let first = sse(vec![
+        json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"a","function":{"name":"write","arguments":{"path":"unexpected","content":"invalid batch"}}},
+            {"index":1,"id":"b","function":{"name":"git_diff -- file\"}[TOOL_"}}
+        ]}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[
+            {"index":1,"function":{"name":"CALLS]find","arguments":{"pattern":"*.rs"}}}
+        ]},"finish_reason":"tool_calls"}]}),
+    ]) + "data: [DONE]\n\n";
+    let retry = json!({"choices":[{"message":{"tool_calls":[
+        {"id":"one","function":{"name":"write","arguments":{"path":"example","content":"[TOOL_CALLS]"}}}
+    ]}}]});
+    let (url, server) = server(vec![
+        first,
+        retry.to_string(),
+        json!({"choices":[{"message":{"content":"done"}}]}).to_string(),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let mut agent = Agent::new(
+        Arc::new(ep.model("test")),
+        tools::Workspace::new(root.path()).unwrap(),
+    );
+    agent.access = Access::Write;
+    agent
+        .run(&mut Session::default(), "write example", Mode::Chat)
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(!root.path().join("unexpected").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("example")).unwrap(),
+        "[TOOL_CALLS]"
+    );
+    let retry = requests[1].1["messages"].to_string();
+    assert!(
+        retry.contains("No tool") && retry.contains("one tool") && !retry.contains("[TOOL_CALLS]"),
+        "{retry}"
+    );
+}
+
+#[tokio::test]
 async fn non_object_arguments_are_rejected_in_both_dialects() {
     for api in [Api::OpenAi, Api::Anthropic] {
         let response = match api {
@@ -60,6 +103,58 @@ async fn non_object_arguments_are_rejected_in_both_dialects() {
         assert!(driver.pending().is_empty());
         assert_eq!(server.join().unwrap().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn each_read_in_a_batch_requires_its_own_path_and_can_be_corrected() {
+    let reads = json!([
+        {"id":"a","function":{"name":"read","arguments":{"path":"sample","limit":1}}},
+        {"id":"b","function":{"name":"read","arguments":{"offset":2}}},
+        {"id":"c","function":{"name":"read","arguments":{"path":null,"offset":3}}}
+    ]);
+    let (url, server) = server(vec![
+        json!({"choices":[{"message":{"tool_calls":reads}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[
+            {"id":"retry","function":{"name":"read","arguments":{"path":"sample","offset":2}}}
+        ]}}]})
+        .to_string(),
+        json!({"choices":[{"message":{"content":"done"}}]}).to_string(),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("sample"), "one\ntwo\nthree").unwrap();
+    let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let agent = Agent::new(
+        Arc::new(ep.model("test")),
+        tools::Workspace::new(temp.path()).unwrap(),
+    );
+    let mut session = Session::default();
+    agent
+        .run(&mut session, "read sample", Mode::Chat)
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    let Message::Results(results) = &session.messages[2] else {
+        panic!()
+    };
+    assert!(!results[0].error);
+    for r in &results[1..] {
+        assert!(
+            r.error && r.content.contains("path") && r.content.contains("every read"),
+            "{r:?}"
+        );
+        assert!(!r.content.contains("two"));
+        assert!(
+            requests[1].1["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| { m["tool_call_id"] == r.id && m["content"] == r.content })
+        );
+    }
+    let Message::Results(retry) = &session.messages[4] else {
+        panic!()
+    };
+    assert_eq!(retry[0].content, "two\nthree");
 }
 
 #[tokio::test]

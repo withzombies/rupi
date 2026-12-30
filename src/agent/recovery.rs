@@ -45,7 +45,7 @@ impl Recovery {
                 self.invalid = true;
                 Ok(Decision::Retry {
                     notice: "Invalid tool calls. Discarding the batch and retrying once.".into(),
-                    prompt: "[rupi] Invalid tool call. No tool from that reply ran. Retry with valid JSON object arguments and unique call IDs.",
+                    prompt: "[rupi] Invalid tool call. No tool from that reply ran. Retry with one tool. Use its exact name, a unique call ID and a separate JSON object for arguments.",
                 })
             }
             Err(e)

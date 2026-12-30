@@ -713,6 +713,13 @@ impl Output {
                 !c.name.is_empty(),
                 sdk::InvalidCall("missing tool name".into())
             );
+            // Some Mistral-compatible streams put the start of a second
+            // call in the first name. Discard the entire reply before any
+            // dispatch. The same text is legitimate in arguments or code.
+            ensure!(
+                !c.name.contains("[TOOL_CALLS]"),
+                sdk::InvalidCall("multiple calls merged into one tool name".into())
+            );
             let args = if c.args.is_empty() {
                 json!({})
             } else {

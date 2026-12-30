@@ -122,6 +122,17 @@ pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .with_context(|| format!("expected string {k}"))
 }
+// Validate a read the same way before checking a concurrent file claim
+// and when the workspace performs the read itself.
+pub(crate) fn file_path<'a>(name: &str, args: &'a Value) -> Result<&'a str> {
+    match name {
+        "ls" | "find" | "grep" if args.get("path").is_none() => Ok("."),
+        "read" => args["path"].as_str().filter(|p| !p.is_empty()).context(
+            "expected string path. Include the file path on every read, even when only the offset changes.",
+        ),
+        _ => field(args, "path"),
+    }
+}
 pub(crate) fn optional_field<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>> {
     v.get(k).map(|_| field(v, k)).transpose()
 }
@@ -669,13 +680,7 @@ impl Workspace {
         } else {
             None
         };
-        let path = self.resolve(
-            if a.get("path").is_none() && matches!(name, "ls" | "find" | "grep") {
-                "."
-            } else {
-                field(a, "path")?
-            },
-        )?;
+        let path = self.resolve(file_path(name, a)?)?;
         if matches!(name, "write" | "edit") {
             self.require_writable(&path)?;
         }

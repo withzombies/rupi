@@ -97,6 +97,17 @@ fn summaries_show_scope_and_active_work_without_reprinting_large_arguments() {
             json!({"path":"/work/task","offset":100}),
             "read  task · line 100",
         ),
+        (
+            "read",
+            json!({"offset":230}),
+            "read  [missing path] · line 230",
+        ),
+        (
+            "read",
+            json!({"path":42,"offset":850}),
+            "read  [invalid path] · line 850",
+        ),
+        ("read", json!({"path":"/work"}), "read  ."),
         ("ls", json!({}), "ls  ."),
         ("shell_status", json!({"id":"sh7"}), "shell_status  sh7"),
         (

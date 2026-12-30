@@ -20,7 +20,7 @@ impl Run<'_> {
             return Ok(Claim::Unchanged);
         }
 
-        let path = files.resolve(field(&call.args, "path")?)?;
+        let path = files.resolve(tools::file_path(&call.name, &call.args)?)?;
         if read {
             // Check before the read. The writer could finish during the read,
             // leaving us with a stale copy. Only the lead can restart a worker.
