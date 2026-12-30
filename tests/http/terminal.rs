@@ -151,3 +151,43 @@ async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn approval_keeps_the_complete_plan_when_the_provider_rejects_the_history() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let plan = format!(
+        "{}\nPreserve existing files.\n{}",
+        "first ".repeat(120),
+        "finally ".repeat(110)
+    );
+    let (base, provider) = status_server(vec![
+        (200, json!({"data":[{"id":"mock"}]}).to_string()),
+        (200, reply(json!({"content":plan}))),
+        (
+            400,
+            json!({"error":{"code":"context_length_exceeded"}}).to_string(),
+        ),
+        (
+            200,
+            reply(json!({"content":"Implemented with the full plan"})),
+        ),
+    ]);
+    let mut terminal = Terminal::launch(root.path(), &base, &["--plan", "plan the migration"])?;
+    terminal.expect("Plan ready")?;
+    terminal.send("\r")?;
+    terminal.expect("Implemented with the full plan")?;
+    terminal.quit().await?;
+    let requests = provider.join().unwrap();
+    for (_, request) in &requests[2..] {
+        let messages = request["messages"].as_array().unwrap();
+        let complete = messages
+            .iter()
+            .filter(|m| m["role"] == "assistant" && m["content"] == plan)
+            .count();
+        assert_eq!(
+            complete, 1,
+            "the implementation lost part of the approved plan"
+        );
+    }
+    Ok(())
+}

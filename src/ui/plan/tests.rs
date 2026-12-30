@@ -377,3 +377,49 @@ async fn a_correction_recovered_from_a_cancelled_plan_cannot_silently_enable_wri
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn reviewing_a_compacted_conversation_still_operates_on_the_complete_plan() -> Result<()> {
+    for feedback in ["", "skip the last step"] {
+        let (_root, mut ui, mut model) = project()?;
+        let plan = format!(
+            "{}\nKeep the data file intact.\n{}",
+            "inspect ".repeat(90),
+            "test ".repeat(150)
+        );
+        ui.submit(&format!("/plan {}", "old history ".repeat(1000)));
+        model.complete(&mut ui, &plan).await;
+        key(&mut ui, K::F(2), Mod::NONE);
+        let used = ui.context.tokens;
+        ui.submit("/compact");
+        assert!(ui.context.tokens < used);
+        key(&mut ui, K::F(2), Mod::NONE);
+        if !feedback.is_empty() {
+            ui.paste_text(feedback);
+        }
+        key(&mut ui, K::Enter, Mod::NONE);
+        let next = model.next(&mut ui).await;
+        assert_eq!(
+            next.answers
+                .iter()
+                .filter(|answer| *answer == &plan)
+                .count(),
+            1
+        );
+        assert_eq!(
+            next.tools.iter().any(|name| name == "write"),
+            feedback.is_empty()
+        );
+        next.answer("done");
+        model.finish(&mut ui, "done").await;
+        ui.submit("/compact undo");
+        let original = ui
+            .session
+            .messages
+            .iter()
+            .filter(|msg| matches!(msg, Message::Assistant(r) if r.text == plan))
+            .count();
+        assert_eq!(original, 1);
+    }
+    Ok(())
+}

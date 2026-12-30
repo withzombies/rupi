@@ -25,13 +25,15 @@ impl Drop for Running {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
     Prompt(Mode),
+    PlanDecision(plan::Decision),
     DiffReview,
 }
 impl Purpose {
     pub(super) fn mode(self) -> Mode {
         match self {
             Self::Prompt(mode) => mode,
-            Self::DiffReview => Mode::Plan,
+            Self::PlanDecision(plan::Decision::Implement) => Mode::Chat,
+            Self::PlanDecision(plan::Decision::Revise) | Self::DiffReview => Mode::Plan,
         }
     }
 }
@@ -71,6 +73,10 @@ impl Turn {
         } else {
             editor(&input::quote_prompt(&self.draft))
         }
+    }
+
+    pub(super) fn decision(draft: String, choice: plan::Decision) -> Self {
+        Self::with_purpose(draft, Purpose::PlanDecision(choice))
     }
 
     fn with_purpose(draft: String, purpose: Purpose) -> Self {
@@ -138,7 +144,9 @@ impl Ui {
         match next {
             Next::Run => self.start_queued(),
             Next::Interrupted => (),
-            Next::Idle | Next::Paused if purpose == Purpose::Prompt(Mode::Plan) => {
+            Next::Idle | Next::Paused
+                if purpose.mode() == Mode::Plan && purpose != Purpose::DiffReview =>
+            {
                 self.offer_plan()
             }
             Next::Paused => (),
@@ -214,7 +222,8 @@ impl Ui {
             .as_ref()
             .context("No model · /models to refresh")?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let (provider, model) = model::live(choice, tx.clone(), self.model_for.clone());
+        let plan = matches!(purpose, Purpose::PlanDecision(_)).then(|| self.last_answer.clone());
+        let (provider, model) = model::live(choice, tx.clone(), self.model_for.clone(), plan);
         let mut agent = self.settings.agent(
             provider,
             Arc::new(Bridge(
@@ -268,6 +277,9 @@ impl Ui {
         }
         let root = self.settings.workspace.root().to_owned();
         let review = (purpose == Purpose::DiffReview).then(|| self.changes.clone());
+        if purpose == Purpose::PlanDecision(plan::Decision::Implement) {
+            self.leave_plan();
+        }
         self.plan = Default::default();
         let capture = mode != Mode::Plan;
         if capture {

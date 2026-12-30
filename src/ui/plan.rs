@@ -94,16 +94,13 @@ impl Ui {
     }
 
     fn submit_decision(&mut self, choice: Decision) {
-        let (draft, mode) = if choice == Implement {
+        let draft = if choice == Implement {
             if self.settings.access == Access::Read {
                 self.hint = "Read only · F2 then /ask to enable edits".into();
                 return;
             }
-            (
-                "Implement the plan you just proposed. Verify the changes and report any blockers."
-                    .to_owned(),
-                Mode::Chat,
-            )
+            "Implement the plan you just proposed. Verify the changes and report any blockers."
+                .to_owned()
         } else {
             let revision = self.answer.lines().join("\n");
             if revision.trim().is_empty() {
@@ -112,22 +109,14 @@ impl Ui {
             }
             // Revision text is literal. It cannot invoke a command or expand
             // a paste marker from the separate, possibly unfinished draft.
-            (
-                self.pastes.fold(format!(
-                    "Revise the plan based on this feedback:\n{revision}"
-                )),
-                Mode::Plan,
-            )
+            self.pastes.fold(format!(
+                "Revise the plan based on this feedback:\n{revision}"
+            ))
         };
         // A plan decision has no attachments or shell results of its own.
         // Preserve everything the user was composing for a later message.
-        match self.launch(&mut Turn::new(draft, mode)) {
-            Ok(()) => {
-                self.answer = editor("");
-                if mode == Mode::Chat {
-                    self.leave_plan();
-                }
-            }
+        match self.launch(&mut Turn::decision(draft, choice)) {
+            Ok(()) => self.answer = editor(""),
             Err(error) => self.hint = format!("Couldn't start · {error:#}"),
         }
     }

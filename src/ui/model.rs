@@ -44,11 +44,32 @@ struct LiveModel {
     model_for: ModelFactory,
     choice: watch::Receiver<Choice>,
     updates: bridge::Channel,
+    plan: Option<String>,
+}
+
+impl LiveModel {
+    // Manual compaction and overflow retries may have replaced the proposal
+    // with excerpts. Restore it only in the outgoing request. Never append a
+    // duplicate turn to the conversation or journal.
+    fn messages<'a>(&self, request: &Request<'a>) -> Cow<'a, [Message]> {
+        let mut messages = for_model(request.messages, self.choice.borrow().vision);
+        if request.agent == "lead"
+            && let Some(plan) = &self.plan
+            && !messages.iter().rev().any(|m| matches!(m, Message::Assistant(r) if &r.text == plan || &clean(&r.text) == plan))
+        {
+            messages.to_mut().splice(..0, [
+                Message::User("[Restored context: the complete proposal under review follows.]".into()),
+                Message::Assistant(Reply {text: plan.clone(), ..Default::default()}),
+            ]);
+        }
+        messages
+    }
 }
 
 #[async_trait::async_trait]
 impl Model for LiveModel {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        let messages = self.messages(&request);
         if request.agent == "lead" {
             let bytes = request.system.len()
                 + request
@@ -58,13 +79,9 @@ impl Model for LiveModel {
                     .sum::<usize>();
             let _ = self.updates.send((
                 "lead".into(),
-                Update::Context(
-                    context::estimate(request.messages),
-                    (bytes as u64).div_ceil(4),
-                ),
+                Update::Context(context::estimate(&messages), (bytes as u64).div_ceil(4)),
             ));
         }
-        let messages = for_model(request.messages, self.choice.borrow().vision);
         let mut options = request.options;
         loop {
             // The handle belongs to this attempt only. A late keypress must
@@ -106,12 +123,14 @@ pub(super) fn live(
     choice: &Choice,
     updates: bridge::Channel,
     model_for: ModelFactory,
+    plan: Option<String>,
 ) -> (Arc<dyn Model>, watch::Sender<Choice>) {
     let (tx, rx) = watch::channel(choice.clone());
     let model = LiveModel {
         choice: rx,
         model_for,
         updates,
+        plan,
     };
     (Arc::new(model), tx)
 }
