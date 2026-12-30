@@ -424,7 +424,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl-T", "Toggle provider thinking blocks"),
     (
         "/effort low",
-        "Request less reasoning · none to disable · default for server settings",
+        "Change effort for new requests · none to disable · default for server settings",
     ),
     ("Alt-A / Alt-B", "Browse agents / swarm messages"),
     ("Alt-T / Alt-M", "Task list / model picker"),
@@ -453,7 +453,7 @@ const HELP: &[(&str, &str)] = &[
     ("/model /models", "Pick an HTTP model / refresh discovery"),
     (
         "/limits /tokens N",
-        "Show model limits or set the request budget",
+        "Show limits or set the budget for new requests, even during work",
     ),
     ("/thinking on|off", "Control display of thinking blocks"),
     ("/sessions", "Choose a conversation from this workspace"),

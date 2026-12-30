@@ -447,6 +447,7 @@ impl Ui {
                 }
                 self.job = None;
                 self.commands.control = None;
+                self.commands.model = None;
                 self.commands.swarm = None;
                 self.meter.finish();
                 for m in self.members.values_mut() {
@@ -475,6 +476,7 @@ impl Ui {
                 log.interrupt();
             }
             self.commands.control = None;
+            self.commands.model = None;
             self.commands.swarm = None;
             self.commands.set_live("");
             self.rx.close();
@@ -506,7 +508,7 @@ impl Ui {
         let (tx, rx) = mpsc::unbounded_channel();
         self.rx = rx;
         let mut agent = self.settings.agent(
-            choice,
+            self.commands.start_model(choice),
             Arc::new(Bridge(
                 tx.clone(),
                 self.settings.workspace.root().to_path_buf(),
@@ -629,54 +631,7 @@ impl Ui {
                 }
             }
             "/timeout" | "/kill" => self.bash_command(cmd, arg),
-            "/limits" | "/tokens" => {
-                if let Some(c) = &mut self.choice {
-                    if cmd == "/tokens" && !arg.is_empty() {
-                        let Some(n) = arg.parse::<u32>().ok().filter(|&n| n > 0) else {
-                            self.note("Use /tokens followed by a positive number", GOLD);
-                            return false;
-                        };
-                        c.endpoint.set_max_tokens(n);
-                        c.cap_output();
-                        if let Some(entry) =
-                            self.list.models.iter_mut().find(|m| m.label() == c.label())
-                        {
-                            *entry = c.clone();
-                        }
-                    }
-                    let limits = c.limits();
-                    self.note(limits, MINT)
-                } else {
-                    self.note("No model selected", GOLD)
-                }
-            }
-            "/effort" => {
-                if let Some(c) = &mut self.choice {
-                    if !arg.is_empty() {
-                        let Ok(effort) = Effort::from_str(arg, true) else {
-                            self.note(
-                                "Use /effort default, none, low, medium, high, xhigh or max",
-                                GOLD,
-                            );
-                            return false;
-                        };
-                        c.endpoint.effort = Some(effort);
-                        if let Some(entry) =
-                            self.list.models.iter_mut().find(|m| m.label() == c.label())
-                        {
-                            entry.endpoint.effort = Some(effort);
-                        }
-                    }
-                    let level = c
-                        .endpoint
-                        .reasoning_effort()
-                        .unwrap_or(Effort::Default)
-                        .label();
-                    self.note(format!("Reasoning effort · {level}"), MINT)
-                } else {
-                    self.note("No model selected", GOLD)
-                }
-            }
+            "/limits" | "/tokens" | "/effort" => self.model_command(cmd, arg),
             "/vision" => {
                 if let Some(c) = &mut self.choice {
                     if c.vision.is_none() && arg == "on" {

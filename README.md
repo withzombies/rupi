@@ -97,6 +97,8 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 - The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort. For a short, forced call to a single named tool, such as launching workers, it requests `none`.
 - `/effort low` sets the effort for every request. `/effort none` requests a direct answer on models that support it. `/effort default` leaves the choice to the server. The startup equivalent is `--effort`. `/thinking` changes only what you see.
 
+You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.
+
 ### Web search
 
 Run `rupi --provider superalloy --web` to advertise `web_search` to the lead and workers, including in plan mode. When enabled, Rupi uses an exported `EXA_API_KEY` if present or prompts privately for a key. Queries go to [Exa](https://exa.ai/docs/reference/search) and may incur charges. Shell network policy is independent.

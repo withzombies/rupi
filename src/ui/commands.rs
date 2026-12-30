@@ -20,6 +20,9 @@ const ALWAYS: &[Entry] = &[
     ("/timeout", "Bash limits or timer"),
     ("/kill", "Stop a bash command"),
     ("/todo", "Task progress"),
+    ("/effort", "Model reasoning level"),
+    ("/limits", "See token limits"),
+    ("/tokens", "Set output token cap"),
     ("/thinking", "Toggle thoughts"),
     ("/copy", "Copy last answer"),
     ("/select", "Select output to copy"),
@@ -37,9 +40,6 @@ const IDLE: &[Entry] = &[
     ("/attach", "Attach image path"),
     ("/detach", "Remove image"),
     ("/vision", "Image support"),
-    ("/effort", "Model reasoning level"),
-    ("/limits", "See token limits"),
-    ("/tokens", "Set output token cap"),
     ("/history", "Search prompts"),
     ("/paste", "Paste locally"),
     ("/suggest", "Next prompt on/off"),
@@ -78,17 +78,39 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
     found.into_iter().map(|(_, e)| e).collect()
 }
 
+// A request snapshots its settings before entering the HTTP queue. Replacing
+// the choice leaves active streams and the endpoint's shared capacity intact.
+struct LiveModel(watch::Receiver<Choice>);
+
+#[async_trait::async_trait]
+impl Model for LiveModel {
+    async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        let model = {
+            let choice = self.0.borrow();
+            choice.endpoint.model(&choice.id)
+        };
+        model.complete(request).await
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Commands {
     pub live: TextArea<'static>,
     pub selected: usize,
     pub control: Option<watch::Sender<Access>>,
+    pub model: Option<watch::Sender<Choice>>,
     pub swarm: Option<SwarmInput>,
     pub suggest: bool,
     pub next: String,
     pub task: Option<JoinHandle<Result<String>>>,
 }
 impl Commands {
+    pub fn start_model(&mut self, choice: &Choice) -> Arc<dyn Model> {
+        let (tx, rx) = watch::channel(choice.clone());
+        self.model = Some(tx);
+        Arc::new(LiveModel(rx))
+    }
+
     pub fn live(&self) -> &str {
         &self.live.lines()[0]
     }
@@ -242,6 +264,62 @@ impl Ui {
         self.note(&msg, GOLD);
         self.hint = msg;
     }
+    fn adjust_model(&mut self, cmd: &str, arg: &str) -> Result<String> {
+        let choice = self.choice.as_mut().context("No model selected")?;
+        let changed = !arg.is_empty() && cmd != "/limits";
+        if changed {
+            if cmd == "/effort" {
+                let effort = Effort::from_str(arg, true).map_err(|_| {
+                    anyhow::anyhow!("Use /effort default, none, low, medium, high, xhigh or max")
+                })?;
+                choice.endpoint.effort = Some(effort);
+            } else {
+                let n = arg
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .context("Use /tokens followed by a positive number")?;
+                choice.endpoint.set_max_tokens(n);
+                choice.cap_output();
+            }
+            if let Some(entry) = self
+                .list
+                .models
+                .iter_mut()
+                .find(|m| m.label() == choice.label())
+            {
+                *entry = choice.clone();
+            }
+            if let Some(model) = &self.commands.model {
+                model.send_replace(choice.clone());
+            }
+        }
+        let info = if cmd == "/effort" {
+            let level = choice
+                .endpoint
+                .reasoning_effort()
+                .unwrap_or(Effort::Default)
+                .label();
+            format!("Reasoning effort · {level}")
+        } else {
+            choice.limits()
+        };
+        Ok(if changed && self.busy() {
+            format!("Next requests · {info}")
+        } else {
+            info
+        })
+    }
+    pub(super) fn model_command(&mut self, cmd: &str, arg: &str) {
+        let (message, color) = match self.adjust_model(cmd, arg) {
+            Ok(s) => (s, MINT),
+            Err(e) => (e.to_string(), GOLD),
+        };
+        self.note(&message, color);
+        if self.busy() {
+            self.hint = message;
+        }
+    }
     fn live_submit(&mut self, cmd: &str) {
         match cmd.trim() {
             "/auto" | "/yolo" | "/ask" | "/read" => {
@@ -249,6 +327,14 @@ impl Ui {
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
+            s if matches!(
+                s.split_whitespace().next(),
+                Some("/limits" | "/effort" | "/tokens")
+            ) =>
+            {
+                let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+                self.model_command(cmd, arg.trim())
+            }
             s if matches!(s.split_whitespace().next(), Some("/timeout" | "/kill")) => {
                 let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
                 self.bash_command(cmd, arg.trim())
@@ -426,6 +512,56 @@ fn fuzzy_and_live() {
     assert!(matches("/persistent", true).is_empty());
     assert!(matches("/tmp/image.png", false).is_empty());
     assert!(matches("/plan do something", false).is_empty());
+}
+
+#[tokio::test]
+async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
+    let mut ui = view::tests::ui();
+    let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
+    endpoint.set_max_concurrency(2).unwrap();
+    let choice = Choice {
+        vision: None,
+        provider: "local".into(),
+        id: "test".into(),
+        loaded: true,
+        endpoint,
+        context: Some(8192),
+        input_limit: None,
+        output_limit: Some(3072),
+    };
+    ui.choice = Some(choice.clone());
+    ui.list.models.push(choice);
+    ui.start("work together", Mode::Swarm);
+    let job = ui.job.as_ref().unwrap().id();
+    for command in ["/effort", "/tokens", "/limits"] {
+        ui.commands.set_live(command);
+        assert!(
+            ui.entries().iter().any(|(name, _)| *name == command),
+            "missing {command}"
+        );
+    }
+    ui.commands.set_live("");
+    ui.live_submit("/effort none");
+    ui.live_submit("/tokens 8192");
+    ui.live_submit("/limits");
+    assert!(ui.hint.contains("3072"), "{}", ui.hint);
+    assert_eq!(
+        ui.choice.as_ref().unwrap().endpoint.effort,
+        Some(Effort::None)
+    );
+    ui.live_submit("/effort bad");
+    ui.live_submit("/tokens 0");
+    let endpoint = &ui.list.models[0].endpoint;
+    assert_eq!(endpoint.max_tokens, 3072);
+    assert_eq!(endpoint.effort, Some(Effort::None));
+    assert_eq!(endpoint.max_concurrency(), Some(2));
+    let active = ui.commands.model.as_ref().unwrap().borrow().clone();
+    assert_eq!(active.endpoint.max_tokens, 3072);
+    assert_eq!(active.endpoint.effort, Some(Effort::None));
+    assert_eq!(job, ui.job.as_ref().unwrap().id());
+    ui.cancel();
+    ui.submit("/effort default");
+    assert_eq!(ui.list.models[0].endpoint.effort, Some(Effort::Default));
 }
 
 #[tokio::test]

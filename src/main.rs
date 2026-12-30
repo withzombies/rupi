@@ -385,8 +385,8 @@ struct Settings {
     search: Option<Arc<dyn search::Search>>,
 }
 impl Settings {
-    fn agent(&self, m: &discovery::Choice, observer: Arc<dyn Observer>) -> Agent {
-        let mut agent = Agent::new(Arc::new(m.endpoint.model(&m.id)), self.workspace.clone());
+    fn agent(&self, model: Arc<dyn Model>, observer: Arc<dyn Observer>) -> Agent {
+        let mut agent = Agent::new(model, self.workspace.clone());
         agent.access = self.access;
         agent.observer = observer;
         agent.workers = self.workers;
@@ -633,7 +633,7 @@ fi"#;
         )?;
     }
     let mut agent = settings.agent(
-        &choice,
+        Arc::new(choice.endpoint.model(&choice.id)),
         Arc::new(Print {
             recorder: journal
                 .as_ref()
