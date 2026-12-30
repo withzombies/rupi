@@ -3,6 +3,7 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(super) enum Update {
     Swarm(SwarmInput),
+    Shell(tools::ShellControl),
     Text(String, bool),
     Tool(Call),
     Result(ToolResult),
@@ -52,6 +53,7 @@ impl Observer for Bridge {
             ));
         }
         let u = match event {
+            Event::Shell(control) => Update::Shell(control),
             Event::Swarm(input) => Update::Swarm(input),
             Event::Delta(s) => Update::Text(clean(s), false),
             Event::Thinking(s) => Update::Text(clean(s), true),

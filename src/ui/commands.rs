@@ -17,6 +17,8 @@ const ALWAYS: &[Entry] = &[
     ("/board", "Swarm posts"),
     ("/post", "Message the swarm"),
     ("/stop", "Stop this turn"),
+    ("/timeout", "Bash limits or timer"),
+    ("/kill", "Stop a bash command"),
     ("/todo", "Task progress"),
     ("/thinking", "Toggle thoughts"),
     ("/copy", "Copy last answer"),
@@ -179,6 +181,67 @@ impl Ui {
         }
         swarm.post(to, body.trim())
     }
+    pub(super) fn shells(&self) -> impl Iterator<Item = (&str, &tools::ShellControl)> {
+        self.members.iter().filter_map(|(name, member)| {
+            let shell = member.shell.as_ref().filter(|s| s.active())?;
+            Some((name.as_str(), shell))
+        })
+    }
+    fn shell_for(&self, name: &str) -> Result<(&str, &tools::ShellControl)> {
+        if !name.is_empty() {
+            return self
+                .shells()
+                .find(|(n, _)| *n == name)
+                .with_context(|| format!("No running bash command for {name}"));
+        }
+        let mut shells = self.shells();
+        let shell = shells.next().context("No running bash command")?;
+        ensure!(
+            shells.next().is_none(),
+            "Use /kill name · {}",
+            self.shells()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        Ok(shell)
+    }
+    fn adjust_bash(&self, cmd: &str, arg: &str) -> Result<String> {
+        if cmd == "/kill" {
+            let (name, shell) = self.shell_for(arg)?;
+            ensure!(shell.cancel(), "Command already stopped");
+            return Ok(format!("Stopping {name}'s command · agent continues"));
+        }
+        match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [] => (),
+            ["default"] => self.settings.workspace.set_bash_timeout(None)?,
+            [s] => self.settings.workspace.set_bash_timeout(Some(
+                s.parse()
+                    .context("Use /timeout SECONDS or /timeout NAME SECONDS")?,
+            ))?,
+            [name, s] => {
+                let (_, shell) = self.shell_for(name)?;
+                let seconds = s.parse().context("Use /timeout NAME SECONDS")?;
+                shell.set_remaining(seconds)?;
+                return Ok(format!("{name} · {seconds}s left"));
+            }
+            _ => bail!("Use /timeout [NAME] SECONDS or /timeout default"),
+        }
+        let (default, max) = self.settings.workspace.bash_limits();
+        let mut info = format!("New commands · {default}s default · {max}s max");
+        for (name, shell) in self.shells() {
+            info.push_str(&format!(
+                " · {name} {}s left",
+                shell.remaining().as_millis().div_ceil(1000)
+            ));
+        }
+        Ok(info)
+    }
+    pub(super) fn bash_command(&mut self, cmd: &str, arg: &str) {
+        let msg = self.adjust_bash(cmd, arg).unwrap_or_else(|e| e.to_string());
+        self.note(&msg, GOLD);
+        self.hint = msg;
+    }
     fn live_submit(&mut self, cmd: &str) {
         match cmd.trim() {
             "/auto" | "/yolo" | "/ask" | "/read" => {
@@ -186,6 +249,10 @@ impl Ui {
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
+            s if matches!(s.split_whitespace().next(), Some("/timeout" | "/kill")) => {
+                let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+                self.bash_command(cmd, arg.trim())
+            }
             "/post" => self.commands.set_live("/post "),
             s if s.starts_with("/post ") => {
                 if let Err(e) = self.send_post(&s[6..]) {
@@ -219,7 +286,7 @@ impl Ui {
     pub fn entries(&self) -> Vec<Entry> {
         let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {
-            entries.retain(|(cmd, _)| *cmd != "/stop")
+            entries.retain(|(cmd, _)| !matches!(*cmd, "/stop" | "/kill"))
         }
         if self.commands.swarm.is_none() {
             entries.retain(|(cmd, _)| *cmd != "/post")
@@ -359,4 +426,105 @@ fn fuzzy_and_live() {
     assert!(matches("/persistent", true).is_empty());
     assert!(matches("/tmp/image.png", false).is_empty());
     assert!(matches("/plan do something", false).is_empty());
+}
+
+#[tokio::test]
+async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
+    use serde_json::json;
+    struct TwoBuilds;
+    #[async_trait::async_trait]
+    impl Model for TwoBuilds {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            if let Some(Message::Results(results)) = request.messages.last() {
+                return Ok(Reply {
+                    text: results[0].content.clone(),
+                    ..Default::default()
+                });
+            }
+            let (name, args) = if request.agent == "lead" {
+                (
+                    "subagent",
+                    json!({"tasks":[{"name":"a","task":"first"},{"name":"b","task":"second"}]}),
+                )
+            } else {
+                (
+                    "bash",
+                    json!({"command":"echo linking; sleep 30", "timeout": 20}),
+                )
+            };
+            Ok(Reply {
+                calls: vec![Call {
+                    name: name.into(),
+                    id: "call".into(),
+                    args,
+                }],
+                ..Default::default()
+            })
+        }
+    }
+
+    let mut ui = view::tests::ui();
+    let tmp = tempfile::tempdir().unwrap();
+    ui.settings.workspace = Workspace::new(tmp.path()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut agent = Agent::new(Arc::new(TwoBuilds), ui.settings.workspace.clone());
+    agent.access = Access::All;
+    agent.observer = Arc::new(Bridge(tx, tmp.path().to_owned(), Default::default()));
+    let job = tokio::spawn(async move {
+        agent
+            .run(&mut Session::default(), "build", Mode::Chat)
+            .await
+    });
+    ui.job = Some(tokio::spawn(std::future::pending()));
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while ui.shells().count() < 2 {
+            let (who, update) = rx.recv().await.unwrap();
+            ui.update(who, update);
+        }
+        while !ui.shells().all(|(_, c)| c.recent().contains("linking")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let screen = view::tests::render(&mut ui, 40, 5);
+    assert!(
+        screen.contains("linking") && screen.contains("left"),
+        "{screen}"
+    );
+    ui.live_submit("/kill");
+    assert!(ui.hint.contains("name"));
+    assert_eq!(ui.shells().count(), 2);
+    ui.live_submit("/timeout 50");
+    assert_eq!(ui.settings.workspace.bash_limits(), (50, 50));
+    ui.live_submit("/timeout b 200");
+    assert!(
+        ui.members["b"]
+            .shell
+            .as_ref()
+            .unwrap()
+            .remaining()
+            .as_secs()
+            > 190
+    );
+    let a = ui.members["a"].shell.clone().unwrap();
+    assert!(a.remaining().as_secs() < 21);
+    ui.live_submit("/kill a");
+    assert!(!a.active());
+    assert!(a.set_remaining(60).is_err());
+    assert_eq!(ui.shells().count(), 1);
+    ui.live_submit("/timeout b 1");
+    let report = tokio::time::timeout(Duration::from_secs(5), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        report.contains("stopped by user") && report.contains("timed out"),
+        "{report}"
+    );
+    assert_eq!(ui.shells().count(), 0);
+    ui.live_submit("/timeout default");
+    assert_eq!(ui.settings.workspace.bash_limits(), (120, 600));
+    ui.cancel();
 }

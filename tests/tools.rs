@@ -213,3 +213,67 @@ c++ test.cpp -o test
         );
     }
 }
+
+#[tokio::test]
+async fn bash_timeouts_are_visible_bounded_and_shared_by_workers() {
+    use rupi::tools::Preview;
+    let dir = tempfile::tempdir().unwrap();
+    let lead = Workspace::new(dir.path()).unwrap();
+    let worker = lead.clone();
+    let seconds = |args| match worker.preview("bash", &args).unwrap() {
+        Preview::Shell { timeout, .. } => timeout,
+        _ => unreachable!(),
+    };
+    assert_eq!(seconds(json!({"command":"make"})), 120);
+    assert_eq!(seconds(json!({"command":"make","timeout":99999})), 600);
+    assert_eq!(seconds(json!({"command":"make","timeout":1.2})), 2);
+    assert_eq!(seconds(json!({"command":"make","timeout":0})), 120);
+    assert!(
+        worker
+            .preview("bash", &json!({"command":"make","timeout":-1}))
+            .is_err()
+    );
+    lead.set_bash_timeout(Some(3)).unwrap();
+    assert_eq!(seconds(json!({"command":"make","timeout":30})), 3);
+    assert_eq!(seconds(json!({"command":"make","timeout":1})), 1);
+    assert!(lead.set_bash_timeout(Some(86401)).is_err());
+    assert!(lead.set_bash_timeout(Some(0)).is_err());
+    assert_eq!(seconds(json!({"command":"make"})), 3);
+    lead.set_bash_timeout(None).unwrap();
+    assert_eq!(worker.bash_limits(), (120, 600));
+}
+
+#[tokio::test]
+async fn timed_out_build_keeps_diagnostics_and_stops_its_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    ws.set_bash_timeout(Some(1)).unwrap();
+    let cmd = json!({"command":"echo compiling >&2; sleep 20 & echo child=$!; wait", "timeout":20});
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), ws.execute("bash", &cmd))
+        .await
+        .expect("user ceiling must win")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        output.contains("timed out") && output.contains("compiling"),
+        "{output}"
+    );
+    // A pid reported inside bubblewrap is local to its PID namespace.
+    #[cfg(target_os = "macos")]
+    {
+        let child = output
+            .lines()
+            .find_map(|s| s.strip_prefix("child="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(child);
+        for _ in 0..100 {
+            if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("child {pid} still running");
+    }
+}

@@ -153,6 +153,8 @@ pub struct Session {
 pub enum Event<'a> {
     #[cfg(feature = "coding")]
     Swarm(SwarmInput),
+    #[cfg(feature = "coding")]
+    Shell(tools::ShellControl),
     Plan(&'a [Todo]),
     Thinking(&'a str),
     Usage {

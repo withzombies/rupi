@@ -206,6 +206,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         .border_style(Style::default().fg(MUTED));
     let area = block.inner(body);
     f.render_widget(block, body);
+    let running = ui.shells().min_by_key(|(_, shell)| shell.remaining());
     if ui.busy() {
         let [top, bottom] = Layout::vertical([Length(1), Min(0)]).areas(area);
         let elapsed = ui.meter.time();
@@ -230,21 +231,39 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 "lead integrating"
             }
         }
-        let mut text = vec![
-            format!(" {spin}  ").fg(MINT),
-            format!("{state}  ").bold(),
-            format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED),
-        ];
-        for (name, m) in ui
-            .members
-            .iter()
-            .filter(|(name, m)| name.as_str() != "lead" && !m.done)
-        {
+        let mut text = vec![format!(" {spin} ").fg(MINT)];
+        if let Some((name, shell)) = running {
+            text.push(
+                format!(
+                    "bash {}s · {}s left ",
+                    shell.elapsed().as_secs(),
+                    shell.remaining().as_millis().div_ceil(1000)
+                )
+                .bold(),
+            );
+            text.push(name.to_owned().fg(LILAC));
+        } else {
+            text.push(format!(" {state}  ").bold());
+            text.push(format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED));
+        }
+        for (name, m) in ui.members.iter().filter(|(name, m)| {
+            name.as_str() != "lead"
+                && !m.done
+                && running.is_none_or(|(owner, _)| owner != name.as_str())
+        }) {
             text.push(format!("   {name} ").fg(LILAC));
             text.push(short(&m.state, 24).fg(MUTED));
         }
         f.render_widget(Line::from(text), top);
-        if let Some(m) = lead
+        if let Some((name, shell)) = running {
+            let recent = shell.recent();
+            let latest = recent
+                .rsplit(['\r', '\n'])
+                .find(|l| !l.trim().is_empty())
+                .map(|s| short(s, usize::from(bottom.width)))
+                .unwrap_or_else(|| ui.members[name].state.clone());
+            f.render_widget(Line::from(format!(" {latest}")).fg(MUTED), bottom);
+        } else if let Some(m) = lead
             && (!m.thinking || ui.thinking)
         {
             let s = &m.partial[m.partial.ceil_char_boundary(
@@ -281,6 +300,8 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     f.render_widget(
         if !ui.hint.is_empty() {
             Line::from(ui.hint.clone()).fg(GOLD)
+        } else if running.is_some() {
+            Line::from(" /kill [name] · /timeout name N · a agents").fg(GOLD)
         } else if narrow {
             Line::from(if ui.busy() {
                 " a agents · b board · t tasks · Esc stop"
@@ -359,6 +380,18 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("Board z / o / c", "Zoom message, open worker, copy post"),
     ("/stop", "Cancel a run, keeping completed edits"),
+    (
+        "/kill [name]",
+        "Stop one bash command and let the agent continue",
+    ),
+    (
+        "/timeout",
+        "Show timers · SECONDS or default for new commands",
+    ),
+    (
+        "/timeout name N",
+        "Give a running command N seconds from now",
+    ),
     (
         "Ctrl-X",
         "Copy the highlighted history item, session prompt, post or agent transcript",
@@ -671,7 +704,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 .map(|(name, m)| Line::from(format!("{} {name}", if m.done { "·" } else { "●" })))
                 .collect();
             choices(f, left, items, ui.index);
-            if let Some((_, m)) = ui.members.iter().nth(ui.index) {
+            if let Some((name, m)) = ui.members.iter().nth(ui.index) {
                 let mut lines = vec![Line::from(format!("  {}", m.state)).fg(MINT).bold()];
                 lines.extend(
                     m.lines
@@ -681,6 +714,20 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 );
                 if !m.thinking || ui.thinking {
                     lines.push(Line::from(m.partial.clone()))
+                }
+                if let Some(shell) = m.shell.as_ref().filter(|s| s.active()) {
+                    lines.extend(
+                        clean(&shell.recent())
+                            .lines()
+                            .map(|s| Line::from(s.to_owned()).fg(MUTED)),
+                    );
+                    lines.push(
+                        Line::from(format!(
+                            "{}s left · /kill {name} · /timeout {name} N",
+                            shell.remaining().as_millis().div_ceil(1000)
+                        ))
+                        .fg(GOLD),
+                    );
                 }
                 detail(f, right, lines, &mut ui.scroll)
             }

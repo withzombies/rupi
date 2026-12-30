@@ -57,6 +57,7 @@ struct Member {
     lines: Vec<Line<'static>>,
     partial: String,
     last_tool: String,
+    shell: Option<tools::ShellControl>,
     thinking: bool,
     state: String,
     done: bool,
@@ -290,6 +291,7 @@ impl Ui {
         self.finish_partial(&who);
         let m = self.members.entry(who.clone()).or_default();
         match u {
+            Update::Shell(control) => m.shell = Some(control),
             Update::Swarm(input) => {
                 self.commands.swarm = Some(input);
                 self.note("  swarm · lead assigning work · b board", LILAC);
@@ -332,6 +334,7 @@ impl Ui {
                 );
             }
             Update::Result(result) => {
+                m.shell = None;
                 m.state = "working".into();
                 let color = if result.error { Color::LightRed } else { MUTED };
                 if result.error {
@@ -403,6 +406,7 @@ impl Ui {
                 self.commands.swarm = None;
                 self.meter.finish();
                 for m in self.members.values_mut() {
+                    m.shell = None;
                     if !m.done {
                         m.state = if result.is_err() { "stopped" } else { "done" }.into()
                     }
@@ -435,6 +439,7 @@ impl Ui {
             self.finish_partial("lead");
             for m in self.members.values_mut().filter(|m| !m.done) {
                 m.done = true;
+                m.shell = None;
                 m.state = "cancelled".into()
             }
             self.open(Panel::None);
@@ -576,6 +581,7 @@ impl Ui {
                     self.note(e.to_string(), GOLD)
                 }
             }
+            "/timeout" | "/kill" => self.bash_command(cmd, arg),
             "/limits" | "/tokens" => {
                 if let Some(c) = &mut self.choice {
                     if cmd == "/tokens" && !arg.is_empty() {

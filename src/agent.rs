@@ -124,8 +124,11 @@ impl Run<'_> {
     fn lead(&self) -> bool {
         self.who == "lead"
     }
-    fn tools(&self, access: Access) -> Vec<Tool> {
-        let mut ts = tools::definitions(self.mode != Mode::Plan && access != Access::Read);
+    fn tools(&self, access: Access, workspace: &Workspace) -> Vec<Tool> {
+        let mut ts = tools::definitions_for(
+            self.mode != Mode::Plan && access != Access::Read,
+            workspace.bash_limits(),
+        );
         if access == Access::Write {
             ts.retain(|t| t.name != "bash");
         }
@@ -342,7 +345,7 @@ impl Agent {
                 } else {
                     self.current_access()
                 };
-                let mut tools = run.tools(access);
+                let mut tools = run.tools(access, &files);
                 if self.observer.can_ask() {
                     tools.push(Tool::new(
                     "ask_user",
@@ -694,7 +697,11 @@ impl Agent {
                         "file owned by {owner} in this batch; coordinate with the lead"
                     );
                 }
-                files.execute_checked(name, a, preview).await
+                files
+                    .execute_checked(name, a, preview, |control| {
+                        self.observer.event(run.who, Event::Shell(control))
+                    })
+                    .await
             }
         }
     }

@@ -5,12 +5,16 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    sync::atomic::AtomicU64,
 };
-use tokio::io::AsyncReadExt;
+mod shell;
+pub use shell::ShellControl;
 
 pub use crate::Tool;
 pub fn definitions(writable: bool) -> Vec<Tool> {
+    definitions_for(writable, shell::DEFAULT_LIMITS)
+}
+pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec<Tool> {
     let string = json!({"type":"string"});
     let number = json!({"type":"number"});
     let boolean = json!({"type":"boolean"});
@@ -29,7 +33,7 @@ pub fn definitions(writable: bool) -> Vec<Tool> {
         });
         tools.push(Tool::new(
             "bash",
-            "Run commands, builds and checks in the workspace. Create files with write and change them with edit. Timeout in seconds (default 120).",
+            &format!("Run commands, builds and checks in the workspace. Create files with write and change them with edit. Timeout in seconds (default {default}, max {max})."),
             json!({"command":string,"timeout":number}),
             &["command"],
         ));
@@ -104,6 +108,7 @@ pub struct Workspace {
     roots: Vec<PathBuf>,
     dirs: Vec<Arc<Dir>>,
     scratch: Option<Arc<tempfile::TempDir>>,
+    timeout: Arc<AtomicU64>,
     mutations: Arc<std::sync::Mutex<()>>,
 }
 impl Workspace {
@@ -112,6 +117,7 @@ impl Workspace {
             roots: vec![],
             dirs: vec![],
             scratch: None,
+            timeout: Default::default(),
             mutations: Default::default(),
         };
         ws.grant(root)?;
@@ -249,7 +255,7 @@ impl Workspace {
             return Ok(Preview::Shell {
                 cwd: self.root().into(),
                 command: field(a, "command")?.into(),
-                timeout: count(a, "timeout", 120)?.clamp(1, 86400),
+                timeout: self.bash_timeout(a)?,
             });
         }
         let path = self.resolve(field(a, "path")?)?;
@@ -272,23 +278,21 @@ impl Workspace {
     }
     /// Executes directly, including sandboxed shell access. Apply permissions before calling.
     pub async fn execute(&self, name: &str, args: &Value) -> Result<String> {
-        self.execute_checked(name, args, None).await
+        self.execute_checked(name, args, None, |_| {}).await
     }
     pub(crate) async fn execute_checked(
         &self,
         name: &str,
         args: &Value,
         preview: Option<Preview>,
+        started: impl FnOnce(ShellControl),
     ) -> Result<String> {
         if name == "bash" {
-            return shell(
-                &self.roots,
-                self.scratch
-                    .as_ref()
-                    .map(|_| self.roots.last().unwrap().as_path()),
-                args,
-            )
-            .await;
+            let timeout = match preview {
+                Some(Preview::Shell { timeout, .. }) => timeout,
+                _ => self.bash_timeout(args)?,
+            };
+            return shell::run(self, args, timeout, started).await;
         }
         let (w, n, a) = (self.clone(), name.to_owned(), args.clone());
         tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await?
@@ -547,71 +551,4 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
         }
     }
     Ok(output.trim_end_matches('\n').into())
-}
-struct ProcessGroup(nix::unistd::Pid);
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        let _ = nix::sys::signal::killpg(self.0, nix::sys::signal::Signal::SIGKILL);
-    }
-}
-async fn shell(roots: &[PathBuf], tmp: Option<&Path>, a: &Value) -> Result<String> {
-    let timeout = count(a, "timeout", 120)?.clamp(1, 86400);
-    let scratch = tempfile::tempdir()?;
-    let mut launcher = crate::sandbox::shell(roots, &scratch.path().canonicalize()?)?;
-    if let Some(tmp) = tmp {
-        launcher.env("TMPDIR", tmp);
-    }
-    let mut child = launcher
-        .arg(crate::sandbox::script(field(a, "command")?))
-        .process_group(0)
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .context(
-            "sandbox launch failed (requires sandbox-exec on macOS or /usr/bin/bwrap on Linux)",
-        )?;
-    let _group = ProcessGroup(nix::unistd::Pid::from_raw(
-        child.id().context("no pid")? as i32
-    ));
-    let output = child.stdout.take().context("no stdout")?;
-    let (status, s) = tokio::time::timeout(Duration::from_secs(timeout as u64), async {
-        let text = shell_output(output).await?;
-        child.wait().await.map(|status| (status, text))
-    })
-    .await
-    .context("bash timed out")??;
-    ensure!(status.success(), "{status}\n{s}");
-    Ok(s)
-}
-
-/// Keep the command's context and final diagnostic even when a build emits
-/// megabytes of progress. Reserve space for the exit status and error prefix.
-async fn shell_output(mut output: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<String> {
-    const HEAD: usize = MAX / 3;
-    const TAIL: usize = MAX - HEAD - 160;
-    let mut first = Vec::new();
-    let mut last = std::collections::VecDeque::<u8>::new();
-    let mut omitted = false;
-    let mut buf = [0; 8192];
-    loop {
-        let n = output.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        let split = n.min(HEAD - first.len());
-        first.extend_from_slice(&buf[..split]);
-        let chunk = &buf[split..n];
-        let extra = (last.len() + chunk.len()).saturating_sub(TAIL);
-        if extra > 0 {
-            omitted = true;
-            last.drain(..extra);
-        }
-        last.extend(chunk);
-    }
-    if omitted {
-        first.extend_from_slice(b"\n[output truncated, showing beginning and end]\n");
-    }
-    first.extend(last);
-    Ok(String::from_utf8_lossy(&first).into_owned())
 }

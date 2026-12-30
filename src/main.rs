@@ -69,6 +69,9 @@ struct Cli {
     /// Ask interactively by default, read-only in print mode
     #[arg(long)]
     access: Option<Access>,
+    /// Set default and maximum bash duration, in seconds (normally 120 and 600)
+    #[arg(long, value_name="SECONDS",value_parser=clap::value_parser!(u64).range(1..=86400))]
+    bash_timeout: Option<u64>,
     /// Grant another writable directory inside the sandbox (repeatable)
     #[arg(long)]
     add_dir: Vec<PathBuf>,
@@ -248,6 +251,28 @@ impl Observer for Print {
             _ if !self.verbose => (),
             Event::Tool(c) => {
                 eprintln!("  · {} {}", clean(who), clean(&ui::summary(c, &self.root)))
+            }
+            Event::Shell(shell) => {
+                let who = clean(who);
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        if !shell.active() {
+                            break;
+                        }
+                        let recent = shell.recent();
+                        let line = recent
+                            .rsplit(['\r', '\n'])
+                            .find(|s| !s.trim().is_empty())
+                            .unwrap_or_default();
+                        eprintln!(
+                            "  · {who} bash {}s · {}s left  {}",
+                            shell.elapsed().as_secs(),
+                            shell.remaining().as_millis().div_ceil(1000),
+                            clean(line).chars().take(120).collect::<String>()
+                        );
+                    }
+                });
             }
             Event::Post(p) => eprintln!(
                 "  · {} → {}  {}",
@@ -443,6 +468,7 @@ async fn main() -> Result<()> {
         ensure!(!first.trim().is_empty(), "missing prompt")
     }
     let mut workspace = Workspace::new(env::current_dir()?)?;
+    workspace.set_bash_timeout(cli.bash_timeout)?;
     for path in &cli.add_dir {
         workspace.grant(path)?
     }
