@@ -78,3 +78,77 @@ fn compact_preserves_results_and_queued_input() {
     assert_eq!(ui.session.messages.len(), 3);
     assert!(matches!(ui.session.messages[1], Message::Results(_)));
 }
+
+#[tokio::test]
+async fn document_commands_preview_the_next_turn_without_rewriting_the_last_one() -> Result<()> {
+    let (root, mut ui, mut model) = testing::project()?;
+    git2::Repository::init(root.path())?;
+    let workspace = ui.settings.workspace.root().to_path_buf();
+    std::fs::write(root.path().join("AGENTS.md"), "parent rules")?;
+    std::fs::write(
+        workspace.join("README.md"),
+        format!("{}\n## Details\nlast page", "x".repeat(2400)),
+    )?;
+    ui.submit("first");
+    let first = model.next(&mut ui).await;
+    assert!(!first.users[0].contains("parent rules"));
+    assert!(!first.users[0].contains("last page"));
+    first.answer("checked");
+    model.finish(&mut ui, "checked").await;
+    let past = ui.session.last_documents.clone();
+    assert!(past.contains("Details"));
+    ui.pending.clear();
+    ui.submit("/scope repo");
+    ui.submit("/context full");
+    let output = ui
+        .pending
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for label in [
+        "Last turn",
+        "Details",
+        "Next turn (full)",
+        "AGENTS.md",
+        "README.md",
+    ] {
+        assert!(output.contains(label), "{label}: {output}");
+    }
+    assert_eq!(ui.session.last_documents, past);
+    ui.submit("/context unknown");
+    ui.submit("/scope unknown");
+    assert!(
+        ui.pending
+            .iter()
+            .any(|line| line.to_string().contains("Use /scope"))
+    );
+    assert!(
+        ui.pending
+            .iter()
+            .any(|line| line.to_string().contains("Use /context"))
+    );
+    ui.submit("second");
+    let second = model.next(&mut ui).await;
+    let task = second.users.last().unwrap();
+    assert!(task.contains("parent rules") && task.contains("last page"));
+    second.answer("ok");
+    model.finish(&mut ui, "ok").await;
+    ui.submit("/scope local");
+    ui.submit("/context default");
+    ui.submit("/context");
+    assert!(!ui.settings.workspace.full_documents);
+    assert!(
+        ui.pending
+            .iter()
+            .any(|line| line.to_string().contains("Next turn (default)"))
+    );
+    assert!(
+        !ui.settings
+            .workspace
+            .project_context()
+            .0
+            .contains("parent rules")
+    );
+    Ok(())
+}

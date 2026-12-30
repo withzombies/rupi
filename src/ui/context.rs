@@ -53,6 +53,34 @@ impl Ui {
             format!("~{used} input · window unknown")
         }
     }
+    pub(super) fn scope(&mut self, arg: &str) {
+        match self.settings.workspace.repository_scope(arg) {
+            Ok(s) => self.note(s, LILAC),
+            Err(e) => self.note(e.to_string(), GOLD),
+        }
+    }
+
+    pub(super) fn show_context(&mut self, arg: &str) {
+        self.note(self.usage_label(), GOLD);
+        let ws = &mut self.settings.workspace;
+        match arg {
+            "full" | "default" => ws.full_documents = arg == "full",
+            "" => (),
+            _ => return self.note("Use /context [full|default]", GOLD),
+        }
+        let mode = if ws.full_documents { "full" } else { "default" };
+        let (_, documents) = ws.project_context();
+        if !self.session.last_documents.is_empty() {
+            self.note(format!("Last turn\n{}", self.session.last_documents), LILAC);
+        }
+        self.note(
+            format!(
+                "Next turn ({mode}) · /context full (256 KiB each) or /context default\n{documents}"
+            ),
+            MINT,
+        );
+    }
+
     pub(super) fn compact(&mut self, arg: &str) {
         if arg == "undo" {
             if self.context.summary_len != 0 {

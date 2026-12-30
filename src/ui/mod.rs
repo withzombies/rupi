@@ -244,37 +244,8 @@ impl Ui {
                 }
             }
             "/compact" => self.compact(arg),
-            "/scope" => match self.settings.workspace.repository_scope(arg) {
-                Ok(s) => self.note(s, LILAC),
-                Err(e) => self.note(e.to_string(), GOLD),
-            },
-            "/context" => {
-                self.note(self.usage_label(), GOLD);
-                match arg {
-                    "full" => self.settings.workspace.full_documents = true,
-                    "default" => self.settings.workspace.full_documents = false,
-                    "" => (),
-                    _ => {
-                        self.note("Use /context [full|default]", GOLD);
-                        return false;
-                    }
-                }
-                if !self.session.last_documents.is_empty() {
-                    self.note(format!("Last turn\n{}", self.session.last_documents), LILAC);
-                }
-                self.note(
-                    format!(
-                        "Next turn ({}) · /context full (256 KiB each) or /context default\n{}",
-                        if self.settings.workspace.full_documents {
-                            "full"
-                        } else {
-                            "default"
-                        },
-                        self.settings.workspace.project_context().1
-                    ),
-                    MINT,
-                );
-            }
+            "/scope" => self.scope(arg),
+            "/context" => self.show_context(arg),
             "/quit" | "/exit" | "/new" | "/clear" => return self.leave_session(cmd, arg),
             "/sessions" | "/resume" | "/restart" => {
                 if let Err(e) = self.session_command(cmd, arg) {
