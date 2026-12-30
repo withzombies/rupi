@@ -36,9 +36,14 @@ fn parse(reply: Reply) -> Result<Decision> {
 }
 
 impl Agent {
-    pub(super) async fn review(&self, history: &[Message], objective: &str) -> Result<Decision> {
+    pub(super) async fn review(
+        &self,
+        history: &[Message],
+        objective: &str,
+        task_index: usize,
+    ) -> Result<Decision> {
         let Some(queued) = &self.queued_turn else {
-            return self.review_answer(history, objective).await;
+            return self.review_answer(history, objective, task_index).await;
         };
         // A review is decision-only. It can be skipped or dropped without
         // cancelling a tool, replaying work or losing the completed answer.
@@ -46,14 +51,19 @@ impl Agent {
         tokio::select! {
             biased;
             Ok(_) = signal.wait_for(|pending| *pending) => Ok(Decision::Yield),
-            result = self.review_answer(history, objective) => {
+            result = self.review_answer(history, objective, task_index) => {
                 // A Tab can arrive while polling a ready model response.
                 if *queued.borrow() { Ok(Decision::Yield) } else { result }
             }
         }
     }
 
-    async fn review_answer(&self, history: &[Message], objective: &str) -> Result<Decision> {
+    async fn review_answer(
+        &self,
+        history: &[Message],
+        objective: &str,
+        task_index: usize,
+    ) -> Result<Decision> {
         let string = json!({"type":"string"});
         let tools = [
             Tool::new(
@@ -115,7 +125,7 @@ impl Agent {
                     Err(_) => (),
                 },
                 Err(e) if attempt == 0 && e.is::<http::InputOverflow>() => {
-                    messages = super::overflow::reduce(history, objective, "");
+                    messages = super::overflow::reduce(history, task_index);
                 }
                 Err(e)
                     if attempt == 0

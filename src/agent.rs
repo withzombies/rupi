@@ -470,6 +470,7 @@ impl Agent {
         objective: &'a str,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
+            let task_index = history.len() - 1;
             let who = run.who;
             let mut files = self.workspace.clone();
             let mut recommendations = HashSet::new();
@@ -659,7 +660,7 @@ impl Agent {
                         .is_err_and(|e| e.is::<http::InputOverflow>())
                 {
                     self.observer.event(who,Event::Next("Context full. Retrying inference once with local excerpts. Full transcript retained."));
-                    let brief = overflow::reduce(history, objective, &run.board.project_context);
+                    let brief = overflow::reduce(history, task_index);
                     result =
                         sdk::infer(&*self.model, &events, who, &system, &brief, &tools, options)
                             .await;
@@ -798,19 +799,24 @@ impl Agent {
                         }
                     }
                     if run.lead() && run.mode == Mode::Persistent {
-                        let decision = self.review(history, objective).await.map_err(|err| {
-                            // The lead has already finished, and any file changes
-                            // are real. Keep those exchanges, never a broken review.
-                            let answer =
-                                format!("{}\n[unreviewed · persistent review failed]", reply.text);
-                            if let Some(Message::Assistant(last)) = history.last_mut() {
-                                last.text.clone_from(&answer);
-                            }
-                            err.context(PartialAnswer {
-                                answer,
-                                reason: "persistent review failed",
-                            })
-                        })?;
+                        let decision =
+                            self.review(history, objective, task_index)
+                                .await
+                                .map_err(|err| {
+                                    // The lead has already finished, and any file changes
+                                    // are real. Keep those exchanges, never a broken review.
+                                    let answer = format!(
+                                        "{}\n[unreviewed · persistent review failed]",
+                                        reply.text
+                                    );
+                                    if let Some(Message::Assistant(last)) = history.last_mut() {
+                                        last.text.clone_from(&answer);
+                                    }
+                                    err.context(PartialAnswer {
+                                        answer,
+                                        reason: "persistent review failed",
+                                    })
+                                })?;
                         if run.board.has_messages() {
                             continue;
                         }
