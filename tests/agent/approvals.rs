@@ -136,3 +136,38 @@ async fn malformed_batch_is_rejected_before_any_tool_runs() {
     assert!(s.messages.is_empty());
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn pending_shell_observation_cannot_outlive_authorization() -> Result<()> {
+    struct Revoke(tokio::sync::watch::Sender<Access>);
+    #[async_trait::async_trait]
+    impl Observer for Revoke {
+        async fn approve(&self, _: &str, _: &Call) -> bool {
+            true
+        }
+        async fn shell_boundary(&self, _: &str, _: &Call, phase: ShellPhase) {
+            if phase == ShellPhase::Before {
+                self.0.send_replace(Access::Read);
+            }
+        }
+    }
+    for initial in [Access::Ask, Access::All] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.access = initial;
+        a.observer = Arc::new(Revoke(a.access_channel()));
+        a.model = respond(|r| {
+            if let Some(Message::Results(v)) = r.messages.last() {
+                return Ok(say(&v[0].content));
+            }
+            Ok(call(
+                "bash",
+                json!({"command":"touch forbidden && echo ran"}),
+            ))
+        });
+        let out = a.run(&mut Session::default(), "run", Mode::Chat).await?;
+        assert!(!d.path().join("forbidden").exists(), "{initial:?}: {out}");
+        assert!(out.contains("permission denied"), "{out}");
+    }
+    Ok(())
+}

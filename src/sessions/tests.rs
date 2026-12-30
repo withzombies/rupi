@@ -398,3 +398,45 @@ fn a_legacy_action_without_a_clock_or_test_summary_stays_faithful() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn canceling_a_pending_shell_scan_keeps_the_skipped_action() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut journal = store(dir.path());
+    journal.begin(&target(), "run", Mode::Chat, 0, &Session::default())?;
+    let log = journal.recorder();
+    let call = Call {
+        id: "id".into(),
+        name: "bash".into(),
+        args: serde_json::json!({"command":"build"}),
+    };
+    log.observe("lead", &Event::Tool(&call))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?;
+    runtime.block_on(async {
+        // Hold the blocking lane so steering cancels a scan already in flight.
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let occupied = tokio::task::spawn_blocking(move || held.blocking_recv());
+        tokio::select! {
+            biased;
+            _ = log.shell_boundary("lead", &call, ShellPhase::Before) => panic!("scan should be pending"),
+            _ = std::future::ready(()) => (),
+        }
+        release.send(()).unwrap();
+        occupied.await.unwrap().unwrap();
+    });
+    let skipped = ToolResult::from_call(
+        &call,
+        Err(anyhow::anyhow!(
+            "Skipped before execution due to user steering"
+        )),
+    );
+    log.observe("lead", &Event::Result(&skipped))?;
+    let actions = journal.interrupt();
+    assert!(
+        actions.len() == 1 && actions[0].contains("Skipped before execution"),
+        "{actions:?}"
+    );
+    Ok(())
+}

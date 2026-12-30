@@ -51,25 +51,29 @@ impl Recorder {
 
     pub async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
         let key = (who.to_owned(), call.id.clone());
-        let Some(mut active) = self.calls.lock().unwrap().remove(&key) else {
-            return;
+        // Keep the action registered while the blocking scan is pending.
+        // Steering may cancel this future and still deliver a skipped result.
+        let before = {
+            let mut calls = self.calls.lock().unwrap();
+            let Some(active) = calls.get_mut(&key) else {
+                return;
+            };
+            active.before.take()
         };
         let root = self.root.clone();
-        if let Ok(active) = tokio::task::spawn_blocking(move || {
-            match phase {
-                ShellPhase::Before => active.before = Some(ShellSnapshot::capture(&root)),
-                ShellPhase::After => {
-                    active.recap = active
-                        .before
-                        .take()
-                        .and_then(|before| before.recap(&ShellSnapshot::capture(&root)));
-                }
-            }
-            active
+        let report = tokio::task::spawn_blocking(move || match phase {
+            ShellPhase::Before => (Some(ShellSnapshot::capture(&root)), None),
+            ShellPhase::After => (
+                None,
+                before.and_then(|old| old.recap(&ShellSnapshot::capture(&root))),
+            ),
         })
-        .await
+        .await;
+        if let Ok((before, recap)) = report
+            && let Some(active) = self.calls.lock().unwrap().get_mut(&key)
         {
-            self.calls.lock().unwrap().insert(key, active);
+            active.before = before;
+            active.recap = recap;
         }
     }
 
