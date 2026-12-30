@@ -304,7 +304,7 @@ async fn persistent_does_not_repeat_the_same_action() {
     let d = tempfile::tempdir().unwrap();
     let mut a = agent(&d);
     a.model = Arc::new(Repeat);
-    a.max_steps = 2;
+    a.max_steps = 3;
     let output = a
         .run(&mut Session::default(), "verify", Mode::Persistent)
         .await
@@ -316,18 +316,68 @@ async fn persistent_keeps_the_answer_and_identifies_unstarted_work_at_the_step_l
     let d = tempfile::tempdir().unwrap();
     let mut a = agent(&d);
     a.model = Arc::new(Repeat);
-    a.max_steps = 1;
+    for budget in [2, 1] {
+        a.max_steps = budget;
+        let mut session = Session::default();
+        let out = a
+            .run(&mut session, "verify", Mode::Persistent)
+            .await
+            .unwrap();
+        assert!(
+            out.contains("checked") && out.contains("step limit") && out.contains("check output"),
+            "{out}"
+        );
+        assert_eq!(session.messages.len(), 2);
+        assert!(
+            matches!(session.messages.last(),Some(Message::Assistant(r)) if r.text == out),
+            "a resumed conversation must include the recommendation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn persistent_uses_its_last_step_to_report_instead_of_starting_another_tool() {
+    struct Budget;
+    #[async_trait::async_trait]
+    impl Model for Budget {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent == "review" {
+                return Ok(call(
+                    "recommend",
+                    json!({"action":"run the test","reason":"not verified"}),
+                ));
+            }
+            if r.messages.len() == 1 {
+                return Ok(call("write", json!({"path":"one","content":"ready"})));
+            }
+            if r.tools.is_empty() {
+                return Ok(say("Wrote one. Tests still pending."));
+            }
+            Ok(call(
+                "update_plan",
+                json!({"plan":[{"step":"test","status":"in_progress"}]}),
+            ))
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.max_steps = 2;
+    a.access = Access::Write;
+    a.model = Arc::new(Budget);
     let mut session = Session::default();
     let out = a
-        .run(&mut session, "verify", Mode::Persistent)
+        .run(&mut session, "build", Mode::Persistent)
         .await
         .unwrap();
-    assert!(out.contains("checked") && out.contains("step limit") && out.contains("check output"));
-    assert_eq!(session.messages.len(), 2);
-    assert!(matches!(
-        session.messages.last(),
-        Some(Message::Assistant(_))
-    ));
+    assert!(
+        out.contains("Wrote one") && out.contains("Next recommendation: run the test"),
+        "{out}"
+    );
+    assert!(session.todos.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("one")).unwrap(),
+        "ready"
+    );
 }
 struct Questions;
 #[async_trait::async_trait]

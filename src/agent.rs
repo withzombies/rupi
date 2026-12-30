@@ -442,9 +442,9 @@ impl Agent {
                 // Existing projects get one inspection, then delegation. The
                 // lead regains its own coding tools as soon as the team starts.
                 let inspect = inspecting && remaining >= 3;
-                if !run.lead() && remaining == 1 {
-                    // Return useful evidence to the lead even when a worker
-                    // has used its entire implementation budget.
+                if remaining == 1 && (!run.lead() || run.mode == Mode::Persistent) {
+                    // A last tool call would leave no opportunity to report
+                    // its result to the lead or to the user.
                     tools.clear();
                 } else if inspect {
                     tools.retain(|tool| {
@@ -469,7 +469,7 @@ impl Agent {
                 if run.mode == Mode::Swarm && !run.lead() {
                     run.board.pool.activity(who, None);
                 }
-                if tools.is_empty() && remaining == 1 {
+                if tools.is_empty() && remaining == 1 && (!run.lead() || run.mode == Mode::Swarm) {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let system = self.prompt(&run, &tools, launching, access);
@@ -593,7 +593,9 @@ impl Agent {
                                     .to_lowercase();
                                 if !recommendations.insert(normalized) {
                                     format!("Stopped on repeated recommendation: {action}")
-                                } else if remaining == 1 {
+                                } else if remaining <= 2 {
+                                    // A new action needs a work step and a
+                                    // report step after this answer.
                                     format!(
                                         "Stopped at the step limit. Next recommendation: {action}"
                                     )
@@ -606,7 +608,13 @@ impl Agent {
                             review::Decision::Stop(message) => message,
                         };
                         self.observer.event(who, Event::Stop(&stop));
-                        return Ok(format!("{}\n{stop}", reply.text));
+                        let answer = format!("{}\n{stop}", reply.text);
+                        // Keep the answer shown to the user in the transcript.
+                        // In particular, "do that" on resume needs the action.
+                        if let Some(Message::Assistant(last)) = history.last_mut() {
+                            last.text.clone_from(&answer);
+                        }
+                        return Ok(answer);
                     }
                     return Ok(reply.text);
                 }

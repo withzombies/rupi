@@ -48,7 +48,9 @@ Choose one mode at a time. Add a task after a mode for a single turn. Enter just
 
 Modes control how rupi works. Permissions control what every agent can do. For example, use `/plan Find the bug`, then `/auto` and `/persistent Implement the plan and add a regression test`. Auto allows file changes. Choose `/ask` or `/yolo` if rupi should also run tests.
 
-In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, actions, results and current permissions. It can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work. At the step limit it reports any unstarted recommendation.
+In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, actions, results and current permissions. It can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work.
+
+Persistent mode reserves a final step for reporting. If there isn't time for both a new action and a report, Rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`. For longer tasks, raise `--max-steps` from its default of 48.
 
 ### Drive the swarm
 
