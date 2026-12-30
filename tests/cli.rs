@@ -112,8 +112,8 @@ fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> 
         "target":{"label":"local/test","origin":"http://127.0.0.1:1"},"title":"first"
     });
     writeln!(file, "{header}")?;
-    for task in ["previous", "testing"] {
-        let prompt = json!({"type":"prompt","mode":"chat","prompt":task,"images":0});
+    for (task, mode) in [("previous", "goal"), ("testing", "chat")] {
+        let prompt = json!({"type":"prompt","mode":mode,"prompt":task,"images":0});
         writeln!(file, "{prompt}")?;
     }
     let invoke = |args: &[&str]| {
@@ -136,7 +136,7 @@ fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> 
     file.try_lock()?;
     let live = transcript()?;
     assert!(live.contains("› testing\n[in progress]"), "{live}");
-    assert!(live.contains("› previous\n[interrupted]"), "{live}");
+    assert!(live.contains("› previous\n[interrupted] · Goal"), "{live}");
     let busy = invoke(&["--resume", id, "--base-url", "invalid", "-p", "continue"])?;
     assert!(!busy.status.success());
     assert!(

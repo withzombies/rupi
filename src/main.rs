@@ -414,8 +414,7 @@ fi"#;
             .context("session logs disabled")?
             .load(id)?;
         for t in saved.turns {
-            println!("› {}", clean(&t.prompt));
-            for message in &t.steering {
+            for message in t.prompts() {
                 println!("› {}", clean(message));
             }
             if t.images > 0 {
@@ -426,7 +425,7 @@ fi"#;
                     println!("  · {}", clean(action));
                 }
             }
-            println!("{}\n", clean(t.response()));
+            println!("{}\n", clean(&t.response()));
         }
         return Ok(());
     }

@@ -273,3 +273,39 @@ async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits(
     assert!(!ui.busy());
     Ok(())
 }
+
+#[tokio::test]
+async fn interrupted_goal_explains_how_to_continue_without_changing_mode_or_access() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.settings.access = Access::Read;
+    ui.submit("/goal inspect this project");
+    model
+        .next(&mut ui)
+        .await
+        .call("read", serde_json::json!({"path":"missing.txt"}));
+    let _held = model.next(&mut ui).await;
+    ui.cancel();
+    ui.pending.clear();
+    ui.submit("/restart");
+    let text = testing::shown(&ui);
+    for part in [
+        "[interrupted] · Goal",
+        "prior edits",
+        "Plain messages use Chat",
+        "/goal continue",
+    ] {
+        assert!(text.contains(part), "missing {part} in {text}");
+    }
+    assert!(!ui.busy());
+    assert_eq!(ui.edit.lines(), ["inspect this project"]);
+    assert_eq!(ui.mode(), Mode::Chat);
+    assert_eq!(ui.settings.access, Access::Read);
+    ui.edit = editor("");
+    ui.submit("/goal continue");
+    let next = model.next(&mut ui).await;
+    assert!(next.tools.iter().any(|t| t == "finish_goal"));
+    assert!(!next.tools.iter().any(|t| t == "write" || t == "bash"));
+    assert_eq!(next.users, ["inspect this project", "continue"]);
+    ui.cancel();
+    Ok(())
+}

@@ -52,8 +52,7 @@ impl Ui {
         );
         let mut omitted = 0;
         for (i, t) in saved.turns.iter().enumerate() {
-            self.history.push(&t.prompt);
-            for message in &t.steering {
+            for message in t.prompts() {
                 self.history.push(message);
             }
             omitted += t.images;
@@ -66,8 +65,7 @@ impl Ui {
                 self.edit = Turn::new(draft, t.mode).editable(self.default_mode);
             }
             if i + 4 >= len {
-                self.note(format!("› {}", t.prompt), MINT);
-                for message in &t.steering {
+                for message in t.prompts() {
                     self.note(format!("› {message}"), MINT);
                 }
                 if t.answer.is_none() {
@@ -84,11 +82,8 @@ impl Ui {
                 GOLD,
             );
         }
-        if saved.turns.last().is_some_and(|t| t.answer.is_none()) {
-            self.note(
-                "  Unfinished prompt restored as a draft · check for prior edits before retrying",
-                GOLD,
-            );
+        if let Some(turn) = saved.turns.last().filter(|t| t.answer.is_none()) {
+            self.note(turn.resume_hint(self.default_mode), GOLD);
         }
         if saved
             .turns

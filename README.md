@@ -264,6 +264,8 @@ New journal actions include a UTC timestamp. For agent-run foreground Bash, Rupi
 
 Completed turns show the messages you sent during the run, both on resume and in `--show-session`. Older journals did not distinguish your messages from generated notices, so Rupi filters known notice formats when displaying those turns.
 
+An interrupted turn shows its previous mode. Resuming leaves your current default mode and permissions intact. If a Goal was interrupted after recorded actions, send `/goal continue` to keep the verification and finish requirements for one turn. Plain `continue` uses the current mode. If the interruption left no recorded context, prefix the restored task with `/goal` instead.
+
 After Esc or a failed request, Rupi keeps delivered corrections in the conversation. On resume, the latest delivered correction becomes the editable draft, or the original prompt if there were no corrections. A recovered planning draft retains its read-only mode. When actions were logged, the next model request includes the interrupted prompt and a recap of its last 16 recorded changes, commands or errors. Use `--show-session latest` to see the full action list. Resume never replays old tool calls. Check the files before retrying a task with side effects.
 
 Logs are local **plaintext** JSONL under `~/.rupi/sessions` or `--session-dir DIR`. They can contain source, tool results and web queries. Image bytes and separate reasoning blocks are omitted. `--no-log` disables reading and writing logs.
