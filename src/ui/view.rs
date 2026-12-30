@@ -1059,6 +1059,33 @@ mod live_tests {
     use super::tests::{render, ui};
     use super::*;
     #[test]
+    fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
+        let mut u = ui();
+        u.update("tests".into(), Update::Start("regression cases".into()));
+        u.open(Panel::Agents);
+        u.scroll = 3;
+        u.update("api".into(), Update::Start("implementation".into()));
+        assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
+
+        let (answer, mut rx) = tokio::sync::oneshot::channel();
+        u.update(
+            "api".into(),
+            Update::Input(Prompt {
+                title: "Compile?".into(),
+                permission: true,
+                options: vec!["Deny".into(), "Allow once".into()],
+                answer,
+            }),
+        );
+        u.update("docs".into(), Update::Start("guide".into()));
+        u.answer(false);
+        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("Deny"));
+        assert!(u.panel == Panel::Agents);
+        assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
+        assert_eq!(u.scroll, 3);
+    }
+
+    #[test]
     fn opening_a_user_post_shows_the_message_without_selecting_another_author() {
         let mut u = ui();
         u.active = Mode::Swarm;

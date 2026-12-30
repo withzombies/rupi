@@ -289,6 +289,25 @@ impl Ui {
             }
             return;
         }
+        // The roster is sorted. Keep the transcript under the cursor when
+        // a new name sorts before it, including underneath an approval.
+        let selected = match self.panel {
+            Panel::Agents => Some(&mut self.index),
+            Panel::Question if self.return_panel.0 == Panel::Agents => {
+                Some(&mut self.return_panel.1)
+            }
+            _ => None,
+        };
+        if let Some(index) = selected
+            && !self.members.contains_key(&who)
+            && self
+                .members
+                .keys()
+                .nth(*index)
+                .is_some_and(|name| name > &who)
+        {
+            *index += 1;
+        }
         if let Update::Text(s, thinking) = u {
             if lead && !thinking {
                 self.partial_answer.push_str(&s);
