@@ -13,6 +13,7 @@ use std::{
     sync::Arc,
 };
 mod activity;
+mod attachments;
 mod outcomes;
 use outcomes::Outcomes;
 mod sessions;
@@ -640,7 +641,6 @@ fi"#;
         );
         selected = Some(matching.clone());
     }
-    let mut images = vec![];
     if let Some(c) = &mut selected {
         if interactive || !cli.image.is_empty() || c.provider == "ollama" {
             c.check_vision().await;
@@ -649,24 +649,27 @@ fi"#;
             c.vision = Some(true)
         }
     }
-    if !cli.image.is_empty() {
-        ensure!(cli.image.len() <= 4, "at most four images");
-        ensure!(
-            selected.as_ref().is_some_and(|c| c.vision == Some(true)),
-            "select a vision model; use --vision for unknown capabilities"
-        );
-        for path in &cli.image {
-            images.push(ui::clipboard::read_image(path)?)
-        }
-    }
+    attachments::validate(selected.as_ref(), cli.image.len())?;
+    let images = cli
+        .image
+        .iter()
+        .map(|path| attachments::read_image(path))
+        .collect::<Result<Vec<_>>>()?;
     let mut first = cli.print.clone().unwrap_or_else(|| cli.prompt.join(" "));
-    if !interactive && !images.is_empty() && first.is_empty() && io::stdin().is_terminal() {
-        first = "Describe the attached images.".into()
-    }
     if !interactive && first.trim().is_empty() {
-        ensure!(cli.print.is_none(), "empty prompt");
-        io::stdin().read_to_string(&mut first)?;
-        ensure!(!first.trim().is_empty(), "missing prompt")
+        if cli.print.is_none() && (!io::stdin().is_terminal() || images.is_empty()) {
+            io::stdin().read_to_string(&mut first)?;
+        }
+        first = attachments::caption(&first, images.len()).to_owned();
+        ensure!(
+            !first.trim().is_empty(),
+            "{}",
+            if cli.print.is_some() {
+                "empty prompt"
+            } else {
+                "missing prompt"
+            }
+        );
     }
     let settings = Settings {
         workspace: cli.workspace()?,

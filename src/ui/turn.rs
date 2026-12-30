@@ -200,9 +200,7 @@ impl Ui {
     pub(super) fn launch(&mut self, turn: &mut Turn) -> Result<()> {
         // The user can switch models while an image is waiting in the
         // editor or queue. Reject before logging or taking any attachments.
-        if !turn.images.is_empty() {
-            self.vision()?;
-        }
+        attachments::validate(self.choice.as_ref(), turn.images.len())?;
         let purpose = turn.purpose;
         let mode = purpose.mode();
         let draft = &turn.draft;

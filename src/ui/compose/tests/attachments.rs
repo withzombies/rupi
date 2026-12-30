@@ -108,3 +108,72 @@ fn importing_a_missing_file_leaves_draft_and_prior_images_intact() -> Result<()>
     assert!(!ui.busy());
     Ok(())
 }
+
+#[tokio::test]
+async fn uncaptioned_images_use_one_default_in_the_editor_queue_and_upload_review() -> Result<()> {
+    for origin in ["editor", "queue", "upload"] {
+        let (_root, mut ui, mut model) = testing::project()?;
+        ui.submit("/vision on");
+        let image = ui.settings.workspace.root().join("a photo.png");
+        image::RgbaImage::new(6, 4).save(&image)?;
+        match origin {
+            "upload" => {
+                ui.submit(&format!("'{}'", image.display()));
+                assert!(ui.panel == Panel::Import);
+                testing::key(&mut ui, K::Enter, Mod::NONE);
+            }
+            "queue" => {
+                ui.submit("first");
+                ui.images.push(Image::new("image/png", b"pixels")?);
+                testing::key(&mut ui, K::Tab, Mod::NONE);
+                model.complete(&mut ui, "answer").await;
+            }
+            _ => {
+                ui.submit("/attach 'a photo.png'");
+                assert!(ui.panel == Panel::Import);
+                testing::key(&mut ui, K::Char('y'), Mod::NONE);
+                assert!(!ui.busy());
+                ui.submit("   ");
+            }
+        }
+        let request = model.next(&mut ui).await;
+        assert_eq!(request.images, 1, "{origin}");
+        assert_eq!(
+            request.users.last().unwrap(),
+            "Describe the attached images.",
+            "{origin}"
+        );
+        request.answer("a photo");
+        model.finish(&mut ui, "a photo").await;
+    }
+    Ok(())
+}
+
+#[test]
+fn pasted_files_and_clipboard_images_share_one_limit_and_detach_is_explicit() -> Result<()> {
+    let mut ui = testing::ui_with_model();
+    let picture = Image::new("image/png", b"photo")?;
+    ui.clipboard = Box::new(testing::MemoryClipboard(Some(clipboard::Content::Picture(
+        picture,
+    ))));
+    ui.submit("/vision");
+    ui.submit("/paste");
+    assert!(ui.images.is_empty());
+    ui.submit("/vision on");
+    for _ in 0..5 {
+        ui.submit("/paste");
+    }
+    assert_eq!(ui.images.len(), 4);
+    ui.submit("/attach 'photo.png'");
+    assert!(ui.panel == Panel::None);
+    assert_eq!(ui.edit.lines(), ["/attach 'photo.png'"]);
+    ui.submit("/detach typo");
+    assert_eq!(ui.images.len(), 4);
+    ui.submit("/detach");
+    assert_eq!(ui.images.len(), 3);
+    ui.submit("/detach all");
+    assert!(ui.images.is_empty());
+    ui.submit("/attach");
+    assert!(ui.panel == Panel::None);
+    Ok(())
+}

@@ -201,3 +201,41 @@ fn json_cli_distinguishes_blocked_rejected_and_recovered_runs() {
     }
     assert!(!d.path().join("foo").exists());
 }
+
+#[test]
+fn image_only_invocations_use_the_same_caption_with_empty_stdin_or_print() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let photo = project.path().join("picture.png");
+    image::RgbaImage::new(8, 6).save(&photo)?;
+    for args in [&[][..], &["-p", ""][..]] {
+        let (url, provider) = server(vec![
+            json!({"data":[{"id":"local","input_modalities":["text","image"]}]}).to_string(),
+            reply(json!({"content":"picture received"})),
+        ]);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(project.path())
+            .args(["--base-url", &url, "--no-log", "--no-stream", "--image"])
+            .arg(&photo)
+            .args(args)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let requests = provider.join().unwrap();
+        let blocks = &requests[1].1["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"];
+        assert!(
+            blocks[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Describe the attached images.")
+        );
+        assert_eq!(blocks[1]["type"], "image_url");
+    }
+    Ok(())
+}

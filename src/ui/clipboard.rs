@@ -1,67 +1,10 @@
 //! Clipboard access is always initiated by a user action. Never query a remote clipboard.
 use super::*;
+use crate::attachments::{self, MAX_IMAGES};
 use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::ImageDecoder;
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage};
-use std::{
-    fs::File,
-    io::{Cursor, Write},
-    path::Path,
-};
+use std::{io::Write, path::Path};
 
-pub const MAX_IMAGES: usize = 4;
-const MAX_FILE: u64 = 20 * 1024 * 1024;
-fn dimensions(w: u32, h: u32) -> Result<()> {
-    ensure!(
-        w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 32_000_000 && w.max(h) <= 16384,
-        "image too large (32 MP limit)"
-    );
-    Ok(())
-}
-fn encode(mut image: DynamicImage) -> Result<Image> {
-    dimensions(image.width(), image.height())?;
-    if image.width().max(image.height()) > 2048 {
-        image = image.thumbnail(2048, 2048)
-    }
-    let mut buf = Cursor::new(Vec::new());
-    image.write_to(&mut buf, ImageFormat::Png)?;
-    if buf.get_ref().len() <= 5_000_000 {
-        return Image::new("image/png", buf.get_ref());
-    }
-    let mut jpg = vec![];
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88)
-        .encode_image(&image.to_rgb8())?;
-    Image::new("image/jpeg", &jpg)
-}
-pub fn read_image(path: &Path) -> Result<Image> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
-        .open(path)
-        .context("open a regular image file, not a symlink")?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_FILE,
-        "expected an image file up to 20 MiB"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_FILE, "image too large");
-    let reader = || ImageReader::new(Cursor::new(&bytes)).with_guessed_format();
-    let (w, h) = reader()?.into_dimensions()?;
-    dimensions(w, h)?;
-    let mut r = reader()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(160 * 1024 * 1024);
-    r.limits(limits);
-    let mut decoded = r.into_decoder()?;
-    let orientation = decoded.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoded)?;
-    image.apply_orientation(orientation);
-    encode(image)
-}
 fn image_path(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| {
         matches!(
@@ -195,10 +138,11 @@ impl Clipboard for SystemClipboard {
         let c = self.local()?;
         if let Ok(pic) = c.get_image() {
             let (w, h) = (pic.width.try_into()?, pic.height.try_into()?);
-            dimensions(w, h)?;
-            let pixels = RgbaImage::from_raw(w, h, pic.bytes.into_owned())
-                .context("invalid clipboard pixels")?;
-            return Ok(Content::Picture(encode(DynamicImage::ImageRgba8(pixels))?));
+            return Ok(Content::Picture(attachments::pixels(
+                w,
+                h,
+                pic.bytes.into_owned(),
+            )?));
         }
         Ok(Content::Text(
             c.get_text().context("no text or image on clipboard")?,

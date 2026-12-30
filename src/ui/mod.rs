@@ -1,7 +1,7 @@
 mod board;
 mod bridge;
 mod changes;
-pub(super) mod clipboard;
+mod clipboard;
 mod commands;
 mod compose;
 mod context;
@@ -521,16 +521,11 @@ impl Ui {
         self.meter = Meter::default()
     }
     fn submit(&mut self, draft: &str) -> bool {
-        let s = draft.trim();
-        let s = if s.is_empty() && !self.images.is_empty() {
-            "Describe the attached images."
-        } else {
-            s
-        };
-        if s.is_empty() {
+        let draft = attachments::caption(draft, self.images.len());
+        let (cmd, arg) = commands::split(draft);
+        if cmd.is_empty() {
             return false;
         }
-        let (cmd, arg) = commands::split(s);
         if self.import_uploads(draft) || self.control_command(cmd, arg, input::Source::Composer) {
             return false;
         }
@@ -540,43 +535,7 @@ impl Ui {
                     self.note(e.to_string(), GOLD)
                 }
             }
-            "/vision" => {
-                if let Some(c) = &mut self.choice {
-                    if c.vision.is_none() && arg == "on" {
-                        c.vision = Some(true);
-                        model::remember(&mut self.list, c);
-                    }
-                    let vision = c.vision;
-                    self.note(
-                        match vision {
-                            Some(true) => "Vision on",
-                            Some(false) => "Text-only model",
-                            None => "Vision unknown · /vision on to confirm",
-                        },
-                        MINT,
-                    )
-                }
-            }
-            "/detach" => {
-                if arg == "all" {
-                    self.images.clear()
-                } else {
-                    self.images.pop();
-                }
-            }
-            "/attach" => {
-                if arg.is_empty() {
-                    self.note("Use /attach PATH", GOLD)
-                } else {
-                    let paths = shlex::split(arg).unwrap_or_default();
-                    let paths = if paths.len() == 1 {
-                        vec![PathBuf::from(&paths[0])]
-                    } else {
-                        vec![PathBuf::from(arg)]
-                    };
-                    self.attach(paths, s, None, self.default_mode)
-                }
-            }
+            "/vision" | "/attach" | "/detach" => self.image_command(cmd, arg, draft),
             "/suggest" => {
                 let Some(enabled) = commands::toggle(self.commands.suggest, arg) else {
                     self.note("Use /suggest [on|off]", GOLD);
@@ -708,14 +667,7 @@ impl Ui {
             _ if cmd.starts_with('/') => self.note("Unknown command · /help", GOLD),
             // Trim command syntax, but preserve significant whitespace in
             // ordinary prompts (including pasted source and trailing lines).
-            _ => self.start(
-                if draft.trim().is_empty() {
-                    s
-                } else {
-                    input::unquote_prompt(draft)
-                },
-                self.default_mode,
-            ),
+            _ => self.start(input::unquote_prompt(draft), self.default_mode),
         }
         false
     }

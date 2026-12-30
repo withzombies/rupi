@@ -23,14 +23,3 @@ fn exact_clipboard_text() {
         Some("  layout\n")
     );
 }
-#[test]
-fn image_validation() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("a.png");
-    std::fs::write(&p, b"fake").unwrap();
-    assert!(read_image(&p).is_err());
-    RgbaImage::new(12, 7).save(&p).unwrap();
-    let image = read_image(&p).unwrap();
-    assert_eq!(image.media_type(), "image/png");
-    assert!(dimensions(9999, 9999).is_err());
-}

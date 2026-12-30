@@ -151,14 +151,10 @@ impl Ui {
         let text = self
             .pastes
             .expand(input::unquote_prompt(&self.edit.lines().join("\n")));
-        let text = if text.trim().is_empty() {
-            if self.images.is_empty() {
-                return;
-            }
-            "Describe the attached images.".to_owned()
-        } else {
-            text
-        };
+        let text = attachments::caption(&text, self.images.len());
+        if text.trim().is_empty() {
+            return;
+        }
         // Only a manual prompt should start another persistent run.
         let mode = if self.mode() == Mode::Persistent || self.default_mode == Mode::Persistent {
             Mode::Chat
@@ -166,7 +162,7 @@ impl Ui {
             self.default_mode
         };
         // Freeze literal paste markers before later drafts can reuse them.
-        let mut turn = Turn::new(self.pastes.fold(text), mode);
+        let mut turn = Turn::new(self.pastes.fold(text.to_owned()), mode);
         self.take_attachments(&mut turn);
         self.queue.enqueue(turn);
         self.edit = editor("");

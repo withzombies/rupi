@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Context;
-use clipboard::{Content, MAX_IMAGES};
+use clipboard::Content;
 pub(super) struct Import {
     pub paths: Vec<PathBuf>,
     pub draft: String,
@@ -41,12 +41,35 @@ impl Ui {
             _ => return None,
         })
     }
-    pub(super) fn vision(&self) -> Result<()> {
-        let c = self.choice.as_ref().context("Select a model first")?;
-        match c.vision {
-            Some(true) => Ok(()),
-            Some(false) => bail!("Text-only model · /model to switch"),
-            None => bail!("Vision unknown · /vision on to confirm"),
+    pub(super) fn image_command(&mut self, cmd: &str, arg: &str, draft: &str) {
+        match (cmd, arg) {
+            ("/detach", "all") => self.images.clear(),
+            ("/detach", "") => {
+                self.images.pop();
+            }
+            ("/detach", _) => self.note("Use /detach or /detach all", GOLD),
+            ("/attach", "") => self.note("Use /attach PATH", GOLD),
+            ("/attach", path) => {
+                let path = match shlex::split(path).as_deref() {
+                    Some([one]) => PathBuf::from(one),
+                    _ => PathBuf::from(path),
+                };
+                self.attach(vec![path], draft, None);
+            }
+            ("/vision", "" | "on") => {
+                if let Some(c) = &mut self.choice
+                    && c.vision.is_none()
+                    && arg == "on"
+                {
+                    c.vision = Some(true);
+                    model::remember(&mut self.list, c);
+                }
+                match attachments::validate(self.choice.as_ref(), 1) {
+                    Ok(()) => self.note("Vision on", MINT),
+                    Err(error) => self.note(error.to_string(), GOLD),
+                }
+            }
+            _ => self.note("Use /vision or /vision on", GOLD),
         }
     }
     /// A composer paste can fold both the leading file paths and their caption.
@@ -63,37 +86,24 @@ impl Ui {
         if paths.is_empty() {
             return false;
         }
-        let caption = if rest.is_empty() {
-            "Describe the attached images."
-        } else {
-            rest
-        };
-        self.attach(paths, draft, Some(caption.into()), self.default_mode);
+        let caption = attachments::caption(rest, paths.len()).to_owned();
+        self.attach(paths, draft, Some(caption));
         true
     }
 
-    pub(super) fn attach(
-        &mut self,
-        paths: Vec<PathBuf>,
-        draft: &str,
-        prompt: Option<String>,
-        mode: Mode,
-    ) {
-        if let Err(e) = self.vision() {
+    pub(super) fn attach(&mut self, paths: Vec<PathBuf>, draft: &str, prompt: Option<String>) {
+        if let Err(error) =
+            attachments::validate(self.choice.as_ref(), paths.len() + self.images.len())
+        {
             self.edit = editor(draft);
-            self.note(e.to_string(), GOLD);
-            return;
-        }
-        if paths.len() + self.images.len() > MAX_IMAGES {
-            self.edit = editor(draft);
-            self.note("Up to four images per prompt", GOLD);
+            self.note(error.to_string(), GOLD);
             return;
         }
         self.import = Some(Import {
             paths,
             draft: draft.into(),
             prompt,
-            mode,
+            mode: self.default_mode,
         });
         self.open(Panel::Import);
     }
@@ -109,7 +119,7 @@ impl Ui {
         let images = import
             .paths
             .iter()
-            .map(|p| clipboard::read_image(&self.settings.workspace.root().join(p)))
+            .map(|p| attachments::read_image(&self.settings.workspace.root().join(p)))
             .collect::<Result<Vec<_>>>();
         match images {
             Ok(images) => {
@@ -180,7 +190,7 @@ impl Ui {
                     && !self.edit.lines().join("\n").trim().is_empty()
                 {
                     let draft = self.edit.lines().join("\n");
-                    self.attach(paths, &draft, None, self.default_mode);
+                    self.attach(paths, &draft, None);
                 } else if !paths.is_empty() && rest.is_empty() && !s.ends_with(char::is_whitespace)
                 {
                     self.edit.insert_str(format!("{s} "));
@@ -213,11 +223,7 @@ impl Ui {
                     matches!(self.focused_editor(), Some((_, input::Source::Composer))),
                     "paste images into the main prompt"
                 );
-                self.vision()?;
-                ensure!(
-                    self.images.len() < MAX_IMAGES,
-                    "up to four images per prompt"
-                );
+                attachments::validate(self.choice.as_ref(), self.images.len() + 1)?;
                 self.images.push(image);
             }
         }

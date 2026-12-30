@@ -45,6 +45,9 @@ pub struct Image {
     data: std::sync::Arc<str>,
 }
 impl Image {
+    /// Maximum encoded size of a single image, before base64 conversion.
+    pub const MAX_BYTES: usize = 5_000_000;
+
     /// Supply already encoded PNG, JPEG, GIF or WebP bytes, not raw pixels.
     pub fn new(media_type: &str, bytes: &[u8]) -> anyhow::Result<Self> {
         use base64::{Engine, engine::general_purpose::STANDARD};
@@ -56,7 +59,7 @@ impl Image {
             "unsupported image format"
         );
         anyhow::ensure!(
-            !bytes.is_empty() && bytes.len() <= 5_000_000,
+            !bytes.is_empty() && bytes.len() <= Self::MAX_BYTES,
             "expected 1–5,000,000 encoded bytes"
         );
         Ok(Self {
