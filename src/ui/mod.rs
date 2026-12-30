@@ -206,6 +206,7 @@ impl Ui {
         // next approval arrives. Only a fresh press may commit a decision.
         if k.kind != event::KeyEventKind::Press
             && (matches!(k.code, K::Enter | K::Esc | K::BackTab)
+                || k.code == K::Char('c') && k.modifiers.contains(Mod::CONTROL)
                 || (self.panel == Panel::Import || self.approving())
                     && matches!(k.code, K::Char('y' | 'n' | 'q' | 'c')))
         {

@@ -189,3 +189,64 @@ async fn newline_shortcuts_cannot_approve_an_action_or_execute_a_live_command() 
         u.cancel();
     }
 }
+
+#[tokio::test]
+async fn each_interrupt_stops_only_one_target_and_a_held_key_cannot_discard_the_draft() -> Result<()>
+{
+    use crate::ui::event::KeyEventKind;
+    for (code, modifiers) in [(K::Char('c'), Mod::CONTROL), (K::Esc, Mod::NONE)] {
+        let (_root, mut ui, _model) = testing::project()?;
+        testing::mark_busy(&mut ui, Mode::Chat);
+        ui.edit = editor("!touch should-never-run");
+        testing::key(&mut ui, K::Enter, Mod::NONE);
+        ui.edit = editor("draft to keep");
+        let repeat = KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..KeyEvent::new(code, modifiers)
+        };
+        testing::key(&mut ui, code, modifiers);
+        let results = std::mem::take(&mut ui.staged).resolve().await;
+        assert!(results[0].contains("stopped by user"));
+        ui.tick().await;
+        assert!(ui.user_shell.is_none() && ui.busy());
+        assert!(
+            !ui.settings
+                .workspace
+                .root()
+                .join("should-never-run")
+                .exists()
+        );
+        ui.key(repeat);
+        assert!(ui.busy(), "repeated {code:?} cancelled the agent");
+        testing::key(&mut ui, code, modifiers);
+        assert!(!ui.busy());
+        ui.key(repeat);
+        assert_eq!(ui.edit.lines(), ["draft to keep"]);
+        ui.open(Panel::Agents);
+        testing::key(&mut ui, code, modifiers);
+        assert!(ui.panel == Panel::None);
+        assert_eq!(ui.edit.lines(), ["draft to keep"]);
+        testing::key(&mut ui, code, modifiers);
+        assert!(ui.edit.is_empty());
+        testing::key(&mut ui, K::Char('y'), Mod::CONTROL);
+        assert_eq!(ui.edit.lines(), ["draft to keep"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_the_end_of_a_recalled_prompt_can_be_undone_and_the_original_draft_restored() {
+    let mut u = ui();
+    u.history.remember("fix parser", Some(Mode::Goal));
+    u.edit = editor("my notes");
+    testing::key(&mut u, K::Up, Mod::NONE);
+    for _ in 0.."parser".len() {
+        testing::key(&mut u, K::Left, Mod::NONE);
+    }
+    testing::key(&mut u, K::Char('k'), Mod::CONTROL);
+    assert_eq!(u.edit.lines(), ["/goal fix "]);
+    testing::key(&mut u, K::Char('y'), Mod::CONTROL);
+    assert_eq!(u.edit.lines(), ["/goal fix parser"]);
+    testing::key(&mut u, K::Down, Mod::NONE);
+    assert_eq!(u.edit.lines(), ["my notes"]);
+}
