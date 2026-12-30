@@ -8,6 +8,23 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 
+/// No redirects. A client restricted to plain HTTP needs no system trust
+/// store. In particular a local inference server works on a minimal Linux
+/// installation with no CA package. HTTPS keeps the platform verifier.
+pub(crate) fn client_builder(url: &reqwest::Url) -> Result<reqwest::ClientBuilder> {
+    let builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+    if url.scheme() == "http" {
+        let config = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        return Ok(builder.tls_backend_preconfigured(config));
+    }
+    Ok(builder)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Api {
@@ -131,9 +148,8 @@ impl Endpoint {
         if url.path() == "/" {
             base.push_str("/v1")
         }
-        let client = Client::builder()
+        let client = client_builder(&url)?
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .read_timeout(Duration::from_secs(300))
             .build()?;

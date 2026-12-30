@@ -2048,6 +2048,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rpassword",
+ "rustls",
  "serde",
  "serde_json",
  "shlex",

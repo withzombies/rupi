@@ -16,8 +16,7 @@ impl Exa {
     pub fn new(key: String, base: &str) -> Result<Self> {
         ensure!(!key.trim().is_empty(), "missing Exa API key");
         Ok(Self {
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            client: crate::http::client_builder(&reqwest::Url::parse(base)?)?
                 .timeout(Duration::from_secs(30))
                 .build()?,
             key,
