@@ -79,7 +79,7 @@ The default budget is 48 model steps per agent. Set `--max-steps` for longer tas
 
 After an agent's foreground Bash command, Rupi shows up to six changed paths in the terminal and saves the recap with the action, even if the command failed. Use `--verbose` in print mode or with `--show-session` to see these recaps. Rupi compares file metadata before and after the command. Concurrent edits and timestamp-only changes can appear. Ignored files, symlinks, changes outside the workspace and paths missed by a partial scan are excluded. Background jobs and commands you enter with `!` or `!!` have no recap of their own.
 
-Use `/changes` after a completed, non-plan interactive turn. The diff compares workspace text before and after the turn, including untracked files and shell edits. Concurrent changes can be included. A stopped turn has no final snapshot. Results are in memory and capped at 50,000 bytes. Snapshots skip ignored files, symlinks and Git metadata, and cover up to 10,000 files, 1 MiB each and 24 MiB of text overall.
+Use `/changes` after a completed, non-plan interactive turn. The diff compares workspace text before and after the turn, including untracked files and shell edits. Concurrent changes can be included. A stopped turn has no final snapshot. Results are in memory and capped at 50,000 bytes. Snapshots skip ignored files, symlinks and Git metadata, and cover up to 10,000 files, 1 MiB each and 24 MiB of text overall. The second snapshot reads files with an existing baseline first. Large diffs and shell recaps show counts and prioritize existing edits over bulk additions. Directory counts describe where files appeared. They do not identify the author.
 
 `/review` sends the captured diff to the selected model in read-only plan mode. Add a focus such as `/review check for blocking I/O`. Inspect the diff before sharing it, especially when another program is editing files. The review leaves the captured diff available.
 
@@ -144,11 +144,9 @@ Rupi estimates text input from the main agent’s messages, instructions and too
 
 `/usage` shows how much of the history comes from tool results, measured as compact JSON. This is a local estimate of context size. The provider's request format and token count can differ. When tool results take up at least half the history and 64 KiB or more, resume suggests `/compact`. You choose whether to run it.
 
-If the provider rejects an oversized request, Rupi retries the inference once with local excerpts. Tool calls that already ran stay in the full transcript. Later requests in that turn, including persistent review, continue from the shorter history plus new messages. A second rejection stops the retry.
+If a provider rejects an oversized request, Rupi retries once with shorter local context. It keeps the task, project instructions and excerpts of recent corrections, failures, worker reports and results. Later requests in that turn, including persistent review, use that shorter context plus new messages. The full history stays in the session and tools already dispatched do not run again. If the retry still exceeds the window, try shorter instructions or a larger model window.
 
 Between turns, `/compact` replaces the live transcript with local excerpts of requests, answers, worker reports and tool results. It budgets for automatic follow-ups separately so they cannot crowd out user requests. Repeated compactions draw on the full conversation. Until the next completed reply, Rupi keeps the latest interrupted prompt, delivered corrections and action recap intact. Excerpts can omit details and images. It costs no model call and leaves waiting prompts alone. `/compact undo` restores the original history plus later turns. The journal retains the full text, so restarting loads the unabridged conversation.
-
-When a provider explicitly rejects an oversized input, Rupi retries inference once with a shorter local summary. It keeps the task and project instructions, plus excerpts of the last three corrections delivered during the turn, recent failures, worker reports and results. It does not rerun previously dispatched tools. The full history stays in the session. If the remaining input still exceeds the window, try shorter instructions or a larger model window.
 
 ### Web search
 
@@ -169,6 +167,8 @@ Use `/queue` to inspect prompts and their positions, `/queue pause` to hold them
 `/queue save on` opts this session into recovery of text-only waiting prompts. They are recorded in the plaintext journal. On resume, inspect them with `/queue`, then explicitly use `/queue resume` or Alt-Down. Restored text never goes through shell or slash-command dispatch. Prompts with staged command results or images are excluded and still require explicit discard to quit. `/queue save off` disables recovery. Earlier journal entries remain on disk.
 
 To send a prompt that starts like a command, type `\!example` or `\/example`. Rupi removes the leading backslash before sending. When you recall a prompt from the queue, a saved session or history, Rupi adds this escape when needed. Commands you ran with `!` still come back as commands.
+
+If you typed `/goal check the build`, Up restores that command even after a restart. Rupi sends only `check the build` to the model. If you selected Goal first and then typed a plain prompt, it stays plain in new history. Older journals saved only the effective mode, so Rupi adds the matching prefix for old non-Chat turns.
 
 In **persistent mode**, Enter during review drops the pending review and sends your correction straight to the lead. The revised answer gets a fresh review. Tab gives your queued prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
 
@@ -214,7 +214,7 @@ Jobs use the current host or sandbox settings and Bash deadline (120 seconds by 
 | --- | --- |
 | `/`, Tab, arrows, Enter | Find and complete a command, including near matches like `/persistnt`. When idle, Tab also completes paths. |
 | Ctrl-A / Ctrl-E | Go to the beginning / end of the current logical line, even when wrapped. |
-| Up / Down, Ctrl-R | Recall prompts, return to your draft or search backwards. Enter restores a match for editing. |
+| Up / Down, Ctrl-R | Recall prompts, return to your draft or search backwards. Enter restores a match for editing. One-shot commands keep their prefix, including `/goal`. |
 | Ctrl-J or Alt-Enter | Insert a newline. |
 | Ctrl-T, Shift-Tab | Toggle thinking or cycle permissions. Shift-Tab moves backward in questions and approvals. While idle the cycle includes plan mode. |
 | `/suggest on` | Request a follow-up after each answer. Tab in an empty prompt loads it for editing. This costs an extra model call. |
@@ -264,11 +264,13 @@ Interactive sessions are saved by default. `/sessions` browses logs, `/restart` 
 
 Use `--show-session ID --verbose` to inspect a run from another terminal. The current turn shows `[in progress]` while its writer holds the journal lock. If the writer exits without saving an answer, it shows `[interrupted]`. Wait for the active turn to end before resuming the session.
 
+An unfinished turn can show a timestamp for a model request, response activity, a shell start or a wait for input or workers. While output arrives, each agent records response activity at most once every 15 seconds. These timestamps show the last event Rupi observed. A quiet interval alone cannot tell you why a request is taking time. The viewer also shows up to 16 recent worker starts, finishes, failures and report receipts per turn. These notices contain no prompt or response text and stay out of recovery context.
+
 New journal actions include a UTC timestamp. For agent-run foreground Bash, Rupi also records numeric counts from the last recognizable CTest, GoogleTest or Rust test summary in the captured output. These are observations from the command's output. A shell can exit successfully after a failed check, and missing or truncated output can leave the counts unknown. Confirm the current files and rerun any uncertain checks before relying on the result.
 
 Completed turns show the messages you sent during the run, both on resume and in `--show-session`. Older journals did not distinguish your messages from generated notices, so Rupi filters known notice formats when displaying those turns.
 
-An interrupted turn shows its previous mode. Resuming leaves your current default mode and permissions intact. If a Goal was interrupted after recorded actions, send `/goal continue` to keep the verification and finish requirements for one turn. Plain `continue` uses the current mode. If the interruption left no recorded context, prefix the restored task with `/goal` instead.
+An interrupted turn shows its previous mode. Resuming keeps your current default mode and permissions. After a Goal with recorded actions, send `/goal continue` to keep the verification and finish requirements for one turn. Plain `continue` uses the current mode. With no actions or corrections, the unfinished request is only in your draft. Submit the full draft and keep or add `/goal` to run it as a Goal.
 
 After Esc or a failed request, Rupi keeps delivered corrections in the conversation. On resume, the latest delivered correction becomes the editable draft, or the original prompt if there were no corrections. A recovered planning draft retains its read-only mode. When actions were logged, the next model request includes the interrupted prompt and a recap of its last 16 recorded changes, commands or errors. Use `--show-session latest` to see the full action list. Resume never replays old tool calls. Check the files before retrying a task with side effects.
 
