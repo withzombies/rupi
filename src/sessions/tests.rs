@@ -1,0 +1,291 @@
+use super::*;
+use rupi::{Call, Image, Reply, Status, ToolResult};
+use std::os::unix::fs::PermissionsExt;
+
+fn store(root: &std::path::Path) -> Journal {
+    Journal::new(root.join("logs"), root.to_path_buf())
+}
+fn target() -> Target {
+    Target {
+        label: "local/coder".into(),
+        origin: "http://127.0.0.1:8000".into(),
+    }
+}
+#[test]
+fn interrupted_background_launch_does_not_claim_the_command_passed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut log = store(dir.path());
+    log.begin(&target(), "build", Mode::Chat, 0, &Session::default())?;
+    let recorder = log.recorder();
+    for (background, command, content) in [
+        (
+            true,
+            "make test",
+            "Started background shell #3. Completion will be reported.",
+        ),
+        (false, "pwd", "/tmp"),
+    ] {
+        let call = Call {
+            id: command.into(),
+            name: "bash".into(),
+            args: serde_json::json!({"command":command,"background":background}),
+        };
+        recorder.observe("lead", &Event::Tool(&call))?;
+        recorder.observe(
+            "lead",
+            &Event::Result(&ToolResult::from_call(&call, Ok(content.into()))),
+        )?;
+    }
+    let actions = log.interrupt();
+    assert_eq!(actions, log.load("latest")?.turns[0].actions);
+    assert!(
+        actions[0].contains("Started background shell #3"),
+        "{actions:?}"
+    );
+    assert!(!actions[0].contains("exit 0"));
+    assert!(actions[1].contains("exit 0"));
+    Ok(())
+}
+
+#[test]
+fn resume_keeps_last_chosen_model_in_one_journal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let state = Session::default();
+    let mut next = target();
+    next.label = "local/new".into();
+    for model in [target(), next.clone()] {
+        log.begin(&model, "prompt", Mode::Chat, 0, &state)?;
+        log.finish(&state, "ok")?;
+    }
+    log.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
+    let entries = log.list()?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].target.label, next.label);
+    let saved = log.load("latest")?;
+    assert_eq!(saved.target.label, next.label);
+    assert_eq!(saved.turns.len(), 2);
+    Ok(())
+}
+#[test]
+fn unfinished_first_record_cannot_hide_a_resumable_session() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let state = Session::default();
+    log.begin(&target(), "valid", Mode::Chat, 0, &state)?;
+    log.finish(&state, "ok")?;
+    let id = log.id().unwrap().to_owned();
+    log.reset();
+    log.begin(&target(), "partial", Mode::Chat, 0, &state)?;
+    log.interrupt();
+    let file = log.open(log.id().unwrap(), true)?;
+    let len = file.metadata()?.len();
+    file.set_len(len - 1)?;
+    let entries = log.list()?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, id);
+    assert_eq!(log.load("latest")?.turns[0].prompt, "valid");
+    assert_eq!(file.metadata()?.len(), len - 1);
+    Ok(())
+}
+
+#[test]
+fn interrupted_swarm_has_the_same_bounded_history_live_and_after_another_turn() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let mut state = Session::default();
+    log.begin(&target(), "make files", Mode::Swarm, 0, &state)?;
+    let recorder = log.recorder();
+    for n in 0..=RECENT_ACTIONS {
+        let call = Call {
+            id: n.to_string(),
+            name: "write".into(),
+            args: serde_json::json!({"path":format!("file-{n}.txt"),"content":"private"}),
+        };
+        recorder.observe("worker", &Event::Tool(&call))?;
+        recorder.observe(
+            "worker",
+            &Event::Result(&ToolResult::from_call(&call, Ok("Wrote 7 bytes".into()))),
+        )?;
+    }
+    remember_interruption(&mut state, "make files", &log.interrupt(), &[]);
+    let [Message::User(_), Message::Assistant(note)] = &state.messages[..] else {
+        panic!()
+    };
+    assert_eq!(note.text.matches("worker").count(), RECENT_ACTIONS);
+    assert!(!note.text.contains("file-0.txt") && !note.text.contains("private"));
+    assert_eq!(
+        serde_json::to_value(&state.messages)?,
+        serde_json::to_value(log.load("latest")?.state.messages)?
+    );
+    log.begin(&target(), "continue", Mode::Chat, 0, &state)?;
+    state.messages.push(Message::User("continue".into()));
+    state.messages.push(Message::Assistant(Reply {
+        text: "done".into(),
+        ..Default::default()
+    }));
+    log.finish(&state, "done")?;
+    let saved = log.load("latest")?;
+    assert_eq!(saved.turns[0].actions.len(), RECENT_ACTIONS + 1);
+    assert_eq!(
+        serde_json::to_value(state.messages)?,
+        serde_json::to_value(saved.state.messages)?
+    );
+    Ok(())
+}
+
+#[test]
+fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let mut state = Session::default();
+    log.begin(&target(), "review", Mode::Swarm, 1, &state)?;
+    state.messages.extend([
+        Message::user(
+            "review",
+            vec![Image::new("image/png", b"secret attachment")?],
+        ),
+        Message::Assistant(Reply {
+            calls: vec![Call {
+                id: "1".into(),
+                name: "read".into(),
+                args: serde_json::json!({"path":"src/lib.rs"}),
+            }],
+            reasoning: "private thoughts".into(),
+            ..Default::default()
+        }),
+        Message::Results(vec![ToolResult {
+            id: "1".into(),
+            name: "read".into(),
+            content: "code".into(),
+            error: false,
+        }]),
+        Message::Assistant(Reply {
+            text: "done".into(),
+            ..Default::default()
+        }),
+    ]);
+    state.todos.push(Todo {
+        step: "check".into(),
+        status: Status::Completed,
+    });
+    state.posts.push(Post {
+        from: "helper".into(),
+        to: Some("lead".into()),
+        message: "ok".into(),
+    });
+    log.finish(&state, "done")?;
+    let id = log.list()?.remove(0).id;
+    let path = temp.path().join("logs").join(format!("{id}.jsonl"));
+    let bytes = std::fs::read_to_string(&path)?;
+    assert!(!bytes.contains("private thoughts") && !bytes.contains("c2VjcmV0"));
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    let mut other = store(temp.path());
+    let saved = other.load("latest")?;
+    assert_eq!(saved.state.messages.len(), 4);
+    assert!(matches!(&saved.state.messages[0], Message::User(s) if s.contains("omitted")));
+    assert_eq!(saved.state.todos.len(), 1);
+    assert_eq!(saved.state.posts[0].message, "ok");
+    assert_eq!(saved.turns[0].answer.as_deref(), Some("done"));
+    let mut state = other.resume(saved);
+    other.begin(&target(), "again", Mode::Chat, 0, &state)?;
+    state.messages.push(Message::User("again".into()));
+    state.messages.push(Message::Assistant(Reply {
+        text: "yes".into(),
+        ..Default::default()
+    }));
+    other.finish(&state, "yes")?;
+    let saved = log.load(&id)?;
+    assert_eq!(saved.state.messages.len(), 6);
+    assert_eq!(saved.state.posts.len(), 1);
+    assert_eq!(saved.turns.len(), 2);
+    assert_eq!(log.prompts()?, ["again", "review"]);
+    assert_eq!(log.list()?.len(), 1);
+    assert!(log.load("../forbidden").is_err());
+    let other_project = Journal::new(temp.path().join("logs"), temp.path().join("other"));
+    assert!(other_project.load(&id).is_err());
+    assert!(other_project.list()?.is_empty());
+    Ok(())
+}
+#[test]
+fn prompt_recall_budgets_the_prompt_independently_of_waiting_turns() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let state = Session::default();
+    let long = "λ".repeat(40_000);
+    log.begin_with_queue(
+        &target(),
+        "short prompt",
+        Mode::Chat,
+        0,
+        &state,
+        Some(vec![(long.clone(), Mode::Chat)]),
+    )?;
+    log.finish(&state, "ok")?;
+    log.begin(&target(), &long, Mode::Chat, 0, &state)?;
+    log.finish(&state, "done")?;
+    assert_eq!(log.prompts()?, ["short prompt"]);
+    Ok(())
+}
+
+#[test]
+fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut writer = store(temp.path());
+    let mut other = store(temp.path());
+    let state = Session::default();
+    writer.begin(&target(), "work", Mode::Chat, 0, &state)?;
+    other.resume(other.load("latest")?);
+    assert!(other.save_queue(None).is_err());
+    writer.finish(&state, "done")?;
+    assert!(other.save_queue(None).is_err());
+    let id = writer.id().unwrap().to_owned();
+    let mut file = writer.open(&id, true)?;
+    file.write_all(br#"{"type":"prompt","prompt":"partial"}"#)?;
+    assert_eq!(other.prompts()?, ["work"]);
+    other.resume(other.load(&id)?);
+    other.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
+    let saved = writer.load(&id)?;
+    assert_eq!(saved.waiting, Some(vec![("later".into(), Mode::Chat)]));
+    assert_eq!(saved.turns.len(), 1);
+    assert_eq!(saved.cursor.len, saved.cursor.complete);
+    assert_eq!(saved.cursor.len, file.metadata()?.len());
+    Ok(())
+}
+
+#[test]
+fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut a = store(temp.path());
+    let mut b = store(temp.path());
+    let state = Session::default();
+    a.begin(&target(), "in progress", Mode::Chat, 0, &state)?;
+    let entry = b.load("latest")?;
+    assert!(entry.turns[0].answer.is_none());
+    b.resume(entry);
+    assert!(b.begin(&target(), "busy", Mode::Chat, 0, &state).is_err());
+    a.finish(&state, "finished")?;
+    assert!(b.begin(&target(), "stale", Mode::Chat, 0, &state).is_err());
+    a.begin(&target(), "interrupted", Mode::Chat, 0, &state)?;
+    drop(a);
+    let id = b.list()?.remove(0).id;
+    let path = temp.path().join("logs").join(format!("{id}.jsonl"));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"{\"type\":")?;
+    let saved = b.load("latest")?;
+    assert_eq!(saved.turns.len(), 2);
+    assert_eq!(saved.turns[1].prompt, "interrupted");
+    b.resume(saved);
+    b.begin(&target(), "recovered", Mode::Chat, 0, &state)?;
+    b.finish(&state, "done")?;
+    assert_eq!(b.load(&id)?.turns.len(), 3);
+    b.reset();
+    b.begin(&target(), "new conversation", Mode::Chat, 0, &state)?;
+    assert_eq!(b.list()?.len(), 2);
+    Ok(())
+}

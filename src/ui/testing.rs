@@ -1,6 +1,24 @@
 //! Tests drive real agent turns by replying at explicit inference boundaries.
 use super::*;
+use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::oneshot;
+pub(super) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| {
+        if ui.panel == Panel::None {
+            view::footer(f, ui)
+        } else {
+            view::panel(f, ui)
+        }
+    })
+    .unwrap();
+    t.backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect()
+}
 
 #[derive(Default)]
 pub(super) struct MemoryClipboard(pub Option<clipboard::Content>);

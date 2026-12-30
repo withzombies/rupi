@@ -98,7 +98,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
     ui.edit = editor("then document it");
     key(&mut ui, K::Tab, Mod::NONE);
     assert_eq!(ui.last_prompt, "initial");
-    assert!(view::tests::render(&mut ui, 40, 6).contains("2 queued"));
+    assert!(testing::render(&mut ui, 40, 6).contains("2 queued"));
     ui.edit = editor("still typing");
     ui.images.push(Image::new("image/jpeg", b"unsent")?);
     worker.answer("checked");

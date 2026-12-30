@@ -78,7 +78,7 @@ async fn confirm_sends_a_folded_caption_once_and_only_after_consent() -> Result<
     let text = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
     ui.submit(&text);
     assert!(ui.panel == Panel::Import);
-    assert!(view::tests::render(&mut ui, 80, 30).contains("A literal"));
+    assert!(testing::render(&mut ui, 80, 30).contains("A literal"));
     ui.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
     assert!(!ui.busy() && ui.panel == Panel::Import);
     ui.key(KeyEvent::new(K::Enter, Mod::NONE));

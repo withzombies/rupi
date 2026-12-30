@@ -4,6 +4,8 @@ Start with a behavior a user, tool, or caller can observe. Run the smallest test
 
 For a refactor, capture the behavior that must stay the same before moving code. A passing characterization test is useful here. When a regression involves two systems, keep one test that crosses their boundary.
 
+Unit tests live beside their modules in `tests.rs`. For instance, a test of `src/tools/shell.rs` lives in `src/tools/shell/tests.rs`. Use the top-level `tests/` directory for public API, provider, and built CLI tests. The terminal fixture in `src/ui/testing.rs` provides the keyboard, renderer, clipboard, workspace, and scripted provider.
+
 ## Choose a test
 
 Run these filters from the repository root. They use no live model or provider credentials.

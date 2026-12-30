@@ -1,6 +1,5 @@
 use crate::ui::{
-    testing::{key, project},
-    view::tests::render,
+    testing::{key, project, render},
     *,
 };
 
