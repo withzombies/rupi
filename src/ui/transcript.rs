@@ -1,6 +1,7 @@
 //! A member's transcript is built from deltas, not terminal frames. Keep
 //! reasoning identifiable even when hidden or only partly received.
 use super::*;
+mod viewport;
 
 struct Row {
     line: Line<'static>,
@@ -25,6 +26,7 @@ impl Row {
 #[derive(Default)]
 pub(super) struct Transcript {
     rows: Vec<Row>,
+    layout: viewport::Reflow,
     partial: String,
     thinking: bool,
 }
@@ -96,19 +98,30 @@ impl Transcript {
         self.rows
             .iter()
             .filter_map(move |line| line.visible(show_thinking))
-            .chain(self.preview(show_thinking, usize::MAX))
     }
 }
 
 impl Member {
     pub(super) fn visible_lines(&self, show_thinking: bool) -> impl Iterator<Item = Line<'static>> {
+        self.transcript
+            .visible(show_thinking)
+            .chain(self.live_lines(show_thinking))
+    }
+
+    pub(super) fn live_lines(&self, show_thinking: bool) -> Vec<Line<'static>> {
         let recent = self.shell().map(|s| clean(&s.recent()));
         let output = recent
             .as_deref()
             .unwrap_or_default()
             .lines()
-            .map(|s| Line::from(s.to_owned()).fg(MUTED))
-            .collect::<Vec<_>>();
-        self.transcript.visible(show_thinking).chain(output)
+            .map(|s| Line::from(s.to_owned()).fg(MUTED));
+        self.transcript
+            .preview(show_thinking, usize::MAX)
+            .into_iter()
+            .chain(output)
+            .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

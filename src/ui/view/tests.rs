@@ -510,6 +510,23 @@ fn leaving_copy_mode_after_an_approval_restores_the_original_worker() {
 }
 
 #[test]
+fn following_a_long_agent_transcript_can_reach_past_the_terminal_scroll_limit() {
+    let mut ui = ui();
+    let member = ui.members.entry("lead".into()).or_default();
+    member
+        .transcript
+        .extend((0..=u16::MAX).map(|_| Line::from("x")));
+    member.transcript.extend((0..40).map(|_| Line::from("y")));
+    member.transcript.push(Line::from("last output"));
+    ui.open(Panel::Agents);
+    testing::key(&mut ui, K::End, Mod::NONE);
+    let tail = render(&mut ui, 80, 16);
+    assert!(tail.contains("last output"), "{tail}");
+    testing::key(&mut ui, K::Home, Mod::NONE);
+    assert!(!render(&mut ui, 80, 16).contains("last output"));
+}
+
+#[test]
 fn page_up_immediately_leaves_follow_mode_and_keeps_the_position_as_output_arrives() {
     let mut ui = ui();
     ui.update("lead".into(), Update::Start("work".into()));

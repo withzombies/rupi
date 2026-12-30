@@ -30,13 +30,13 @@ impl Scroll {
         self.offset = self.offset.saturating_add_signed(lines);
     }
 
-    pub fn position(&mut self, maximum: usize) -> u16 {
+    pub fn position(&mut self, maximum: usize) -> usize {
         self.offset = if self.follow {
             maximum
         } else {
             self.offset.min(maximum)
         };
-        self.offset.min(u16::MAX as usize) as u16
+        self.offset
     }
 }
 

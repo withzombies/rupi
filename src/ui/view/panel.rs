@@ -20,7 +20,10 @@ fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut Scr
     let max = p
         .line_count(area.width.max(1))
         .saturating_sub(area.height as usize);
-    f.render_widget(p.scroll((scroll.position(max), 0)), area)
+    f.render_widget(
+        p.scroll((scroll.position(max).try_into().unwrap_or(u16::MAX), 0)),
+        area,
+    )
 }
 pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
     if ui.panel == Panel::Select {
@@ -287,13 +290,13 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
                 .map(|(name, m)| Line::from(format!("{} {name}", m.icon())))
                 .collect();
             choices(f, left, items, ui.index);
-            if let Some((name, m)) = ui.members.iter().nth(ui.index) {
+            if let Some((name, m)) = ui.members.iter_mut().nth(ui.index) {
                 let [status, transcript] = Layout::vertical([Length(1), Min(0)]).areas(right);
                 f.render_widget(
                     Line::from(format!("  {}", m.activity())).fg(MINT).bold(),
                     status,
                 );
-                let mut lines: Vec<_> = m.visible_lines(ui.thinking).collect();
+                let mut lines = m.live_lines(ui.thinking);
                 if let Some(shell) = m.shell() {
                     lines.push(
                         Line::from(format!(
@@ -303,7 +306,10 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
                         .fg(GOLD),
                     );
                 }
-                detail(f, transcript, lines, &mut ui.scroll)
+                let visible = m
+                    .transcript
+                    .viewport(ui.thinking, transcript, &mut ui.scroll, lines);
+                f.render_widget(visible, transcript)
             }
         }
         Panel::Select | Panel::Board => unreachable!(),
