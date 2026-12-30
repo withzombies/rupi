@@ -620,23 +620,8 @@ impl Agent {
                         } else {
                             "tool unavailable in this mode"
                         }))
-                    } else if stage == Stage::Assign
-                        && call.args["tasks"]
-                            .as_array()
-                            .is_some_and(|jobs| jobs.len() < self.workers.min(2))
-                    {
-                        Err(anyhow::anyhow!(
-                            "Launch at least {} workers together in one subagent call. Split implementation and tests or investigation and review.",
-                            self.workers.min(2)
-                        ))
-                    } else if run.lead()
-                        && !stage.launching()
-                        && call.name == "subagent"
-                        && run.board.has_steering()
-                    {
-                        Err(anyhow::anyhow!(
-                            "Skipped delegation due to user steering. Reconsider the pending request."
-                        ))
+                    } else if call.name == "subagent" {
+                        self.delegate(&run, stage, &call.args).await
                     } else if call.name == "finish_goal" {
                         if run.board.pool.pending() {
                             Err(anyhow::anyhow!(
@@ -805,12 +790,6 @@ impl Agent {
                 run.board.pool.wait_for_report(run.board).await;
                 Ok("Resumed. Check incoming reports and messages.".into())
             }
-            "subagent" => {
-                let jobs = serde_json::from_value(a["tasks"].clone()).map_err(|_| {
-                    anyhow::anyhow!("subagent requires a tasks array of objects with string fields name and task")
-                })?;
-                self.batch(run, jobs).await
-            }
             "post" => {
                 let to = a["to"].as_str().map(str::to_owned);
                 if let Some(t) = &to
@@ -935,11 +914,20 @@ impl Agent {
         self.observer.event(who, Event::WorkerFailed(&reason));
         format!("FAILED: {reason}")
     }
-    async fn batch(&self, run: &Run<'_>, jobs: Vec<Job>) -> Result<String> {
+    async fn delegate(&self, run: &Run<'_>, stage: Stage, args: &Value) -> Result<String> {
         ensure!(
-            !jobs.is_empty() && jobs.len() <= self.workers,
-            "expected 1 to {} tasks",
-            self.workers
+            stage.launching() || !run.board.has_steering(),
+            "Skipped delegation due to user steering. Reconsider the pending request."
+        );
+        let jobs: Vec<Job> = serde_json::from_value(args["tasks"].clone()).map_err(|_| {
+            anyhow::anyhow!(
+                "subagent requires a tasks array of objects with string fields name and task"
+            )
+        })?;
+        let minimum = stage.minimum_tasks(self.workers);
+        ensure!(
+            jobs.len() >= minimum,
+            "Launch at least {minimum} workers together in one subagent call. Split implementation and tests or investigation and review."
         );
         let mut names = HashSet::new();
         for j in &jobs {

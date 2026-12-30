@@ -18,6 +18,10 @@ impl Run<'_> {
         if stage.report() {
             return (access, vec![]);
         }
+        let delegate = |slots| self.delegation_tool(stage.minimum_tasks(agent.workers), slots);
+        if stage == Stage::Assign {
+            return (access, vec![delegate(agent.workers)]);
+        }
         let mut tools = self.available_tools(agent, access, workspace);
         match stage {
             Stage::Inspect => tools.retain(|tool| {
@@ -26,25 +30,38 @@ impl Run<'_> {
                     "ls" | "read" | "grep" | "find" | "git_status" | "git_diff"
                 )
             }),
-            Stage::Assign => {
-                tools.retain(|tool| tool.name == "subagent");
-                let tasks = &mut tools[0].schema["properties"]["tasks"];
-                tasks["minItems"] = json!(agent.workers.min(2));
-                tasks["maxItems"] = json!(agent.workers);
-            }
             Stage::FinishGoal => tools.retain(|tool| tool.name == "finish_goal"),
             Stage::Integrate => {
-                tools.retain(|tool| !matches!(tool.name.as_str(), "subagent" | "board" | "post"))
+                tools.retain(|tool| !matches!(tool.name.as_str(), "board" | "post"))
             }
-            Stage::Work
-                if self.lead()
-                    && (remaining == 1 || self.board.pool.active_count() >= agent.workers) =>
-            {
-                tools.retain(|tool| tool.name != "subagent");
+            Stage::Work if self.lead() && remaining > 1 => {
+                let available = self.board.pool.available(agent.workers);
+                if available > 0 {
+                    tools.push(delegate(available));
+                }
             }
             _ => (),
         }
         (access, tools)
+    }
+
+    fn delegation_tool(&self, min: usize, max: usize) -> Tool {
+        let string = json!({"type":"string"});
+        let task = json!({
+            "type":"object","properties":{"name":string,"task":string},
+            "required":["name","task"]
+        });
+        let description = if self.mode == Mode::Swarm {
+            "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
+        } else {
+            "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
+        };
+        Tool::new(
+            "subagent",
+            description,
+            json!({"tasks":{"type":"array","minItems":min,"maxItems":max,"items":task}}),
+            &["tasks"],
+        )
     }
 
     fn available_tools(&self, agent: &Agent, access: Access, workspace: &Workspace) -> Vec<Tool> {
@@ -78,21 +95,6 @@ impl Run<'_> {
                 ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
                     json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
             }
-            let task = json!({
-                "type":"object","properties":{"name":string,"task":string},
-                "required":["name","task"]
-            });
-            let description = if self.mode == Mode::Swarm {
-                "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
-            } else {
-                "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
-            };
-            ts.push(Tool::new(
-                "subagent",
-                description,
-                json!({"tasks":{"type":"array","minItems":1,"items":task}}),
-                &["tasks"],
-            ));
             if self.mode != Mode::Swarm && self.board.pool.pending() {
                 ts.push(Tool::new(
                     "wait_for_workers",

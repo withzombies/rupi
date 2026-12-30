@@ -269,14 +269,21 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
                 }
                 return Ok(say("verified"));
             }
+            let capacity = || {
+                let tool = r.tools.iter().find(|t| t.name == "subagent").unwrap();
+                let tasks = &tool.schema["properties"]["tasks"];
+                assert_eq!(tasks["minItems"], 1);
+                tasks["maxItems"].as_u64()
+            };
             if r.messages.len() == 1 {
+                assert_eq!(capacity(), Some(2));
                 return Ok(call(
                     "subagent",
                     json!({"tasks":[{"name":"first","task":"write"}]}),
                 ));
             }
             if !history.contains("lead.txt") {
-                assert!(has("subagent"));
+                assert_eq!(capacity(), Some(1));
                 assert!(history.contains("Started first"));
                 assert!(!history.contains("board(wait") && !history.contains("via post"));
                 return Ok(call("write", json!({"path":"lead.txt","content":"lead"})));

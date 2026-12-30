@@ -397,6 +397,11 @@ struct State {
     reports: Vec<String>,
     idle: HashMap<String, (Vec<Message>, usize)>,
 }
+impl State {
+    fn available(&self, limit: usize) -> usize {
+        limit.saturating_sub(self.active.len())
+    }
+}
 struct Activity {
     task: String,
     tool: String,
@@ -440,11 +445,11 @@ impl Pool {
     pub fn is_active(&self, name: &str) -> bool {
         self.state.lock().unwrap().active.contains_key(name)
     }
-    pub fn active_count(&self) -> usize {
-        self.state.lock().unwrap().active.len()
+    pub fn available(&self, limit: usize) -> usize {
+        self.state.lock().unwrap().available(limit)
     }
     pub fn active(&self) -> bool {
-        self.active_count() > 0
+        !self.state.lock().unwrap().active.is_empty()
     }
     pub fn status(&self) -> String {
         let state = self.state.lock().unwrap();
@@ -476,7 +481,7 @@ impl Pool {
     pub fn submit(&self, jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
         let mut state = self.state.lock().unwrap();
         ensure!(
-            state.active.len() + jobs.len() <= limit,
+            jobs.len() <= state.available(limit),
             "worker limit {limit}; wait for a report before launching more"
         );
         for job in &jobs {
