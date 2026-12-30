@@ -23,12 +23,22 @@ impl Agent {
                 2 => "two named workers".to_string(),
                 n => format!("2–{n} named workers"),
             };
+            let split = if access == Access::Read {
+                "Split the investigation into distinct questions. Combine the findings yourself."
+            } else {
+                "For coding, assign implementation and runnable tests in the existing project. Keep integration for yourself."
+            };
             format!(
-                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. For coding, assign implementation and runnable tests in the existing project. Keep integration for yourself."
+                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. {split}"
             )
         } else if !run.lead() && tools.is_empty() {
             format!(
                 "You are {}, a rupi worker on your last step. Report what changed, checks run, failures and unfinished work to the lead now.",
+                run.who
+            )
+        } else if !run.lead() && !has("write") {
+            format!(
+                "You are {}, a rupi worker. Investigate your assignment. Report findings, file locations and open questions to the lead.",
                 run.who
             )
         } else if !run.lead() {
@@ -40,7 +50,7 @@ impl Agent {
             if tools.is_empty() {
                 "You are rupi, the swarm lead. Give the final report now. State what was verified and any remaining failures or blockers.".into()
             } else {
-                "You are rupi, the swarm lead. Workers have finished. Use your last few steps to integrate, run checks and report the result.".into()
+                "You are rupi, the swarm lead. Workers have finished. Use your last few steps to integrate, verify and report the result.".into()
             }
         } else if run.mode == Mode::Swarm && !run.board.pool.active() {
             "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate and verify against the original request before reporting. Use subagent only for unfinished worker tasks.".into()
@@ -51,8 +61,10 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Confirm interfaces via post. Preserve the build and CLI. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Use post to settle shared decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify.{more}"
             )
+        } else if !has("write") {
+            "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
         } else {
             "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()
         };
@@ -78,6 +90,11 @@ impl Agent {
                 "Use bash for builds and checks ({}). Use $TMPDIR for private builds and write temporary tests at $TMPDIR/name. Avoid /tmp.",
                 self.workspace.network_scope()
             ));
+        } else if has("write") {
+            lines.push(
+                "Command execution unavailable. Verify edits with read and mention unrun tests."
+                    .into(),
+            );
         }
         if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
@@ -95,7 +112,7 @@ impl Agent {
             lines.push("Use web_search for external sources.".into());
         }
         match run.mode {
-            Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
+            Mode::Plan => lines.push("Plan only. Identify concrete changes and checks.".into()),
             Mode::Persistent if run.lead() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
             Mode::Swarm if tools.is_empty() => (),

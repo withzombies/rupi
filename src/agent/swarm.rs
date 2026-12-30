@@ -245,7 +245,7 @@ impl Pool {
         drop(state);
         self.launch.notify_one();
         Ok(format!(
-            "Started {}. {} Confirm the interface via post. Do your part. When waiting, use board(wait=120). Verify the integrated result yourself.",
+            "Started {}. {} Share new decisions via post. Do your part. When waiting, use board(wait=120). Verify the integrated result yourself.",
             names.join(", "),
             self.status()
         ))

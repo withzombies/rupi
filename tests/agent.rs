@@ -27,6 +27,11 @@ impl Model for Fake {
             panic!()
         };
         let first = first.lines().next().unwrap();
+        if first == "plan" || r.system.contains("Plan only") {
+            assert!(!r.system.contains("implement requested changes"));
+            assert!(!r.system.contains("write a working first part"));
+            assert!(r.system.contains("Plan only"));
+        }
         let result = match r
             .messages
             .iter()
@@ -541,6 +546,9 @@ impl Model for CheckPrompt {
         }
         if r.agent == "lead" && r.tools.len() == 1 && has("subagent") {
             assert!(sys.contains("swarm") && sys.contains("subagent"));
+            if sys.contains("read-only") {
+                assert!(!sys.contains("assign implementation"));
+            }
             return Ok(call(
                 "subagent",
                 json!({"tasks":[{"name":"dev","task":"check"},{"name":"qa","task":"test"}]}),
@@ -557,8 +565,15 @@ impl Model for CheckPrompt {
         }
         if has("write") {
             assert!(sys.contains("edit") && sys.contains("write"));
-        } else {
+            if !has("bash") {
+                assert!(sys.contains("execution unavailable"), "{sys}");
+            }
+        } else if has("read") {
             assert!(sys.to_lowercase().contains("read-only"));
+            assert!(
+                !sys.contains("write a working first part")
+                    && !sys.contains("implement requested changes")
+            );
         }
         if has("bash") {
             assert!(sys.contains("$TMPDIR") && sys.contains("/tmp"), "{sys}");
@@ -573,7 +588,7 @@ async fn short_prompt_tracks_role_mode_and_enabled_tools() {
     a.model = Arc::new(CheckPrompt);
     a.instructions = "TEST INSTRUCTIONS".into();
     for mode in [Mode::Chat, Mode::Swarm, Mode::Plan, Mode::Goal] {
-        for access in [Access::All, Access::Read] {
+        for access in [Access::All, Access::Write, Access::Read] {
             a.access = access;
             a.run(&mut Session::default(), "test", mode).await.unwrap();
         }
