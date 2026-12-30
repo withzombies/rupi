@@ -380,3 +380,45 @@ async fn a_recalled_message_can_be_edited_then_queued_again_without_changing_its
     assert_eq!(ui.last_prompt, "!example again");
     ui.cancel();
 }
+
+#[tokio::test]
+async fn an_invalid_resume_cannot_release_any_paused_prompt() {
+    let mut ui = testing::ui_with_model();
+    ui.restore_queue(vec![
+        ("first".into(), Mode::Chat),
+        ("second".into(), Mode::Chat),
+    ]);
+    ui.submit("/queue resume 2");
+    assert!(ui.queue.paused && !ui.busy(), "unexpectedly started a turn");
+    assert_eq!(ui.queue.items.len(), 2);
+    ui.start("manual", Mode::Chat);
+    ui.commands.set_live("/queue resume later");
+    key(&mut ui, K::Enter, Mod::NONE);
+    finish(&mut ui, "answer");
+    assert!(ui.queue.paused && !ui.busy());
+    assert_eq!(ui.queue.items.len(), 2);
+}
+
+#[tokio::test]
+async fn invalid_queue_commands_leave_running_followups_unchanged() {
+    let mut ui = testing::ui_with_model();
+    ui.start("initial", Mode::Chat);
+    ui.edit = editor("waiting");
+    key(&mut ui, K::Tab, Mod::NONE);
+    for command in [
+        "pause now",
+        "remove 1 more",
+        "edit 0 new",
+        "edit 1",
+        "save on 1",
+        "drop 1",
+    ] {
+        ui.commands.set_live(&format!("/queue {command}"));
+        key(&mut ui, K::Enter, Mod::NONE);
+        assert!(!ui.queue.save && !ui.queue.paused, "{command}");
+        assert_eq!(ui.queue.items[0].draft, "waiting");
+    }
+    finish(&mut ui, "answer");
+    assert_eq!(ui.last_prompt, "waiting");
+    ui.cancel();
+}

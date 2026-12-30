@@ -3,6 +3,7 @@
 //! Its contents never enter the active inbox or go through slash dispatch.
 use super::*;
 
+mod command;
 mod schedule;
 pub(super) use schedule::{Next, QueuedTurn, TurnQueue};
 
@@ -55,60 +56,48 @@ impl Ui {
         }
     }
     pub(super) fn queue_command(&mut self, arg: &str) {
-        let arg = arg.trim();
-        if matches!(arg, "save on" | "save off") {
-            if self.journal.is_none() {
-                self.note("Queue recovery requires session logging", GOLD);
+        use command::Action;
+        match command::parse(arg, self.queue.items.len()) {
+            Err(usage) => {
+                self.note(usage, GOLD);
                 return;
             }
-            self.queue.save = arg == "save on";
-            self.queue.dirty = true;
-            if self.sync_queue() {
-                let note = if self.queue.save {
-                    "Recovery on · plain text turns saved in the journal · turns with attachments or command results excluded"
-                } else {
-                    "Recovery off · old records remain in the journal"
-                };
-                self.note(note, GOLD);
-            }
-            return;
-        }
-        let (action, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
-        if action == "resume" {
-            self.resume_queued();
-            return;
-        }
-        if action == "pause" {
-            self.queue.pause();
-        } else if !action.is_empty() {
-            let rest = rest.trim();
-            let (number, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            let Some(index) = number
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .filter(|i| *i < self.queue.items.len())
-            else {
-                self.note("Use /queue edit N text or /queue remove N", GOLD);
-                return;
-            };
-            match action {
-                "remove" if text.is_empty() => {
-                    self.queue.items.remove(index);
-                }
-                "edit" if !text.trim().is_empty() => {
-                    self.queue.items[index].draft = self.pastes.fold(self.pastes.expand(text))
-                }
-                _ => {
-                    self.note("Use /queue edit N text or /queue remove N", GOLD);
+            Ok(Action::Save(enabled)) => {
+                if self.journal.is_none() {
+                    self.note("Queue recovery requires session logging", GOLD);
                     return;
                 }
+                self.queue.save = enabled;
+                self.queue.dirty = true;
+                if self.sync_queue() {
+                    let note = if self.queue.save {
+                        "Recovery on · plain text turns saved in the journal · turns with attachments or command results excluded"
+                    } else {
+                        "Recovery off · old records remain in the journal"
+                    };
+                    self.note(note, GOLD);
+                }
+                return;
             }
-            if self.queue.items.is_empty() {
-                self.queue.paused = false;
+            Ok(Action::Resume) => return self.resume_queued(),
+            Ok(Action::Pause) => self.queue.pause(),
+            Ok(Action::Remove(index)) => {
+                self.queue.items.remove(index);
+                if self.queue.items.is_empty() {
+                    self.queue.paused = false;
+                }
+                self.queue.notify();
             }
-            self.queue.notify();
+            Ok(Action::Edit(index, text)) => {
+                self.queue.items[index].draft = self.pastes.fold(self.pastes.expand(text));
+                self.queue.notify();
+            }
+            Ok(Action::Show) => (),
         }
+        self.show_queue();
+    }
+
+    fn show_queue(&mut self) {
         let mut lines = vec![];
         for (turn, _) in &self.queue.steering {
             lines.push(format!(
