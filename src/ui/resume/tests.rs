@@ -493,3 +493,36 @@ async fn tool_heavy_resume_suggests_reversible_compaction_below_the_context_warn
     assert_eq!(ui.edit.lines(), draft);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_later_paste_cannot_replace_a_correction_in_recovery_or_the_journal() -> Result<()> {
+    let literal = "keep [pasted 1 lines #1] as text";
+    let unsent = "unsubmitted draft ".repeat(200);
+    for delivered in [false, true] {
+        let (_root, mut ui, mut script) = testing::project()?;
+        ui.submit("/queue save on");
+        ui.submit("initial");
+        let first = script.next(&mut ui).await;
+        steer(&mut ui, literal);
+        ui.paste_text(&unsent);
+        if delivered {
+            first.answer("checking");
+            let second = script.next(&mut ui).await;
+            assert_eq!(second.users, ["initial", literal]);
+            second.answer("done");
+            script.finish(&mut ui, "done").await;
+        } else {
+            ui.cancel();
+            ui.tick().await;
+        }
+        let saved = ui.journal.as_ref().unwrap().load("latest")?;
+        let recovered = if delivered {
+            &saved.turns[0].steering[0]
+        } else {
+            &saved.waiting.as_ref().unwrap()[0].0
+        };
+        assert_eq!(recovered, literal, "delivered={delivered}");
+        assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), unsent);
+    }
+    Ok(())
+}

@@ -162,6 +162,14 @@ impl Ui {
         self.note(lines.join("\n"), LILAC);
     }
 
+    /// Capture exactly what the user sent, even if the draft includes a
+    /// literal marker that will be assigned to a different paste later.
+    fn followup(&mut self, message: String, mode: Mode) -> Turn {
+        let mut turn = Turn::new(self.pastes.fold(message), mode);
+        self.take_attachments(&mut turn);
+        turn
+    }
+
     pub(super) fn steer_turn(&mut self, draft: &str) {
         if !self.images.is_empty() {
             self.hint = "Tab queues images for the next turn".into();
@@ -180,10 +188,16 @@ impl Ui {
             .and_then(|lead| lead.send_tracked(&message, self.staged.clone().resolve()));
         match sent {
             Ok(receipt) => {
-                let mut turn = Turn::correction(draft, self.mode());
-                turn.staged = std::mem::take(&mut self.staged);
-                self.queue.steering.push((turn, receipt));
                 self.history.remember(&message, None);
+                // Recovered corrections stay read-only for planning turns.
+                // Other undelivered messages become ordinary chat.
+                let mode = if self.mode() == Mode::Plan {
+                    Mode::Plan
+                } else {
+                    Mode::Chat
+                };
+                let turn = self.followup(message, mode);
+                self.queue.steering.push((turn, receipt));
                 self.finish_submission();
                 self.note(format!("› {draft}"), MINT);
                 self.hint = "Queued for the lead".into();
@@ -206,9 +220,7 @@ impl Ui {
         } else {
             self.default_mode
         };
-        // Freeze literal paste markers before later drafts can reuse them.
-        let mut turn = Turn::new(self.pastes.fold(text.to_owned()), mode);
-        self.take_attachments(&mut turn);
+        let turn = self.followup(text.to_owned(), mode);
         self.queue.enqueue(turn);
         self.finish_submission();
     }

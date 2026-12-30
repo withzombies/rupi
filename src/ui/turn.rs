@@ -52,19 +52,6 @@ impl Turn {
         Self::with_purpose(draft.into(), Purpose::Prompt(mode))
     }
 
-    // Recovered corrections get an ordinary turn, never an automatic
-    // continuation. Keep the read-only boundary of a planning turn.
-    pub(super) fn correction(draft: &str, active: Mode) -> Self {
-        Self::new(
-            draft,
-            if active == Mode::Plan {
-                Mode::Plan
-            } else {
-                Mode::Chat
-            },
-        )
-    }
-
     pub(super) fn can_save(&self) -> bool {
         self.images.is_empty() && self.staged.len() == 0
     }
