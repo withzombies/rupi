@@ -201,6 +201,7 @@ impl Ui {
         self.settings.workspace.full_documents = false;
         self.session = Session::default();
         self.context = Default::default();
+        self.monitor = Default::default();
         self.clear_members();
         self.board = Default::default();
         self.meter = Meter::default()

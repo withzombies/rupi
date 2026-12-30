@@ -79,6 +79,7 @@ impl Scroll {
 /// so opening a question over a selection doesn't lose the original worker.
 #[derive(Default)]
 pub(super) struct Bookmark {
+    expanded: bool,
     panel: Panel,
     index: usize,
     worker: Option<String>,
@@ -89,6 +90,7 @@ pub(super) struct Bookmark {
 impl Ui {
     pub(super) fn bookmark(&mut self) -> Bookmark {
         Bookmark {
+            expanded: self.monitor.expanded,
             panel: self.panel,
             index: self.index,
             worker: if self.panel == Panel::Agents {
@@ -102,6 +104,7 @@ impl Ui {
     }
 
     pub(super) fn return_to(&mut self, saved: Bookmark) {
+        self.monitor.expanded = saved.expanded;
         self.panel = saved.panel;
         self.index = saved.index;
         self.scroll = saved.scroll;

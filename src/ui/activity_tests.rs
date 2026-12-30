@@ -106,3 +106,24 @@ fn paused_activity_counts_new_lines_and_posts_until_follow_resumes() {
         assert!(!render(&mut u, 110, 19).contains("1 new"));
     }
 }
+
+#[test]
+fn answering_an_approval_returns_to_the_expanded_transcript_on_a_phone() {
+    let mut u = ui();
+    u.update("dev".into(), Update::Start("assignment".into()));
+    u.update("dev".into(), Update::text("latest detail".into(), false));
+    u.open(Panel::Agents);
+    key(&mut u, K::Enter, Mod::NONE);
+    let mut decision = testing::approval(&mut u, "dev", "Run?");
+    key(&mut u, K::Esc, Mod::NONE);
+    assert!(!decision.try_recv().unwrap());
+    assert!(render(&mut u, 45, 18).contains("latest detail"));
+}
+
+#[test]
+fn clearing_the_session_releases_private_shell_previews() {
+    let mut u = ui();
+    u.monitor.jobs.text = "private output".into();
+    u.clear();
+    assert!(u.monitor.jobs.text.is_empty());
+}
