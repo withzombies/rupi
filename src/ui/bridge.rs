@@ -40,6 +40,17 @@ impl Update {
 pub(super) type Channel = UnboundedSender<(String, Update)>;
 pub(super) struct Bridge(pub Channel, pub sessions::Recorder);
 impl Bridge {
+    fn record<T>(&self, who: &str, result: Result<T>) -> Option<T> {
+        result
+            .inspect_err(|e| {
+                let _ = self.0.send((
+                    who.into(),
+                    Update::Note(format!("Session write failed: {e:#}")),
+                ));
+            })
+            .ok()
+    }
+
     async fn input<T>(&self, who: &str, (mut p, rx): (Prompt, oneshot::Receiver<T>)) -> Option<T> {
         p.title = format!("{who}  ·  {}", p.title);
         self.0.send((who.into(), Update::Input(p))).ok()?;
@@ -48,6 +59,9 @@ impl Bridge {
 }
 #[async_trait::async_trait]
 impl Observer for Bridge {
+    fn phase(&self, who: &str, phase: RunPhase) {
+        self.record(who, self.1.phase(who, phase));
+    }
     fn lead_input(&self, input: LeadInput) {
         let _ = self.0.send(("lead".into(), Update::Lead(input)));
     }
@@ -55,16 +69,7 @@ impl Observer for Bridge {
         self.1.shell_boundary(who, call, phase).await;
     }
     fn event(&self, who: &str, event: Event<'_>) {
-        let recap = match self.1.observe(who, &event) {
-            Ok(summary) => summary,
-            Err(e) => {
-                let _ = self.0.send((
-                    who.into(),
-                    Update::Note(format!("Session write failed: {e:#}")),
-                ));
-                None
-            }
-        };
+        let recap = self.record(who, self.1.observe(who, &event)).flatten();
         let u = match event {
             Event::Shell(control) => Update::Shell(control),
             Event::Swarm(input) => Update::Swarm(input),

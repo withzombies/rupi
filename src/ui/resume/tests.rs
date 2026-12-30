@@ -275,6 +275,64 @@ async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits(
 }
 
 #[tokio::test]
+async fn an_outside_reader_can_distinguish_inference_worker_wait_and_report_receipt() -> Result<()>
+{
+    let (_root, mut ui, mut model) = testing::project()?;
+    let details = |ui: &Ui| -> Result<String> {
+        let saved = ui.journal.as_ref().unwrap().load("latest")?;
+        Ok(saved.turns[0]
+            .details()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"))
+    };
+    ui.submit("check the project");
+    let first = model.next(&mut ui).await;
+    assert!(details(&ui)?.contains("lead · model request started"));
+    first.call(
+        "subagent",
+        serde_json::json!({
+            "tasks":[{"name":"qa","task":"PRIVATE assignment"}]
+        }),
+    );
+    let a = model.next(&mut ui).await;
+    let b = model.next(&mut ui).await;
+    let (lead, worker) = if a.agent == "lead" { (a, b) } else { (b, a) };
+    assert_eq!(worker.agent, "qa");
+    assert!(details(&ui)?.contains("qa · worker started"));
+    lead.call("wait_for_workers", serde_json::json!({}));
+    model
+        .pump_until(&mut ui, |ui| {
+            ui.members["lead"].state().contains("wait_for_workers")
+        })
+        .await;
+    let waiting = details(&ui)?;
+    assert!(waiting.contains("lead · waiting for workers"), "{waiting}");
+    worker.answer("PRIVATE report");
+    let integrated = model.next(&mut ui).await;
+    assert!(
+        integrated
+            .users
+            .iter()
+            .any(|s| s.contains("PRIVATE report"))
+    );
+    let ready = details(&ui)?;
+    assert!(
+        ready.contains("qa · worker finished") && ready.contains("lead · received 1 worker report"),
+        "{ready}"
+    );
+    assert!(!ready.contains("PRIVATE"), "{ready}");
+    ui.cancel();
+    let saved = ui.journal.as_ref().unwrap().load("latest")?;
+    let state = format!("{:?}", saved.state.messages);
+    assert!(
+        !state.contains("PRIVATE") && !state.contains("worker finished"),
+        "{state}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_interruption_before_any_action_recovers_only_the_draft() -> Result<()> {
     for (current, explicit) in [(Mode::Goal, false), (Mode::Chat, false), (Mode::Chat, true)] {
         let (_root, mut ui, mut model) = testing::project()?;

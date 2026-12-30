@@ -240,6 +240,7 @@ pub(crate) async fn infer(
     };
     let thinking = |s: &str| observer.event(agent, Event::Thinking(s));
     let progress = |p: ToolProgress<'_>| observer.event(agent, Event::Preparing(p));
+    observer.phase(agent, RunPhase::ModelRequest);
     let reply = model
         .complete(Request {
             agent,

@@ -127,9 +127,12 @@ impl Board {
     }
     /// Stop launching work and let active writers finish their own budgets.
     /// This future lives inside the turn, so cancellation still drops every job.
-    async fn join_workers(&self) {
+    async fn join_workers(&self, observer: &dyn Observer) {
         self.finishing.store(true, Ordering::Release);
         self.wake.notify_waiters();
+        if self.pool.active() {
+            observer.phase("lead", RunPhase::WaitingForWorkers);
+        }
         loop {
             let wake = self.wake.notified();
             if !self.pool.active() {
@@ -378,7 +381,7 @@ impl Agent {
                             Event::Next("Waiting for final worker reports before integration."),
                         );
                     }
-                    run.board.join_workers().await;
+                    run.board.join_workers(&*self.observer).await;
                 }
                 if run.mode == Mode::Swarm {
                     // Once only the final report remains there is no step
@@ -409,7 +412,7 @@ impl Agent {
                 }
                 if run.lead() {
                     if remaining == 1 && run.mode != Mode::Swarm && run.board.pool.active() {
-                        run.board.join_workers().await;
+                        run.board.join_workers(&*self.observer).await;
                     }
                     run.board.append_shell_results(history);
                     run.board
@@ -417,9 +420,10 @@ impl Agent {
                         .await;
                     // A worker can finish while a steering command is running.
                     if run.mode != Mode::Swarm
-                        && let Some(reports) = run.board.pool.take_reports()
+                        && let Some((count, reports)) = run.board.pool.take_reports()
                     {
                         history.push(Message::User(format!("[Worker reports]\n{reports}")));
+                        self.observer.phase(who, RunPhase::WorkerReports(count));
                     }
                 }
                 if stage.report() && (!run.lead() || final_swarm_report) {
@@ -486,7 +490,10 @@ impl Agent {
                         continue;
                     }
                     if run.lead() && run.mode != Mode::Swarm && run.board.pool.pending() {
-                        run.board.pool.wait_for_report(run.board).await;
+                        run.board
+                            .pool
+                            .wait_for_report(run.board, &*self.observer)
+                            .await;
                         continue;
                     }
                     if run.lead() && run.mode == Mode::Goal {

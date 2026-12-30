@@ -55,7 +55,10 @@ impl Agent {
                     .await
             }
             "wait_for_workers" => {
-                run.board.pool.wait_for_report(run.board).await;
+                run.board
+                    .pool
+                    .wait_for_report(run.board, &*self.observer)
+                    .await;
                 Ok("Resumed. Check incoming reports and messages.".into())
             }
             "post" => {

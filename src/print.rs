@@ -55,6 +55,11 @@ impl Model for VerboseModel {
 
 #[async_trait::async_trait]
 impl Observer for Print {
+    fn phase(&self, who: &str, phase: RunPhase) {
+        if let Err(e) = self.progress.recorder.phase(who, phase) {
+            eprintln!("Session write failed: {e:#}");
+        }
+    }
     async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
         if self.progress.verbose || self.progress.recorder.recording() {
             self.progress

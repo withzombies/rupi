@@ -530,7 +530,8 @@ impl Pool {
         let state = self.state.lock().unwrap();
         !state.active.is_empty() || !state.reports.is_empty()
     }
-    pub async fn wait_for_report(&self, board: &Board) {
+    pub async fn wait_for_report(&self, board: &Board, observer: &dyn Observer) {
+        let mut announced = false;
         loop {
             let wake = board.wake.notified();
             let ready = {
@@ -540,6 +541,10 @@ impl Pool {
             if ready {
                 return;
             }
+            if !announced {
+                observer.phase("lead", RunPhase::WaitingForWorkers);
+                announced = true;
+            }
             tokio::select! {
                 _ = wake => (),
                 _ = board.steering() => return,
@@ -547,19 +552,20 @@ impl Pool {
             }
         }
     }
-    pub fn take_reports(&self) -> Option<String> {
+    pub fn take_reports(&self) -> Option<(usize, String)> {
         let mut state = self.state.lock().unwrap();
         if state.reports.is_empty() {
             return None;
         }
         let mut reports = std::mem::take(&mut state.reports);
+        let count = reports.len();
         if !state.active.is_empty() {
             let active = state.active.keys().cloned().collect::<Vec<_>>().join(", ");
             reports.push(format!(
                 "Still running: {active}. More reports will arrive automatically."
             ));
         }
-        Some(reports.join("\n"))
+        Some((count, reports.join("\n")))
     }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
@@ -675,6 +681,10 @@ pub(super) struct InferenceEvents<'a> {
     pub launching: bool,
 }
 impl Observer for InferenceEvents<'_> {
+    fn phase(&self, who: &str, phase: RunPhase) {
+        self.observer.phase(who, phase);
+    }
+
     fn event(&self, who: &str, event: Event<'_>) {
         // Launch is a tool-only exchange. The UI shows actual inspections
         // and assignments, never provisional text from a discarded reply.

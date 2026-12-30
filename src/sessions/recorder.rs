@@ -49,6 +49,30 @@ impl Recorder {
         self.log.strong_count() != 0
     }
 
+    pub fn phase(&self, who: &str, phase: rupi::RunPhase) -> Result<()> {
+        use rupi::RunPhase;
+        let Some(log) = self.log.upgrade() else {
+            return Ok(());
+        };
+        let mut log = log.lock().unwrap();
+        match phase {
+            RunPhase::ModelRequest => {
+                log.notice(who, Checkpoint::Activity, "model request started")
+            }
+            RunPhase::WaitingForWorkers => {
+                log.notice(who, Checkpoint::Activity, "waiting for workers")
+            }
+            RunPhase::WorkerReports(count) => {
+                let noun = if count == 1 { "report" } else { "reports" };
+                log.notice(
+                    who,
+                    Checkpoint::Worker,
+                    &format!("received {count} worker {noun}"),
+                )
+            }
+        }
+    }
+
     pub async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
         let key = (who.to_owned(), call.id.clone());
         // Keep the action registered while the blocking scan is pending.

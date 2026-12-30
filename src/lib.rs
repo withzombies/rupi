@@ -254,8 +254,21 @@ pub enum ShellPhase {
     After,
 }
 
+/// Process transitions that do not contain model or tool content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPhase {
+    /// Includes time spent waiting for a model slot or an endpoint retry.
+    ModelRequest,
+    #[cfg(feature = "coding")]
+    WaitingForWorkers,
+    /// Ordinary delegation reports included in the lead's next step.
+    #[cfg(feature = "coding")]
+    WorkerReports(usize),
+}
+
 #[async_trait::async_trait]
 pub trait Observer: Send + Sync {
+    fn phase(&self, _agent: &str, _phase: RunPhase) {}
     /// Called once per coding turn, before the first model request.
     #[cfg(feature = "coding")]
     fn lead_input(&self, _input: LeadInput) {}
