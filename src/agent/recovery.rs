@@ -19,11 +19,15 @@ pub(super) enum Decision {
 }
 
 impl Recovery {
-    pub fn options(&mut self, mode: Mode, require_tool: bool, inspecting: bool) -> StepOptions {
-        let cap = if inspecting { 1024 } else { 2048 };
+    pub fn options(&mut self, mode: Mode, stage: Stage) -> StepOptions {
+        let cap = match stage {
+            Stage::Inspect => Some(1024),
+            Stage::Assign | Stage::FinishGoal => Some(2048),
+            _ => None,
+        };
         StepOptions {
-            require_tool,
-            max_tokens: require_tool.then_some(if self.truncated { cap * 2 } else { cap }),
+            require_tool: cap.is_some(),
+            max_tokens: cap.map(|n| if self.truncated { n * 2 } else { n }),
             prefer_direct: std::mem::take(&mut self.direct)
                 || (mode == Mode::Plan && !self.invalid),
         }
@@ -32,7 +36,7 @@ impl Recovery {
     pub fn accept(
         &mut self,
         result: Result<Reply>,
-        inspecting: bool,
+        stage: Stage,
         remaining: usize,
     ) -> Result<Decision> {
         let can_retry = remaining > 1;
@@ -46,7 +50,7 @@ impl Recovery {
             }
             Err(e)
                 if e.is::<http::OutputLimit>()
-                    && inspecting
+                    && stage == Stage::Inspect
                     && (self.truncated || remaining == 3) =>
             {
                 *self = Self::default();

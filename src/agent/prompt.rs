@@ -6,13 +6,13 @@ impl Agent {
         &self,
         run: &Run<'_>,
         tools: &[Tool],
-        launching: bool,
+        stage: Stage,
         access: Access,
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
-        let role = if launching && has("read") {
+        let role = if stage == Stage::Inspect {
             "You are rupi, the swarm lead. This step is for inspection only. Use one batch of up to four targeted reads to check the code, interfaces and build. Worker assignment comes next.".to_owned()
-        } else if launching {
+        } else if stage == Stage::Assign {
             let abilities = match access {
                 Access::Read => "inspect and report (read-only)",
                 Access::Write => "inspect, write and edit files",
@@ -33,13 +33,13 @@ impl Agent {
             format!(
                 "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. {split}"
             )
-        } else if run.lead() && run.mode == Mode::Plan && tools.is_empty() {
+        } else if run.lead() && run.mode == Mode::Plan && stage.report() {
             "You are rupi. Give your plan now. State any assumptions you could not check.".into()
-        } else if tools.len() == 1 && has("finish_goal") {
+        } else if stage == Stage::FinishGoal {
             "You are rupi. This is the final step. Report only verified results.".into()
-        } else if run.lead() && run.mode == Mode::Persistent && tools.is_empty() {
+        } else if run.lead() && run.mode == Mode::Persistent && stage.report() {
             "You are rupi. Report the changes, checks and unfinished work. No more actions are available this turn.".into()
-        } else if !run.lead() && tools.is_empty() {
+        } else if !run.lead() && stage.report() {
             format!(
                 "You are {}, a rupi worker on your last step. Report what changed, checks run, failures and unfinished work to the lead now.",
                 run.who
@@ -55,7 +55,7 @@ impl Agent {
                 run.who
             )
         } else if run.mode == Mode::Swarm && run.board.finishing() {
-            if tools.is_empty() {
+            if stage.report() {
                 "You are rupi, the swarm lead. Give the final report now. State what was verified and any remaining failures or blockers.".into()
             } else {
                 "You are rupi, the swarm lead. Workers have finished. Integrate, check for regressions and report verified results in your last few steps.".into()
@@ -93,7 +93,7 @@ impl Agent {
         }
         if has("write") {
             lines.push("Inspect with read, grep, find and ls. Start early. Prefer write for new files and edit for changes.".into());
-        } else if has("read") && !launching {
+        } else if has("read") && !stage.launching() {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("git_status") {
@@ -143,10 +143,10 @@ impl Agent {
         }
         match run.mode {
             Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),
-            Mode::Persistent if run.lead() && !tools.is_empty() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
-            Mode::Goal if tools.len() == 1 && has("finish_goal") => lines.push("Call finish_goal now. Use complete only with evidence. Otherwise use blocked and explain what remains.".into()),
+            Mode::Persistent if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
+            Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete only with evidence. Otherwise use blocked and explain what remains.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
-            Mode::Swarm if tools.is_empty() => (),
+            Mode::Swarm if stage.report() => (),
             Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
             Mode::Swarm if !run.lead() => lines.push("Post interface decisions and blockers to affected peers. Updates arrive automatically. Report as soon as your part is done.".into()),
             _ => (),
@@ -165,5 +165,4 @@ impl Agent {
 }
 
 #[cfg(all(test, unix))]
-#[cfg(test)]
 mod tests;

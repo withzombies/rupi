@@ -3,7 +3,9 @@ mod ownership;
 mod prompt;
 mod recovery;
 mod review;
+mod stage;
 mod swarm;
+mod toolset;
 use crate::{
     tools::{Workspace, clip, field},
     *,
@@ -12,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, future::BoxFuture};
 use serde::Deserialize;
 use serde_json::json;
+use stage::Stage;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -204,101 +207,6 @@ impl Run<'_> {
     fn lead(&self) -> bool {
         self.who == "lead"
     }
-    fn tools(&self, access: Access, workspace: &Workspace) -> Vec<Tool> {
-        let mut ts = tools::definitions_for(
-            self.mode != Mode::Plan && access != Access::Read,
-            workspace.bash_limits(),
-        );
-        if self.board.jobs.logging() {
-            ts.push(Tool::new("shell_log","Read 8 KiB from a retained command log. Use query for literal search, offset for a zero-based byte position. Omit id to list logs.",json!({"id":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&[]));
-        }
-        if workspace.git_root() {
-            ts.push(Tool::new(
-                "git_status",
-                "Local changes. INDEX means staged and WT means working tree. Excludes submodules.",
-                json!({}),
-                &[],
-            ));
-            ts.push(Tool::new(
-                "git_diff",
-                "Inspect local tracked changes. Set staged=true for the index against HEAD.",
-                json!({"staged":{"type":"boolean"}}),
-                &[],
-            ));
-        }
-        if access == Access::Write {
-            ts.retain(|t| t.name != "bash");
-        }
-        let string = json!({"type":"string"});
-        if self.lead() {
-            if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
-                bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify the lead when done. Do not use a trailing &."});
-            }
-            if !self.board.jobs.is_empty() {
-                ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
-                    json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
-            }
-            let task = json!({
-                "type":"object","properties":{"name":string,"task":string},
-                "required":["name","task"]
-            });
-            let description = if self.mode == Mode::Swarm {
-                "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
-            } else {
-                "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
-            };
-            ts.push(Tool::new(
-                "subagent",
-                description,
-                json!({"tasks":{"type":"array","minItems":1,"items":task}}),
-                &["tasks"],
-            ));
-            if self.mode != Mode::Swarm && self.board.pool.pending() {
-                ts.push(Tool::new(
-                    "wait_for_workers",
-                    "Yield until any worker finishes or new input arrives. Reports arrive automatically before your next step.",
-                    json!({}), &[],
-                ));
-            }
-            ts.push(Tool::new(
-                "update_plan","Track multi-step work. Send the full ordered list with at most one step in progress.",
-                json!({"plan":{"type":"array","items":{
-                    "type":"object","properties":{"step":string,"status":{"type":"string","enum":["pending","in_progress","completed"]}},
-                    "required":["step","status"]
-                }}}),&["plan"]
-            ));
-            if self.mode == Mode::Goal {
-                ts.push(Tool::new(
-                    "finish_goal",
-                    "Call alone when verified or blocked. Give a summary and concrete evidence or blocker.",
-                    json!({
-                        "status":{"type":"string","enum":["complete","blocked"]},
-                        "summary":string,"evidence":string
-                    }),
-                    &["status","summary","evidence"],
-                ));
-            }
-        }
-        if self.mode == Mode::Swarm {
-            ts.push(Tool::new(
-                "post",
-                "Post to the swarm. Omit to for broadcast, or specify a member name.",
-                json!({"to":string,"message":string}),
-                &["message"],
-            ));
-            ts.push(Tool::new(
-                "board",
-                if self.lead() {
-                    "Read worker activity and new posts. Use wait=120 to yield until the next update (up to 120 seconds)."
-                } else {
-                    "Read new posts, recent direct messages and team activity. Optionally wait up to 30 seconds for a dependency."
-                },
-                json!({"wait":{"type":"number"}}),
-                &[],
-            ));
-        }
-        ts
-    }
 }
 impl Agent {
     pub fn new(model: Arc<dyn Model>, workspace: Workspace) -> Self {
@@ -483,22 +391,7 @@ impl Agent {
             let who = run.who;
             let mut files = self.workspace.clone();
             let mut reviewer = review::Reviewer::for_run(self, &run, objective);
-            let mut launching = run.mode == Mode::Swarm && run.lead();
-            let mut inspecting = false;
-            if launching && self.max_steps >= 3 {
-                let ws = files.clone();
-                let names = tokio::task::spawn_blocking(move || ws.overview())
-                    .await?
-                    .unwrap_or_default();
-                if !names.is_empty() {
-                    // Keep repository-derived data out of the system prompt.
-                    history.push(Message::User(format!(
-                        "[Workspace file names, for reference] {}",
-                        json!(names)
-                    )));
-                    inspecting = true;
-                }
-            }
+            let mut stage = Stage::opening(self, &run, history).await?;
             let mut uncoordinated = 0;
             let mut quiet_polls = 0;
             let mut inspections = 0;
@@ -507,19 +400,10 @@ impl Agent {
             let mut recovery = recovery::Recovery::default();
             let mut retried_launch = false;
             let mut retried_assignment = false;
-            let integration_steps = (self.max_steps / 8).clamp(1, 6);
-            for step in 0..self.max_steps {
-                let remaining = self.max_steps - step;
-                // An empty or truncated reply can use up the inspection step.
-                // Always leave room to join a team before submitting it.
-                ensure!(
-                    !launching || remaining >= 2,
-                    "Too few steps left to launch workers and collect reports. Increase --max-steps."
-                );
-                let integrating = run.mode == Mode::Swarm
-                    && run.lead()
-                    && !launching
-                    && remaining <= integration_steps;
+            for remaining in (1..=self.max_steps).rev() {
+                stage = stage.with_budget(&run, remaining, self.max_steps)?;
+                let integrating = stage.integrating();
+                let final_swarm_report = stage == Stage::SwarmReport;
                 if integrating && !run.board.finishing() {
                     if run.board.pool.active() {
                         self.observer.event(
@@ -532,7 +416,7 @@ impl Agent {
                 if run.mode == Mode::Swarm {
                     // Once only the final report remains there is no step
                     // available for another correction. Deliver queued posts.
-                    run.board.deliver(self, integrating && remaining == 1);
+                    run.board.deliver(self, final_swarm_report);
                     // A lead repeatedly requesting empty polls is waiting,
                     // not doing work. Park *between* calls without another
                     // inference. Any worker report or user post wakes it.
@@ -571,79 +455,23 @@ impl Agent {
                         history.push(Message::User(format!("[Worker reports]\n{reports}")));
                     }
                 }
-                let access = if run.mode == Mode::Plan {
-                    Access::Read
-                } else {
-                    self.current_access()
-                };
-                let mut tools = run.tools(access, &files);
-                if self.observer.can_ask() {
-                    tools.push(Tool::new(
-                    "ask_user",
-                    "Ask the user when a decision is needed. Optionally suggest a few answers.",
-                    json!({"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}),
-                    &["question"]
-                ));
-                }
-                if self.search.is_some() {
-                    tools.push(Tool::new(
-                    "web_search",
-                    "Search the public web. Keep private data out of queries. Cite relevant URLs. Limit 1–10.",
-                    json!({"query":{"type":"string"},"limit":{"type":"number"}}),
-                    &["query"],
-                ));
-                }
-                // Existing projects get one inspection, then delegation. The
-                // lead regains its own coding tools as soon as the team starts.
-                let inspect = inspecting && remaining >= 3;
-                let final_goal = remaining == 1 && run.lead() && run.mode == Mode::Goal;
-                if final_goal {
-                    tools.retain(|tool| tool.name == "finish_goal");
-                } else if remaining == 1
-                    && (!run.lead() || matches!(run.mode, Mode::Plan | Mode::Persistent))
-                {
-                    // A last tool call would leave no opportunity to report
-                    // its result to the lead or to the user.
-                    tools.clear();
-                } else if inspect {
-                    tools.retain(|tool| {
-                        matches!(
-                            tool.name.as_str(),
-                            "ls" | "read" | "grep" | "find" | "git_status" | "git_diff"
-                        )
-                    });
-                } else if launching {
-                    tools.retain(|tool| tool.name == "subagent");
-                    let tasks = &mut tools[0].schema["properties"]["tasks"];
-                    tasks["minItems"] = json!(self.workers.min(2));
-                    tasks["maxItems"] = json!(self.workers);
-                } else if integrating {
-                    tools.retain(|t| {
-                        remaining > 1 && !matches!(t.name.as_str(), "subagent" | "board" | "post")
-                    });
-                } else if run.lead()
-                    && (remaining == 1 || run.board.pool.active_count() >= self.workers)
-                {
-                    // Don't have the model queue duplicate work against a full roster.
-                    tools.retain(|t| t.name != "subagent");
-                }
+                let (access, tools) = run.toolset(self, &files, stage, remaining);
                 if run.mode == Mode::Swarm && !run.lead() {
                     run.board.pool.activity(who, None);
                 }
-                if tools.is_empty() && remaining == 1 && (!run.lead() || run.mode == Mode::Swarm) {
+                if stage.report() && (!run.lead() || final_swarm_report) {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
-                let system = self.prompt(&run, &tools, launching, access);
-                let options = recovery.options(run.mode, launching || final_goal, inspect);
+                let system = self.prompt(&run, &tools, stage, access);
+                let options = recovery.options(run.mode, stage);
                 let events = swarm::InferenceEvents {
                     pool: &run.board.pool,
                     observer: &*self.observer,
-                    launching,
+                    launching: stage.launching(),
                 };
-                let final_swarm_report = integrating && remaining == 1;
                 let report = if final_swarm_report {
                     run.board.progress.lock().unwrap().report_input(history)
-                } else if tools.is_empty() {
+                } else if stage.report() {
                     run.progress.as_ref().and_then(|p| p.report_input(history))
                 } else {
                     None
@@ -674,7 +502,7 @@ impl Agent {
                 } else {
                     result
                 };
-                let mut reply = match recovery.accept(result, inspect, remaining)? {
+                let mut reply = match recovery.accept(result, stage, remaining)? {
                     recovery::Decision::Ready(reply) => reply,
                     recovery::Decision::Retry { notice, prompt } => {
                         self.observer.event(who, Event::Next(&notice));
@@ -682,7 +510,7 @@ impl Agent {
                         continue;
                     }
                     recovery::Decision::Delegate => {
-                        inspecting = false;
+                        stage = Stage::Assign;
                         self.observer.event(
                             who,
                             Event::Next(
@@ -697,14 +525,11 @@ impl Agent {
                     tools::normalize_inspection_keys(call);
                     normalize_assignment(call);
                 }
-                // A failed inference is not the inspection round. Retry with
-                // read tools still available before switching to delegation.
-                inspecting = false;
                 // Some servers accept a forced tool choice but return prose
                 // or calls from the previous tool set.
                 // Replaying an inspection-time claim that workers are unavailable
                 // can trap the model in a loop after its tool set changes.
-                if launching && !inspect && !reply.calls.iter().any(|c| c.name == "subagent") {
+                if stage == Stage::Assign && !reply.calls.iter().any(|c| c.name == "subagent") {
                     ensure!(
                         !retried_launch && remaining > 2,
                         "Swarm launch failed. The model did not call subagent. No workers started."
@@ -715,8 +540,9 @@ impl Agent {
                         Event::Next("No assignments received. Retrying swarm launch once."),
                     );
                 }
-                if launching && reply.calls.is_empty() {
-                    let next = if inspect {
+                if stage.launching() && reply.calls.is_empty() {
+                    let next = if stage == Stage::Inspect {
+                        stage = Stage::Assign;
                         LAUNCH
                     } else {
                         "[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs."
@@ -789,13 +615,12 @@ impl Agent {
                     }
                     self.observer.event(who, Event::Tool(call));
                     let outcome = if !tools.iter().any(|t| t.name == call.name) {
-                        Err(anyhow::anyhow!(if launching {
+                        Err(anyhow::anyhow!(if stage.launching() {
                             LAUNCH
                         } else {
                             "tool unavailable in this mode"
                         }))
-                    } else if launching
-                        && !inspect
+                    } else if stage == Stage::Assign
                         && call.args["tasks"]
                             .as_array()
                             .is_some_and(|jobs| jobs.len() < self.workers.min(2))
@@ -805,7 +630,7 @@ impl Agent {
                             self.workers.min(2)
                         ))
                     } else if run.lead()
-                        && !launching
+                        && !stage.launching()
                         && call.name == "subagent"
                         && run.board.has_steering()
                     {
@@ -827,7 +652,7 @@ impl Agent {
                     if call.name == "subagent" && outcome.is_ok() {
                         // A follow-up may put any former writer back to work.
                         run.handoffs.clear();
-                        launching = false
+                        stage = Stage::Work;
                     }
                     let mut result = ToolResult::from_call(call, outcome);
                     result.content = clip(result.content);
@@ -860,8 +685,7 @@ impl Agent {
                 }
                 // A model that just recovered from a stale tool choice can
                 // still need one correction to its first assignment batch.
-                if launching
-                    && !inspect
+                if stage == Stage::Assign
                     && let Some(rejected) = results.iter().find(|r| r.name == "subagent")
                 {
                     ensure!(
@@ -881,7 +705,8 @@ impl Agent {
                     quiet_polls = if empty_poll { quiet_polls + 1 } else { 0 };
                 }
                 history.push(Message::Results(results));
-                if inspect {
+                if stage == Stage::Inspect {
+                    stage = Stage::Assign;
                     history.push(Message::User(LAUNCH.into()));
                 }
                 if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {
