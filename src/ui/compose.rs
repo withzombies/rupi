@@ -285,6 +285,43 @@ mod tests {
         assert_eq!(u.edit.lines(), [""]);
     }
     #[test]
+    fn short_paste_keeps_indentation_and_final_newline_on_submit() {
+        let mut u = ui();
+        u.paste_text("    line one\r\n\tline two\r\n");
+        let draft = u.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+        u.submit(&draft);
+        // No model is selected, so the exact submitted prompt is restored.
+        assert_eq!(u.edit.lines().join("\n"), "    line one\n\tline two\n");
+    }
+
+    #[test]
+    fn recalled_text_cannot_expand_a_marker_from_a_different_paste() {
+        let mut u = ui();
+        let draft = "important draft\n".repeat(220);
+        u.paste_text(&draft);
+        let marker = u.edit.lines()[0].clone();
+        let literal = format!("Documentation says {marker}");
+        u.history.push(&literal);
+        u.key(KeyEvent::new(K::Up, Mod::NONE));
+        assert_eq!(u.pastes.expand(&u.edit.lines().join("\n")), literal);
+        u.key(KeyEvent::new(K::Down, Mod::NONE));
+        assert_eq!(u.edit.lines(), [marker]);
+        assert_eq!(u.pastes.expand(&u.edit.lines().join("\n")), draft);
+    }
+
+    #[test]
+    fn large_saved_prompts_fold_on_search_and_survive_a_model_change() {
+        let mut u = ui();
+        let prior = "  prior λ\n".repeat(1800);
+        u.history.push(&prior);
+        u.open(Panel::History);
+        u.key(KeyEvent::new(K::Enter, Mod::NONE));
+        assert_eq!(u.edit.lines().len(), 1);
+        u.clear();
+        assert_eq!(u.pastes.expand(&u.edit.lines().join("\n")), prior);
+    }
+
+    #[test]
     fn picker_copy_and_kill_undo_preserve_the_whole_message() {
         let mut u = ui();
         let long = "λ word\n".repeat(80);

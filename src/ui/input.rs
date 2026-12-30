@@ -39,6 +39,9 @@ impl History {
         self.at = None;
         self.draft.clear()
     }
+    pub fn browsing(&self) -> bool {
+        self.at.is_some()
+    }
     pub fn recall(&mut self, up: bool, current: String) -> String {
         if self.items.is_empty() {
             return current;

@@ -55,7 +55,7 @@ impl Ui {
                 self.last_answer = clean(answer);
                 self.last_prompt = t.prompt.clone();
             } else if i + 1 == len {
-                self.edit = editor(&clean(&t.prompt));
+                self.edit = self.pastes.recall(&clean(&t.prompt));
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);

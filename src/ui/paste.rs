@@ -17,6 +17,9 @@ impl Pastes {
         if text.len() <= THRESHOLD && !text.contains("[pasted ") {
             return text;
         }
+        if let Some((marker, _)) = self.bodies.iter().find(|(_, body)| **body == text) {
+            return marker.clone();
+        }
         self.seq += 1;
         let lines = 1 + text.matches('\n').count();
         let marker = format!("[pasted {lines} lines #{}]", self.seq);
@@ -44,12 +47,20 @@ impl Pastes {
         out.push_str(rest);
         out
     }
-    pub fn recall(&self, text: &str) -> TextArea<'static> {
+    /// History contains expanded text. A marker in it is always literal,
+    /// even if the current editor happens to know a marker with that name.
+    pub fn recall(&mut self, text: &str) -> TextArea<'static> {
+        if text.contains("[pasted ") {
+            return editor(&self.fold(text.to_owned()));
+        }
         let mut draft = text.to_owned();
         for (marker, body) in &self.bodies {
             if body.len() > THRESHOLD && draft.contains(body) {
                 draft = draft.replace(body, marker);
             }
+        }
+        if draft.len() > THRESHOLD {
+            return editor(&self.fold(text.to_owned()));
         }
         editor(&draft)
     }

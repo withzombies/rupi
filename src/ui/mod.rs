@@ -537,7 +537,10 @@ impl Ui {
         }
         self.last_prompt.clear();
         self.images.clear();
+        let draft = self.pastes.expand(&self.edit.lines().join("\n"));
         self.pastes = Default::default();
+        self.edit = self.pastes.recall(&draft);
+        self.history.reset();
         self.can_restore = false;
         self.commands.clear_next();
         self.last_answer.clear();
@@ -549,8 +552,8 @@ impl Ui {
         self.board = Default::default();
         self.meter = Meter::default()
     }
-    fn submit(&mut self, s: &str) -> bool {
-        let s = s.trim();
+    fn submit(&mut self, draft: &str) -> bool {
+        let s = draft.trim();
         let s = if s.is_empty() && !self.images.is_empty() {
             "Describe the attached images."
         } else {
@@ -777,7 +780,9 @@ impl Ui {
                 }
             }
             _ if cmd.starts_with('/') => self.note("Unknown command · /help", GOLD),
-            _ => self.start(s, self.mode),
+            // Trim command syntax, but preserve significant whitespace in
+            // ordinary prompts (including pasted source and trailing lines).
+            _ => self.start(if draft.trim().is_empty() { s } else { draft }, self.mode),
         }
         false
     }
@@ -1064,16 +1069,10 @@ impl Ui {
             }
             K::Up if self.edit.cursor().0 == 0 => {
                 self.load_history();
-                self.can_restore = false;
-                self.edit = self
-                    .pastes
-                    .recall(&self.history.recall(true, self.edit.lines().join("\n")))
+                self.recall_prompt(true);
             }
             K::Down if self.edit.cursor().0 + 1 == self.edit.lines().len() => {
-                self.can_restore = false;
-                self.edit = self
-                    .pastes
-                    .recall(&self.history.recall(false, self.edit.lines().join("\n")))
+                self.recall_prompt(false);
             }
             K::Esc => self.clear_draft(),
             K::Tab if self.edit.lines().join("").is_empty() && !self.commands.next.is_empty() => {
@@ -1087,6 +1086,16 @@ impl Ui {
             }
         }
         None
+    }
+    fn recall_prompt(&mut self, up: bool) {
+        self.can_restore = false;
+        let text = self.history.recall(up, self.edit.lines().join("\n"));
+        self.edit = if self.history.browsing() {
+            self.pastes.recall(&text)
+        } else {
+            // The unsent draft still has its own, current markers.
+            editor(&text)
+        };
     }
     fn complete(&mut self) {
         let line = self.edit.lines().join("\n");
