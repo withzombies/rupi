@@ -182,15 +182,43 @@ fn shell_recap_bounds_long_paths_and_counts_omissions() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_small_shell_recap_survives_a_delay_before_the_first_entry() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    std::fs::create_dir(dir.join("logs"))?;
+    std::fs::write(dir.join("logs/session.jsonl"), "pending")?;
+    std::fs::write(dir.join("sample"), "content")?;
+    // Simulate the whole budget expiring during setup or a scheduling pause.
+    let delayed = || ShellSnapshot::metadata(dir, Some(Instant::now()));
+    let before = delayed();
+    std::fs::copy(dir.join("sample"), dir.join("generated"))?;
+    let after = delayed();
+    assert!(
+        before
+            .recap(&after)
+            .is_some_and(|s| s.contains("Added generated"))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_walk_cut_short_does_not_invent_changes_for_unvisited_paths() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    std::fs::write(root.path().join("already-there"), "content")?;
+    for i in 0..32 {
+        std::fs::write(root.path().join(format!("already-there-{i:02}")), "content")?;
+    }
     let before = ShellSnapshot::metadata(root.path(), None);
     let partial = ShellSnapshot::metadata(root.path(), Some(Instant::now()));
     assert!(!before.partial());
-    assert_eq!(before.files.len(), 1);
-    assert!(partial.partial() && partial.files.is_empty());
+    assert_eq!(before.files.len(), 32);
+    assert!(partial.partial() && partial.files.len() < before.files.len());
     assert!(before.recap(&partial).is_none());
     assert!(partial.recap(&before).is_none());
+
+    std::fs::write(root.path().join("already-there-00"), "new contents")?;
+    let changed = ShellSnapshot::metadata(root.path(), Some(Instant::now()));
+    let recap = before.recap(&changed).unwrap();
+    assert!(recap.contains("Modified already-there-00") && recap.contains("partial scan"));
+    assert!(!recap.contains("Deleted"), "{recap}");
     Ok(())
 }

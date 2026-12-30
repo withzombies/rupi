@@ -256,8 +256,11 @@ impl ShellSnapshot {
             .sort_by_file_path(|a, b| a.cmp(b))
             .filter_entry(|e| e.file_name() != ".git")
             .build();
-        for entry in walk {
-            if deadline.is_some_and(|until| Instant::now() >= until) {
+        // Always inspect a small first batch. A scheduling pause or loading
+        // ignore rules can otherwise exhaust the budget before the first file.
+        const FIRST_BATCH: usize = 8;
+        for (index, entry) in walk.enumerate() {
+            if index >= FIRST_BATCH && deadline.is_some_and(|until| Instant::now() >= until) {
                 snap.incomplete = true;
                 break;
             }
