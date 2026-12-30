@@ -1,0 +1,55 @@
+--- a/src/event_kqueue.cpp
++++ b/src/event_kqueue.cpp
+@@ -440,8 +440,8 @@
+             result = -EINVAL;
+         } else {
+             const ssize_t status = kind == IoKind::Read
+-                                       ? ::recv(fd, buffer, operation->size, 0)
+-                                       : ::send(fd, buffer, operation->size, sendFlags());
++                                       ? ::recv(fd, buffer, operation->size, MSG_DONTWAIT)
++                                       : sendNonblocking(fd, buffer, operation->size);
+             if (status >= 0) {
+                 result = static_cast<int>(status);
+             } else {
+@@ -457,8 +457,20 @@
+         return operation->id;
+     }
+ 
++    static ssize_t sendNonblocking(int fd, const void* buffer, std::size_t size) {
++        const int original = ::fcntl(fd, F_GETFL);
++        if (original < 0) return -1;
++        const bool changed = (original & O_NONBLOCK) == 0;
++        if (changed && ::fcntl(fd, F_SETFL, original | O_NONBLOCK) < 0) return -1;
++        const ssize_t result = ::send(fd, buffer, size, sendFlags());
++        const int saved_errno = errno;
++        if (changed && ::fcntl(fd, F_SETFL, original) < 0) return -1;
++        errno = saved_errno;
++        return result;
++    }
++
+     static int sendFlags() {
+-        int flags = 0;
++        int flags = MSG_DONTWAIT;
+ #ifdef MSG_NOSIGNAL
+         flags |= MSG_NOSIGNAL;
+ #endif
+@@ -565,7 +577,7 @@
+                 return;
+             }
+             const ssize_t result = ::recv(operation->fd, operation->buffer,
+-                                          operation->size, 0);
++                                          operation->size, MSG_DONTWAIT);
+             if (result >= 0) {
+                 completeIo(operation->id, static_cast<int>(result));
+             } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+@@ -602,8 +614,8 @@
+             completeIo(operation->id, eventError(event));
+             return;
+         }
+-        const ssize_t result = ::send(operation->fd, operation->buffer,
+-                                      operation->size, sendFlags());
++        const ssize_t result = sendNonblocking(operation->fd, operation->buffer,
++                                      operation->size);
+         if (result >= 0) {
+             completeIo(operation->id, static_cast<int>(result));
+         } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
