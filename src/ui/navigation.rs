@@ -129,12 +129,7 @@ impl Ui {
         if p == Panel::Models
             && let Some(c) = &self.choice
         {
-            self.index = self
-                .list
-                .models
-                .iter()
-                .position(|v| v.label() == c.label())
-                .unwrap_or(0)
+            self.index = sessions::Target::from(c).index(&self.list).unwrap_or(0);
         }
     }
 

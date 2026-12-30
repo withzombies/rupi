@@ -17,23 +17,25 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Hash)]
 pub struct Target {
     pub label: String,
     pub origin: String,
 }
 impl Target {
-    pub fn find<'a>(&self, list: &'a rupi::discovery::Catalog) -> Result<&'a Choice> {
+    pub fn index(&self, list: &rupi::discovery::Catalog) -> Option<usize> {
         list.models
             .iter()
-            .find(|c| self == &Self::from(*c))
-            .with_context(|| {
-                format!(
-                    "session requires {} at {} · check the provider and refresh /models",
-                    crate::clean(&self.label),
-                    crate::clean(&self.origin)
-                )
-            })
+            .position(|choice| self == &Self::from(choice))
+    }
+    pub fn find<'a>(&self, list: &'a rupi::discovery::Catalog) -> Result<&'a Choice> {
+        self.index(list).map(|i| &list.models[i]).with_context(|| {
+            format!(
+                "session requires {} at {} · check the provider and refresh /models",
+                crate::clean(&self.label),
+                crate::clean(&self.origin)
+            )
+        })
     }
 }
 impl From<&Choice> for Target {

@@ -141,7 +141,7 @@ impl Config {
                         // The Superalloy NemoChonk profile needs room for reasoning
                         // and a complete edit. A caller's explicit limit wins.
                         if entry.effort.is_some()
-                            && !endpoint.explicit_max
+                            && endpoint.requested_max_tokens().is_none()
                             && endpoint.max_tokens == 8192
                         {
                             endpoint.max_tokens = 32768;

@@ -88,7 +88,7 @@ pub(super) fn ui_with_model() -> Ui {
 fn choice() -> Choice {
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();
-    Choice {
+    let mut choice = Choice {
         vision: None,
         provider: "local".into(),
         id: "test".into(),
@@ -97,7 +97,9 @@ fn choice() -> Choice {
         context: Some(8192),
         input_limit: None,
         output_limit: Some(3072),
-    }
+    };
+    choice.cap_output();
+    choice
 }
 
 /// Rendering tests supply events directly without starting a provider.

@@ -319,24 +319,7 @@ impl Ui {
                 }
                 self.open(Panel::Sandbox)
             }
-            "/model" | "/models" => {
-                if arg.is_empty() {
-                    self.open(Panel::Models)
-                } else {
-                    match self.list.select(arg) {
-                        Ok(m) => {
-                            let i = self
-                                .list
-                                .models
-                                .iter()
-                                .position(|v| v.label() == m.label())
-                                .unwrap();
-                            self.choose(i)
-                        }
-                        Err(e) => self.note(e.to_string(), GOLD),
-                    }
-                }
-            }
+            "/model" | "/models" => self.select_model(arg),
             _ if let Some(name) = cmd.strip_prefix('/')
                 && let Ok(mode) = Mode::from_str(name, false) =>
             {

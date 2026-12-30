@@ -101,9 +101,8 @@ pub(crate) async fn run(
             if matches!(s.trim(), "/models" | "/model") {
                 ui.hint = "refreshing models…".into();
                 screen.draw(&mut ui)?;
-                ui.list = config.discover().await;
+                ui.refresh_models(config.discover().await);
                 ui.hint.clear();
-                ui.refresh_choice();
             }
             if ui.submit(&s) {
                 break;

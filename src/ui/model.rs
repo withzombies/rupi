@@ -1,16 +1,13 @@
 //! Model selection and the per-request adapter used by interactive turns.
 use super::*;
 use anyhow::Context;
-use std::borrow::Cow;
+use sessions::Target;
+use std::{borrow::Cow, collections::HashMap};
 use tokio::sync::{oneshot, watch};
 
 pub(super) fn remember(list: &mut Catalog, choice: &Choice) {
-    if let Some(entry) = list
-        .models
-        .iter_mut()
-        .find(|m| m.provider == choice.provider && m.id == choice.id)
-    {
-        *entry = choice.clone();
+    if let Some(i) = Target::from(choice).index(list) {
+        list.models[i] = choice.clone();
     }
 }
 
@@ -136,31 +133,66 @@ pub(super) fn live(
 }
 
 impl Ui {
-    pub(super) fn refresh_choice(&mut self) {
-        if let Some(c) = &self.choice {
-            if let Some(entry) = self.list.models.iter_mut().find(|m| m.label() == c.label()) {
-                entry.endpoint.effort = c.endpoint.effort.or(entry.endpoint.effort);
-                entry.endpoint.set_max_tokens(c.endpoint.max_tokens);
-                entry.vision = entry.vision.or(c.vision);
+    pub(super) fn refresh_models(&mut self, mut list: Catalog) {
+        // Carry user settings across reordering. Use fresh capabilities and
+        // the original request ceiling, never an old provider's lower cap.
+        let previous: HashMap<_, _> = self
+            .list
+            .models
+            .iter()
+            .chain(&self.choice)
+            .map(|model| (Target::from(model), model))
+            .collect();
+        for entry in &mut list.models {
+            if let Some(old) = previous.get(&Target::from(&*entry)) {
+                entry.endpoint.effort = old.endpoint.effort;
+                if let Some(n) = old.endpoint.requested_max_tokens() {
+                    entry.endpoint.set_max_tokens(n);
+                }
+                entry.vision = entry.vision.or(old.vision);
                 entry.cap_output();
-                self.choice = Some(entry.clone());
-            } else {
-                self.list
-                    .errors
-                    .insert(0, "Stale model · r retry · current selection kept".into());
-                self.list.models.insert(0, c.clone());
             }
-        } else {
-            self.choice = self.list.models.first().cloned()
+        }
+
+        self.choice = match self.choice.take() {
+            Some(current) => {
+                if let Ok(fresh) = Target::from(&current).find(&list) {
+                    Some(fresh.clone())
+                } else {
+                    list.errors
+                        .insert(0, "Stale model · r retry · current selection kept".into());
+                    list.models.insert(0, current.clone());
+                    Some(current)
+                }
+            }
+            None => list.models.first().cloned(),
+        };
+        self.list = list;
+    }
+
+    pub(super) fn select_model(&mut self, arg: &str) {
+        if arg.is_empty() {
+            self.open(Panel::Models);
+            return;
+        }
+        match self.list.select(arg).cloned() {
+            Ok(model) => self.use_model(model),
+            Err(error) => self.note(error.to_string(), GOLD),
         }
     }
+
     pub(super) fn choose(&mut self, i: usize) {
         if let Some(m) = self.list.models.get(i) {
-            self.choice = Some(m.clone());
-            self.check_model = true;
-            self.open(Panel::None);
+            self.use_model(m.clone());
         }
     }
+
+    pub(super) fn use_model(&mut self, model: Choice) {
+        self.choice = Some(model);
+        self.check_model = true;
+        self.open(Panel::None);
+    }
+
     fn adjust_model(&mut self, cmd: &str, arg: &str) -> Result<String> {
         let choice = self.choice.as_mut().context("No model selected")?;
         let changed = !arg.is_empty() && cmd != "/limits";
@@ -242,3 +274,6 @@ impl Ui {
         Ok(format!("Retrying {target}"))
     }
 }
+
+#[cfg(test)]
+mod tests;

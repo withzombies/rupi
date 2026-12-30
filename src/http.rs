@@ -69,7 +69,7 @@ pub struct Endpoint {
     base: String,
     key: Option<String>,
     pub max_tokens: u32,
-    pub(crate) explicit_max: bool,
+    requested_max: Option<u32>,
     /// An explicit override, including Default to defer to the provider.
     pub effort: Option<Effort>,
     pub(crate) profile_effort: Option<Effort>,
@@ -136,7 +136,11 @@ impl Endpoint {
     /// Pin the output budget through discovery, including a deliberate 8192.
     pub fn set_max_tokens(&mut self, n: u32) {
         self.max_tokens = n.max(1);
-        self.explicit_max = true;
+        self.requested_max = Some(self.max_tokens);
+    }
+    /// The requested ceiling before applying limits advertised by a model.
+    pub fn requested_max_tokens(&self) -> Option<u32> {
+        self.requested_max
     }
     /// Limit in-flight inference streams across all subsequent clones and models.
     pub fn set_max_concurrency(&mut self, limit: usize) -> Result<()> {
@@ -183,7 +187,7 @@ impl Endpoint {
             base,
             key,
             max_tokens: 8192,
-            explicit_max: false,
+            requested_max: None,
             effort: None,
             profile_effort: None,
             stream: true,

@@ -33,8 +33,7 @@ impl Ui {
             .as_ref()
             .is_some_and(|m| sessions::Target::from(m) == saved.target)
         {
-            self.choice = Some(model);
-            self.check_model = true;
+            self.use_model(model);
         }
         self.restore(saved);
         Ok(())
