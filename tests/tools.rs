@@ -219,6 +219,18 @@ async fn completed_shell_does_not_wait_on_inherited_pipes() {
 }
 
 #[tokio::test]
+async fn shell_reports_the_process_status_even_if_a_build_log_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::new(dir.path()).unwrap();
+    let pipeline = r#"set -o pipefail; (exit 7) | tail -30; status=$?; echo "build exit=$status""#;
+    let output = w.run_bash(pipeline, |_| {}).await.unwrap();
+    assert_eq!(output, "build exit=7\n");
+    let propagated = format!(r#"{pipeline}; exit "$status""#);
+    let err = w.run_bash(&propagated, |_| {}).await.unwrap_err();
+    assert_eq!(err.to_string(), format!("exit status: 7\n{output}"));
+}
+
+#[tokio::test]
 async fn shell_deadline_and_large_output_are_bounded() {
     let d = tempfile::tempdir().unwrap();
     let w = Workspace::new(d.path()).unwrap();

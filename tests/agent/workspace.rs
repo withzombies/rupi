@@ -167,6 +167,10 @@ async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail(
                 "http status",
                 "body",
                 "exit nonzero",
+                "set -o pipefail",
+                "trailing echo",
+                "tests discovered",
+                "actually ran",
             ] {
                 assert!(
                     guidance.contains(expected),
