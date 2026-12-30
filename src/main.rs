@@ -442,19 +442,21 @@ fi"#;
                 println!("[{} image(s) omitted]", t.images);
             }
             if t.answer.is_none() || cli.verbose {
-                for action in t.actions {
-                    println!("  · {}", clean(&action));
+                for action in &t.actions {
+                    println!("  · {}", clean(action));
                 }
             }
-            println!(
-                "{}\n",
-                clean(t.answer.as_deref().unwrap_or("[interrupted]"))
-            );
+            println!("{}\n", clean(t.response()));
         }
         return Ok(());
     }
     let saved = resume
-        .map(|id| journal.as_ref().context("session logs disabled")?.load(id))
+        .map(|id| {
+            journal
+                .as_ref()
+                .context("session logs disabled")?
+                .load_for_resume(id)
+        })
         .transpose()?;
     let config = cli.config()?;
     if cli.models {

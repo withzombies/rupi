@@ -41,6 +41,7 @@ impl Replay {
                     kind: AnswerKind::Reply,
                     actions: vec![],
                     steering: vec![],
+                    active: false,
                 });
             }
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
@@ -73,6 +74,10 @@ impl Replay {
         }
 
         Ok(())
+    }
+
+    pub fn unfinished(&mut self) -> Option<&mut Turn> {
+        self.turns.last_mut().filter(|t| t.answer.is_none())
     }
 
     pub fn finish(mut self, original: Target, cursor: Cursor) -> Result<Saved> {

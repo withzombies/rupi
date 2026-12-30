@@ -96,3 +96,54 @@ fn sandbox_git_only_finds_explicitly_granted_home_configs() {
         assert!(!report.contains("sample@example.org"));
     }
 }
+
+#[test]
+fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> anyhow::Result<()> {
+    use serde_json::json;
+    use std::io::Write;
+
+    let dir = tempfile::tempdir()?;
+    let logs = dir.path().join("logs");
+    std::fs::create_dir(&logs)?;
+    let id = "0123456789abcdef";
+    let mut file = std::fs::File::create(logs.join(format!("{id}.jsonl")))?;
+    let header = json!({
+        "version":1,"workspace":dir.path().canonicalize()?,
+        "target":{"label":"local/test","origin":"http://127.0.0.1:1"},"title":"first"
+    });
+    writeln!(file, "{header}")?;
+    for task in ["previous", "testing"] {
+        let prompt = json!({"type":"prompt","mode":"chat","prompt":task,"images":0});
+        writeln!(file, "{prompt}")?;
+    }
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .arg("--session-dir")
+            .arg(&logs)
+            .args(args)
+            .output()
+    };
+    let transcript = || -> anyhow::Result<String> {
+        let out = invoke(&["--show-session", id, "--verbose"])?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    file.try_lock()?;
+    let live = transcript()?;
+    assert!(live.contains("› testing\n[in progress]"), "{live}");
+    assert!(live.contains("› previous\n[interrupted]"), "{live}");
+    let busy = invoke(&["--resume", id, "--base-url", "invalid", "-p", "continue"])?;
+    assert!(!busy.status.success());
+    assert!(
+        String::from_utf8_lossy(&busy.stderr).contains("session busy"),
+        "{busy:?}"
+    );
+    file.unlock()?;
+    assert!(transcript()?.contains("› testing\n[interrupted]"));
+    Ok(())
+}

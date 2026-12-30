@@ -26,7 +26,7 @@ impl Ui {
             self.queue.items.is_empty(),
             "Waiting prompts · use /queue resume or /queue remove N before switching conversations"
         );
-        let saved = journal.load(id)?;
+        let saved = journal.load_for_resume(id)?;
         let model = saved.target.find(&self.list)?.clone();
         if !self
             .choice
@@ -75,7 +75,7 @@ impl Ui {
                         self.note(format!("  · {action}"), GOLD)
                     }
                 }
-                self.note(t.answer.as_deref().unwrap_or("[interrupted]"), MUTED);
+                self.note(t.response(), MUTED);
             }
         }
         if omitted > 0 {

@@ -135,7 +135,18 @@ pub struct Turn {
     pub answer: Option<String>,
     pub actions: Vec<String>,
     pub steering: Vec<String>,
+    active: bool,
 }
+impl Turn {
+    pub fn response(&self) -> &str {
+        self.answer.as_deref().unwrap_or(if self.active {
+            "[in progress]"
+        } else {
+            "[interrupted]"
+        })
+    }
+}
+
 const RECENT_ACTIONS: usize = 16;
 
 /// Keep a failed turn useful to "continue" without fabricating tool calls,
@@ -168,7 +179,10 @@ pub fn remember_interruption(
 }
 
 fn remember_unfinished(state: &mut Session, turns: &[Turn]) {
-    if let Some(turn) = turns.last().filter(|turn| turn.answer.is_none()) {
+    if let Some(turn) = turns
+        .last()
+        .filter(|turn| !turn.active && turn.answer.is_none())
+    {
         remember_interruption(state, &turn.prompt, &turn.actions, &turn.steering);
     }
 }
@@ -205,6 +219,13 @@ struct Progress {
     recent: Vec<String>,
     written: u64,
     closed: bool,
+}
+impl Drop for Progress {
+    fn drop(&mut self) {
+        // Release the lock here even if a concurrent process launch still
+        // holds an inherited descriptor until exec.
+        let _ = self.file.unlock();
+    }
 }
 impl Progress {
     fn checkpoint(&mut self, record: &Record) -> Result<()> {
@@ -468,14 +489,33 @@ impl Journal {
         };
         let file = self.open(&id, false)?;
         let len = file.metadata()?.len();
-        let mut reader = BufReader::new(file.take(len));
+        let mut reader = BufReader::new((&file).take(len));
         let (header, start) = self.header(&mut reader)?;
         let mut replay = replay::Replay::default();
         let complete = start
             + records(reader, |line| {
                 replay.apply(serde_json::from_slice(line).context("corrupt session record")?)
             })?;
+        // An exclusive writer holds the lock through inference. Inspect an
+        // open tail without waiting, repairing it or retaining a reader lock.
+        if let Some(turn) = replay.unfinished() {
+            match file.try_lock_shared() {
+                Ok(()) => file.unlock()?,
+                Err(fs::TryLockError::WouldBlock) => turn.active = true,
+                Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+            }
+        }
         replay.finish(header.target, Cursor { id, len, complete })
+    }
+
+    pub fn load_for_resume(&self, id: &str) -> Result<Saved> {
+        let saved = self.load(id)?;
+        ensure!(
+            !saved.turns.last().is_some_and(|turn| turn.active),
+            "session busy in another terminal · use --show-session {} to check progress",
+            saved.cursor.id
+        );
+        Ok(saved)
     }
     pub fn resume(&mut self, saved: Saved) -> Session {
         self.reset();

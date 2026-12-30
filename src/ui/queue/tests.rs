@@ -314,7 +314,7 @@ async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() ->
                 .expect("expected editable prompt");
             assert!(!ui.submit(&draft), "{source} dispatched a quit command");
             assert_eq!(ui.settings.access, Access::Ask, "{source} changed access");
-            assert!(ui.busy(), "{source} lost {text}");
+            assert!(ui.busy(), "{source} lost {text} · {:?}", ui.pending);
             assert_eq!(ui.last_prompt, text);
             if source == "queue" {
                 ui.cancel();
