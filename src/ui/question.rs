@@ -139,9 +139,6 @@ impl Ui {
             }
             K::Char('n') if permission && key.modifiers.is_empty() => self.answer(true),
             K::Enter => self.answer(false),
-            K::Char('j') if !permission && key.modifiers == Mod::CONTROL => {
-                self.answer.insert_newline();
-            }
             K::Char('j') if permission => self.scroll.by(4),
             K::Char('k') if permission => self.scroll.by(-4),
             K::PageDown => self.scroll.by(8),

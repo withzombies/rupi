@@ -201,6 +201,21 @@ impl Ui {
             _ => (),
         }
     }
+    pub(super) fn insert_newline(&mut self) {
+        if !self.commands.live().is_empty() || self.approving() {
+            return;
+        }
+        if self.plan.focused() {
+            self.plan = plan::PlanPrompt::Focused(plan::Decision::Revise);
+        }
+        if let Some((editor, source)) = self.focused_editor() {
+            editor.insert_newline();
+            if matches!(source, input::Source::Composer) {
+                self.can_restore = false;
+            }
+        }
+    }
+
     fn focused_editor(&mut self) -> Option<(&mut TextArea<'static>, input::Source)> {
         use input::Source::*;
         if !self.commands.live().is_empty() {

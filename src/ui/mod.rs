@@ -214,11 +214,6 @@ impl Ui {
         self.hint.clear();
         if k.modifiers == Mod::CONTROL && !self.plan.focused() {
             match k.code {
-                K::Char('j') if self.panel == Panel::None && self.commands.live().is_empty() => {
-                    self.can_restore = false;
-                    self.edit.insert_newline();
-                    return None;
-                }
                 K::Char('p') => k = KeyEvent::new(K::Up, Mod::NONE),
                 K::Char('n') => k = KeyEvent::new(K::Down, Mod::NONE),
                 K::Char('x') if self.panel == Panel::Select => {
@@ -243,6 +238,10 @@ impl Ui {
         }
         if std::mem::take(&mut self.pasted_during_run) && matches!(k.code, K::Enter | K::Tab) {
             self.hint = "Paste kept as a draft".into();
+            return None;
+        }
+        if input::newline(k) {
+            self.insert_newline();
             return None;
         }
         if self.panel == Panel::Import {
@@ -340,10 +339,6 @@ impl Ui {
             K::Tab if self.busy() && k.modifiers.is_empty() => self.queue_turn(),
             K::Up if alt && !self.queue.items.is_empty() => self.recall_queued(),
             K::Down if alt && self.queue.paused => self.resume_queued(),
-            K::Enter if alt || k.modifiers.contains(Mod::SHIFT) => {
-                self.can_restore = false;
-                self.edit.insert_newline();
-            }
             K::Enter => {
                 self.can_restore = false;
                 let s = self.edit.lines().join("\n");

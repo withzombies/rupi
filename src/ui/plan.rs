@@ -72,14 +72,6 @@ impl Ui {
                 });
             }
             K::Enter if key.modifiers.is_empty() => self.submit_decision(choice),
-            K::Enter | K::Char('j')
-                if key
-                    .modifiers
-                    .intersects(Mod::ALT | Mod::SHIFT | Mod::CONTROL) =>
-            {
-                self.plan = Focused(Revise);
-                self.answer.insert_newline();
-            }
             _ => {
                 if self.answer.input(key) {
                     self.plan = Focused(Revise);

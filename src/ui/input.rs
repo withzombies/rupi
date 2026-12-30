@@ -1,9 +1,20 @@
-use super::{Mode, sessions};
+use super::{K, KeyEvent, Mod, Mode, sessions};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{TextArea, WrapMode};
 
 pub(super) fn released(event: &super::event::Event) -> bool {
     matches!(event, super::event::Event::Key(k) if k.kind == super::event::KeyEventKind::Release)
+}
+
+/// Recognize newline chords before any picker or approval can handle Enter.
+pub(super) fn newline(key: KeyEvent) -> bool {
+    match key.code {
+        K::Char('j') => key.modifiers == Mod::CONTROL,
+        K::Enter => key
+            .modifiers
+            .intersects(Mod::ALT | Mod::SHIFT | Mod::CONTROL),
+        _ => false,
+    }
 }
 
 pub(super) fn editor(text: &str) -> TextArea<'static> {

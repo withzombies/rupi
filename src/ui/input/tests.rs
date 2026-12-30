@@ -131,3 +131,61 @@ fn older_prompts_are_deduplicated_and_never_displace_the_draft() {
     assert_eq!(h.recall(true, "unfinished".into()), "recent");
     assert_eq!(h.recall(false, "".into()), "unfinished");
 }
+
+const NEWLINES: [(K, Mod); 4] = [
+    (K::Enter, Mod::ALT),
+    (K::Char('j'), Mod::CONTROL),
+    (K::Enter, Mod::SHIFT),
+    (K::Enter, Mod::CONTROL),
+];
+
+#[test]
+fn newline_shortcuts_edit_the_focused_multiline_field_without_submitting() {
+    for (code, modifiers) in NEWLINES {
+        let mut u = ui();
+        u.edit = editor("/go");
+        testing::key(&mut u, code, modifiers);
+        assert_eq!(u.edit.lines(), ["/go", ""], "{modifiers:?}");
+        u.edit = editor("");
+        u.offer_plan();
+        testing::key(&mut u, code, modifiers);
+        assert_eq!(u.answer.lines(), ["", ""], "{modifiers:?}");
+        assert!(u.plan == plan::PlanPrompt::Focused(plan::Decision::Revise));
+        testing::key(&mut u, K::Esc, Mod::NONE);
+
+        let (prompt, mut reply) = Prompt::question("Why?".into(), vec![]);
+        u.request_input(prompt);
+        u.paste_text("first");
+        testing::key(&mut u, code, modifiers);
+        assert!(
+            u.panel == Panel::Question,
+            "{modifiers:?} submitted the question"
+        );
+        u.paste_text("second");
+        testing::key(&mut u, K::Enter, Mod::NONE);
+        assert_eq!(reply.try_recv().unwrap().as_deref(), Some("first\nsecond"));
+    }
+}
+
+#[tokio::test]
+async fn newline_shortcuts_cannot_approve_an_action_or_execute_a_live_command() {
+    for (code, modifiers) in NEWLINES {
+        let mut u = testing::ui_with_model();
+        testing::mark_busy(&mut u, Mode::Chat);
+        let mut permission = testing::approval(&mut u, "lead", "Write?");
+        testing::key(&mut u, K::Down, Mod::NONE);
+        testing::key(&mut u, code, modifiers);
+        assert!(
+            u.approving() && permission.try_recv().is_err(),
+            "{modifiers:?}"
+        );
+        u.commands.set_live("/yolo");
+        testing::key(&mut u, code, modifiers);
+        assert_eq!(u.commands.live.lines(), ["/yolo"]);
+        assert_eq!(u.settings.access, Access::Ask);
+        testing::key(&mut u, K::Esc, Mod::NONE);
+        testing::key(&mut u, K::Esc, Mod::NONE);
+        assert!(!permission.try_recv().unwrap());
+        u.cancel();
+    }
+}
