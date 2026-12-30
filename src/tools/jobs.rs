@@ -35,9 +35,19 @@ struct Table {
     next: u64,
     jobs: Vec<Job>,
 }
+/// Lightweight read-only listing. Fetch output for the selected ID with status().
+pub struct JobSnapshot {
+    pub id: String,
+    pub owner: String,
+    pub control: ShellControl,
+    pub success: Option<bool>,
+    pub elapsed: std::time::Duration,
+}
+
 struct Job {
     id: String,
-    command: String,
+    owner: String,
+    elapsed: Option<std::time::Duration>,
     control: ShellControl,
     result: Option<Result<String, String>>,
     task: JoinHandle<()>,
@@ -79,7 +89,7 @@ impl Job {
         } else {
             "stopping".into()
         };
-        format!("{} · {} · {status}", self.id, self.command)
+        format!("{} · {} · {status}", self.id, self.control.command())
     }
 }
 impl Table {
@@ -194,7 +204,7 @@ impl ShellJobs {
     /// Use zero for the workspace default. The same ceiling applies as for Bash.
     pub fn start(&self, workspace: Workspace, command: &str, seconds: usize) -> Result<String> {
         let resolved = workspace.bash_seconds(seconds as u64);
-        self.start_resolved(workspace, command, resolved)
+        self.start_resolved(workspace, command, resolved, "you")
     }
 
     /// Agent launches already resolved the timer when preparing the approval.
@@ -203,6 +213,7 @@ impl ShellJobs {
         workspace: Workspace,
         command: &str,
         seconds: usize,
+        actor: &str,
     ) -> Result<String> {
         let (control, run) = shell::Supervision::schedule(workspace, command.to_owned(), seconds)?;
         let mut table = self.table.lock().unwrap();
@@ -226,25 +237,38 @@ impl ShellJobs {
                 let mut table = owner.lock().unwrap();
                 // Only finished jobs can be evicted.
                 let index = table.index(&job_id).expect("running job retained");
-                table.jobs[index].result = Some(result);
+                let job = &mut table.jobs[index];
+                job.elapsed = Some(job.control.elapsed());
+                job.result = Some(result);
                 wake.notify_waiters();
             }
         });
         table.jobs.push(Job {
             id: id.clone(),
-            command: command
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(110)
-                .collect(),
+            owner: actor.to_owned(),
+            elapsed: None,
             control,
             result: None,
             task,
             shown: false,
         });
         Ok(id)
+    }
+    /// Reading a snapshot does not acknowledge completion for any consumer.
+    pub fn snapshots(&self) -> Vec<JobSnapshot> {
+        self.table
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .map(|j| JobSnapshot {
+                id: j.id.clone(),
+                owner: j.owner.clone(),
+                control: j.control.clone(),
+                success: j.result.as_ref().map(Result::is_ok),
+                elapsed: j.elapsed.unwrap_or_else(|| j.control.elapsed()),
+            })
+            .collect()
     }
     /// Latest state of each retained job at the end of a one-shot run.
     pub fn outcomes(&self) -> Vec<(String, &'static str, String)> {

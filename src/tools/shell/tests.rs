@@ -4,7 +4,7 @@ use super::*;
 async fn expired_deadlines_do_not_start_a_process() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::new(dir.path())?;
-    let supervisor = Supervision::new(30)?;
+    let supervisor = Supervision::new(30, "test")?;
     supervisor.control.set_remaining(2)?;
     tokio::time::advance(Duration::from_secs(2)).await;
     let error = supervisor
@@ -28,7 +28,7 @@ async fn launcher_errors_are_returned_to_the_agent_and_close_progress_handles() 
     // Emulate diagnostics printed before the usual script redirects stderr.
     launcher.arg("printf 'launcher diagnostic' >&2; exit 5");
     let mut handle = None;
-    let message = Supervision::new(5)
+    let message = Supervision::new(5, "test")
         .unwrap()
         .supervise(launcher, |control| handle = Some(control))
         .await
@@ -48,7 +48,7 @@ async fn changing_a_deadline_counts_from_now_and_cancel_is_final() {
     let Supervision {
         control,
         changes: _changes,
-    } = Supervision::new(60).unwrap();
+    } = Supervision::new(60, "test").unwrap();
     tokio::time::advance(Duration::from_secs(45)).await;
     assert_eq!(control.elapsed(), Duration::from_secs(45));
     assert_eq!(control.remaining(), Duration::from_secs(15));

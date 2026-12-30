@@ -248,3 +248,21 @@ async fn background_deadlines_follow_the_workspace_once_at_launch() -> Result<()
     assert!(!root.path().join("unexpected").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn activity_snapshots_preserve_owner_identity_and_both_delivery_cursors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let jobs = ShellJobs::default();
+    let id = jobs.start_resolved(Workspace::new(dir.path())?, "echo test", 5, "review")?;
+    let running = jobs.snapshots().pop().unwrap();
+    assert_eq!(running.owner, "review");
+    assert_eq!(running.control.command(), "echo test");
+    timeout(Duration::from_secs(5), jobs.completion()).await?;
+    let done = jobs.snapshots().pop().unwrap();
+    assert_eq!(done.id, id);
+    assert_eq!(done.success, Some(true));
+    assert!(done.control.same_command(&running.control));
+    assert_eq!(jobs.messages().len(), 1);
+    assert_eq!(jobs.notifications().len(), 1);
+    Ok(())
+}

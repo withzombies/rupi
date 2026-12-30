@@ -132,7 +132,7 @@ impl Agent {
             let id = run
                 .board
                 .jobs
-                .start_resolved(files.clone(), command, timeout)?;
+                .start_resolved(files.clone(), command, timeout, run.who)?;
             return Ok(format!(
                 "Started background shell {id}. Completion will be reported. Use shell_status with id {id} for output or to wait."
             ));

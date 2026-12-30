@@ -41,7 +41,7 @@ impl Workspace {
         command: &str,
         started: impl FnOnce(ShellControl),
     ) -> Result<String> {
-        Supervision::new(self.bash_seconds(0))?
+        Supervision::new(self.bash_seconds(0), command)?
             .run(self, command, started)
             .await
     }
@@ -187,6 +187,7 @@ impl std::error::Error for ShellInterrupted {}
 /// Dropping the agent's run future also stops the command's process group.
 #[derive(Clone)]
 pub struct ShellControl {
+    command: Arc<str>,
     started: Instant,
     deadline: watch::Sender<Timer>,
     output: Arc<Mutex<Output>>,
@@ -198,7 +199,7 @@ pub(super) struct Supervision {
     changes: watch::Receiver<Timer>,
 }
 impl Supervision {
-    pub fn new(seconds: usize) -> Result<Self> {
+    pub fn new(seconds: usize, command: &str) -> Result<Self> {
         let started = Instant::now();
         let timer = if seconds == 0 {
             Timer::Unlimited
@@ -208,6 +209,14 @@ impl Supervision {
         };
         let (deadline, changes) = watch::channel(timer);
         let control = ShellControl {
+            command: command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(110)
+                .collect::<String>()
+                .into(),
             started,
             deadline,
             output: Default::default(),
@@ -217,6 +226,15 @@ impl Supervision {
 }
 
 impl ShellControl {
+    /// Single-line preview. Treat as untrusted terminal text.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+    /// Compare launches even if the same owner repeats an identical command.
+    pub fn same_command(&self, other: &Self) -> bool {
+        self.deadline.same_channel(&other.deadline)
+    }
+
     pub(super) fn capture(&self, log: super::jobs::Capture) {
         self.output.lock().unwrap().capture = log;
     }
@@ -308,7 +326,7 @@ impl Supervision {
         seconds: usize,
     ) -> Result<(ShellControl, impl Future<Output = Result<String>> + Send)> {
         ensure!(!command.trim().is_empty(), "expected a command");
-        let supervision = Self::new(seconds)?;
+        let supervision = Self::new(seconds, &command)?;
         Ok((supervision.control.clone(), async move {
             supervision.run(&workspace, &command, |_| {}).await
         }))

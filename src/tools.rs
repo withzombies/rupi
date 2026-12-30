@@ -12,7 +12,7 @@ mod edit;
 use edit::{replace, write_result};
 mod git;
 mod jobs;
-pub use jobs::ShellJobs;
+pub use jobs::{JobSnapshot, ShellJobs};
 mod shell;
 pub use shell::ShellControl;
 pub(crate) use shell::ShellInterrupted;
@@ -649,7 +649,7 @@ impl Workspace {
     ) -> Result<String> {
         if name == "bash" {
             let (command, timeout) = self.bash_request(args, preview.as_ref())?;
-            return shell::Supervision::new(timeout)?
+            return shell::Supervision::new(timeout, command)?
                 .run(self, command, started)
                 .await;
         }
