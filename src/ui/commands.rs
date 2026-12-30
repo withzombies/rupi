@@ -549,8 +549,8 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
     assert!(ui.partial_answer.is_empty());
 }
 
-#[tokio::test]
-async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
+#[cfg(test)]
+fn ui_with_model() -> Ui {
     let mut ui = view::tests::ui();
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();
@@ -566,6 +566,64 @@ async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
     };
     ui.choice = Some(choice.clone());
     ui.list.models.push(choice);
+    ui
+}
+
+#[tokio::test]
+async fn saved_board_ignores_reused_names_in_later_turns() {
+    let mut ui = ui_with_model();
+    ui.start("first team", Mode::Swarm);
+    ui.update("dev".into(), Update::Start("implement".into()));
+    ui.update(
+        "dev".into(),
+        Update::Post(Post {
+            from: "dev".into(),
+            to: Some("lead".into()),
+            message: "build passed".into(),
+        }),
+    );
+    ui.open(Panel::Board);
+    ui.board_key(K::Char('o'));
+    assert!(ui.panel == Panel::Agents);
+    assert_eq!(ui.members.keys().nth(ui.index).unwrap(), "dev");
+    ui.cancel();
+
+    ui.start("unrelated task", Mode::Chat);
+    ui.update("dev".into(), Update::Start("different assignment".into()));
+    ui.open(Panel::Board);
+    let text = view::tests::render(&mut ui, 40, 22);
+    assert!(
+        text.contains("build passed") && !text.contains("dev  working"),
+        "{text}"
+    );
+    ui.board_key(K::Char('o'));
+    assert!(ui.panel == Panel::Board);
+    assert!(view::tests::render(&mut ui, 40, 22).contains("build passed"));
+    for key in [K::Char('1'), K::Down, K::Enter] {
+        ui.board_key(key);
+    }
+    assert!(ui.panel == Panel::Board);
+    let text = view::tests::render(&mut ui, 40, 22);
+    assert!(
+        text.contains("·  dev") && text.contains("build passed"),
+        "{text}"
+    );
+    ui.cancel();
+
+    ui.start("new team", Mode::Swarm);
+    ui.update("dev".into(), Update::Start("new assignment".into()));
+    ui.open(Panel::Board);
+    let text = view::tests::render(&mut ui, 40, 22);
+    assert!(
+        text.contains("dev  working") && !text.contains("build passed"),
+        "{text}"
+    );
+    ui.cancel();
+}
+
+#[tokio::test]
+async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
+    let mut ui = ui_with_model();
     ui.start("work together", Mode::Swarm);
     let job = ui.job.as_ref().unwrap().id();
     for command in ["/effort", "/tokens", "/limits"] {

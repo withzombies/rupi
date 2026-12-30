@@ -8,6 +8,8 @@ use ratatui::{
 };
 
 pub(super) struct Board {
+    // The board survives ordinary turns, but their agent names can overlap.
+    pub(super) detached: bool,
     names: Vec<String>,
     tasks: BTreeMap<String, String>,
     posts: Vec<Post>,
@@ -22,6 +24,7 @@ pub(super) struct Board {
 impl Default for Board {
     fn default() -> Self {
         Self {
+            detached: false,
             names: vec!["lead".into()],
             tasks: Default::default(),
             posts: vec![],
@@ -145,12 +148,26 @@ impl Ui {
             K::Char('o') | K::Enter if b.focus == 0 || code == K::Char('o') => {
                 let name = if b.focus == 0 {
                     &b.names[b.member]
+                } else if let Some(post) = b.post() {
+                    &post.from
                 } else {
-                    b.post().map(|p| &p.from).unwrap_or(&b.names[b.member])
+                    self.hint = "No post selected".into();
+                    return;
                 };
-                let i = self.members.keys().position(|s| s == name).unwrap_or(0);
-                self.open(Panel::Agents);
-                self.index = i;
+                if !b.detached
+                    && let Some(i) = self.members.keys().position(|s| s == name)
+                {
+                    self.open(Panel::Agents);
+                    self.index = i;
+                } else if b.focus == 0 {
+                    b.filter = Some(name.clone());
+                    b.focus = 1;
+                    b.latest();
+                } else {
+                    b.focus = 2;
+                    b.zoom = true;
+                    b.offset = 0;
+                }
             }
             K::Enter => {
                 b.focus = 2;
@@ -253,6 +270,9 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
             .names
             .iter()
             .map(|name| {
+                if b.detached {
+                    return format!("· {name}");
+                }
                 let state = ui.members.get(name);
                 let icon = state.map_or("·", Member::icon);
                 let activity = state

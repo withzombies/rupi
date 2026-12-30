@@ -1059,6 +1059,29 @@ mod live_tests {
     use super::tests::{render, ui};
     use super::*;
     #[test]
+    fn opening_a_user_post_shows_the_message_without_selecting_another_author() {
+        let mut u = ui();
+        u.active = Mode::Swarm;
+        u.update("dev".into(), Update::Start("implementation".into()));
+        u.update(
+            "you".into(),
+            Update::Post(Post {
+                from: "you".into(),
+                to: Some("dev".into()),
+                message: "preserve the API".into(),
+            }),
+        );
+        u.open(Panel::Board);
+        u.key(KeyEvent::new(K::Char('o'), Mod::NONE));
+        assert!(u.panel == Panel::Board);
+        let text = render(&mut u, 40, 22);
+        assert!(
+            text.contains("preserve the API") && !text.contains("Roster"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn board_roster_filter_follow_and_zoom() {
         let mut u = ui();
         u.update("alpha".into(), Update::Start("Test".into()));

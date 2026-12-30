@@ -579,6 +579,8 @@ impl Ui {
         if mode == Mode::Swarm {
             self.board = Default::default();
             self.board.assign("lead", task);
+        } else {
+            self.board.detached = true;
         }
         self.meter = Meter {
             started: Some(Instant::now()),

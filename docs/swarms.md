@@ -58,7 +58,9 @@ Press **b** while working or enter `/board`. On a narrow terminal, the roster, p
 | z / o | Zoom a message or open its author's activity |
 | c / q | Copy a post or close the board |
 
-`/agents` shows each transcript, tool summaries and diagnostics. While a model is generating a large tool call, **preparing write** shows the argument size so far. A file changes only after the provider finishes the call, the arguments validate and the current policy permits it.
+`/agents` shows each transcript, tool summaries and diagnostics for the current turn. While a model is generating a large tool call, **preparing write** shows the argument size so far. A file changes only after the provider finishes the call, the arguments validate and the current policy permits it.
+
+The board keeps the last swarm's posts when you switch to another task. If the author's transcript is unavailable, **o** zooms the selected post. From the roster, **Enter** filters the saved posts for that member. A new swarm starts with a fresh board.
 
 ## How much parallelism?
 
