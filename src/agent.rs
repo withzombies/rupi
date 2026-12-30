@@ -12,7 +12,10 @@ use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 pub use swarm::SwarmInput;
@@ -56,6 +59,7 @@ struct Board {
     todos: Mutex<Vec<Todo>>,
     posts: Mutex<Vec<Post>>,
     wake: tokio::sync::Notify,
+    finishing: AtomicBool,
 }
 impl Board {
     fn post(&self, p: Post) {
@@ -88,6 +92,22 @@ impl Board {
         }
         (posts.len(), result)
     }
+    /// Stop launching work and let active writers finish their own budgets.
+    /// This future lives inside the turn, so cancellation still drops every job.
+    async fn join_workers(&self) {
+        self.finishing.store(true, Ordering::Release);
+        self.wake.notify_waiters();
+        loop {
+            let wake = self.wake.notified();
+            if !self.pool.active() {
+                return;
+            }
+            wake.await;
+        }
+    }
+    fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::Acquire)
+    }
     async fn wait(&self, who: &str, cursor: &mut usize, seconds: u64) -> String {
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(seconds.min(if who == "lead" { 120 } else { 30 }));
@@ -97,6 +117,10 @@ impl Board {
             *cursor = end;
             if !s.is_empty() {
                 return s;
+            }
+            if self.finishing() {
+                return "The lead is waiting for final reports. Finish your work and report now."
+                    .into();
             }
             if who == "lead" && !self.pool.active() {
                 return "All workers idle".into();
@@ -335,26 +359,44 @@ impl Agent {
             let mut reminded = false;
             let mut retried_length = false;
             let mut retried_empty = false;
+            let integration_steps = (self.max_steps / 8).clamp(1, 6);
             for step in 0..self.max_steps {
+                let remaining = self.max_steps - step;
+                let integrating = run.mode == Mode::Swarm
+                    && run.lead()
+                    && !launching
+                    && remaining <= integration_steps;
+                if integrating && !run.board.finishing() {
+                    if run.board.pool.active() {
+                        self.observer.event(
+                            who,
+                            Event::Next("Waiting for final worker reports before integration."),
+                        );
+                    }
+                    run.board.join_workers().await;
+                }
                 if run.mode == Mode::Swarm {
                     // A lead repeatedly requesting empty polls is waiting,
                     // not doing work. Park *between* calls without another
                     // inference. Any worker report or user post wakes it.
-                    if run.lead()
-                        && run.board.pool.active()
-                        && (quiet_polls >= 2 || (quiet_polls == 1 && step + 1 == self.max_steps))
-                    {
+                    if run.lead() && run.board.pool.active() && quiet_polls >= 2 {
                         let mut cursor = run.cursor;
                         let _ = run.board.wait(who, &mut cursor, 120).await;
                     }
-                    let (end, posts) = run.board.read(who, run.cursor);
-                    run.cursor = end;
-                    if !posts.is_empty() {
+                    loop {
+                        let (end, posts) = run.board.read(who, run.cursor);
+                        run.cursor = end;
+                        if posts.is_empty() {
+                            break;
+                        }
                         quiet_polls = 0;
                         history.push(Message::User(format!(
                             "[Swarm posts] {}\n{posts}",
                             run.board.pool.status()
-                        )))
+                        )));
+                        if !integrating {
+                            break;
+                        }
                     }
                 }
                 let access = if run.mode == Mode::Plan {
@@ -391,6 +433,10 @@ impl Agent {
                     let tasks = &mut tools[0].schema["properties"]["tasks"];
                     tasks["minItems"] = json!(self.workers.min(2));
                     tasks["maxItems"] = json!(self.workers);
+                } else if integrating {
+                    tools.retain(|t| {
+                        remaining > 1 && !matches!(t.name.as_str(), "subagent" | "board" | "post")
+                    });
                 } else if run.mode == Mode::Swarm
                     && run.lead()
                     && run.board.pool.active_count() >= self.workers

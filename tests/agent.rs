@@ -1174,3 +1174,59 @@ async fn sixteen_workers_exchange_direct_posts_share_code_and_isolate_scratch() 
         );
     }
 }
+
+struct FinalChecks;
+#[async_trait::async_trait]
+impl Model for FinalChecks {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent != "lead" {
+            if r.messages.iter().all(|m| !matches!(m, Message::Results(_))) {
+                tokio::time::sleep(std::time::Duration::from_secs(480)).await;
+                return Ok(call(
+                    "write",
+                    json!({"path":"delayed","content":"worker finished"}),
+                ));
+            }
+            return Ok(say("artifact ready"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"writer","task":"make it"}]}),
+            ));
+        }
+        if format!("{:?}", r.messages).contains("Report: artifact ready") {
+            assert!(!r.tools.iter().any(|tool| tool.name == "subagent"));
+            assert!(r.system.contains("report"));
+            return Ok(say("received the final report"));
+        }
+        Ok(call(
+            "update_plan",
+            json!({"plan":[{"step":"assemble","status":"in_progress"}]}),
+        ))
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn running_workers_keep_their_budget_when_the_lead_needs_to_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    a.workers = 1;
+    a.max_steps = 4;
+    a.access = Access::All;
+    a.model = Arc::new(FinalChecks);
+    let mut session = Session::default();
+    let answer = a.run(&mut session, "deliver", Mode::Swarm).await.unwrap();
+    assert_eq!(answer, "received the final report");
+    assert_eq!(
+        session
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count(),
+        4
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("delayed")).unwrap(),
+        "worker finished"
+    );
+}

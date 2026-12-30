@@ -31,6 +31,12 @@ impl Agent {
                 "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
                 run.who
             )
+        } else if run.mode == Mode::Swarm && run.board.finishing() {
+            if tools.is_empty() {
+                "You are rupi, the swarm lead. Give the final report now. State what was verified and any remaining failures or blockers.".into()
+            } else {
+                "You are rupi, the swarm lead. Workers have finished. Use your last few steps to integrate, run checks and report the result.".into()
+            }
         } else if run.mode == Mode::Swarm {
             let more = if has("subagent") {
                 " Reuse idle names via subagent only for unfinished work."
@@ -81,6 +87,7 @@ impl Agent {
         match run.mode {
             Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
+            Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
             Mode::Swarm if !run.lead() => lines.push("Post interface decisions and blockers to affected peers. Updates arrive automatically. Report as soon as your part is done.".into()),
             _ => (),
         }
