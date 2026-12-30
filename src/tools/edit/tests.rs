@@ -17,8 +17,10 @@ fn multiple_replacements_on_one_line_do_not_hide_later_lines() -> Result<()> {
 #[test]
 fn all_edits_match_the_original_even_when_they_swap_values() -> Result<()> {
     let args = json!({"edits":[{"oldText":"β","newText":"α"},{"oldText":"α","newText":"β"}]});
-    let (after, positions) = replace("α\nβ", &args)?;
-    assert_eq!(after, "β\nα");
-    assert_eq!(positions, [0, 3]);
+    for gap in ["", "\n"] {
+        let (after, positions) = replace(&format!("α{gap}β"), &args)?;
+        assert_eq!(after, format!("β{gap}α"));
+        assert_eq!(positions, [0, "β".len() + gap.len()]);
+    }
     Ok(())
 }

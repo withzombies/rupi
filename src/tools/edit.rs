@@ -1,15 +1,25 @@
 //! Compute changes and line previews without opening or mutating files.
 use super::*;
 
-// Match everything against the original. Build the new file once, retaining
-// positions in its coordinate space even when earlier edits add lines.
-pub(super) fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
-    let edits = match a.get("edits") {
+fn newlines(text: &str) -> usize {
+    text.bytes().filter(|&b| b == b'\n').count()
+}
+
+struct Replacement<'a> {
+    number: usize,
+    start: usize,
+    end: usize,
+    new: &'a str,
+}
+
+// Check the entire batch in the original file before constructing the result.
+fn replacements<'a>(text: &str, args: &'a Value) -> Result<Vec<Replacement<'a>>> {
+    let edits = match args.get("edits") {
         Some(v) => v.as_array().context("expected edits array")?.as_slice(),
-        None => std::slice::from_ref(a),
+        None => std::slice::from_ref(args),
     };
     ensure!(!edits.is_empty(), "no edits");
-    let mut changes = vec![];
+    let mut changes = Vec::with_capacity(edits.len());
     for (index, e) in edits.iter().enumerate() {
         let n = index + 1;
         let old = field(e, "oldText")?;
@@ -22,9 +32,8 @@ pub(super) fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
         if let Some(last) = text.rfind(old)
             && last != i
         {
-            let lines = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
-            let first = 1 + lines(&text[..i]);
-            let last = first + lines(&text[i..last]);
+            let first = 1 + newlines(&text[..i]);
+            let last = first + newlines(&text[i..last]);
             let location = if first == last {
                 format!("multiple matches on line {first}")
             } else {
@@ -34,16 +43,43 @@ pub(super) fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
                 "edit {n} oldText is not unique ({location}). Include surrounding lines in oldText and newText."
             );
         }
-        changes.push((i, i + old.len(), field(e, "newText")?));
+        changes.push(Replacement {
+            number: n,
+            start: i,
+            end: i + old.len(),
+            new: field(e, "newText")?,
+        });
     }
-    changes.sort_unstable();
+    changes.sort_unstable_by_key(|edit| (edit.start, edit.number));
+    for [left, right] in changes.array_windows() {
+        if right.start < left.end {
+            let overlap = &text[right.start..left.end.min(right.end)];
+            let first = 1 + newlines(&text[..right.start]);
+            // A trailing newline belongs to the line it terminates.
+            let location = match overlap.lines().count() {
+                1 => format!("line {first}"),
+                count => format!("lines {first}–{}", first + count - 1),
+            };
+            let a = left.number.min(right.number);
+            let b = left.number.max(right.number);
+            bail!(
+                "edits {a} and {b} overlap on {location}. Nothing written. All edits match the original file. Merge these two or use separate calls."
+            );
+        }
+    }
+    Ok(changes)
+}
+
+// Mark changes in the result even when earlier replacements add lines.
+pub(super) fn replace(text: &str, args: &Value) -> Result<(String, Vec<usize>)> {
+    let changes = replacements(text, args)?;
     let mut after = String::with_capacity(text.len());
     let mut positions = Vec::new();
     let mut cursor = 0;
-    for (start, end, new) in changes {
-        ensure!(cursor <= start, "overlapping edits");
-        after.push_str(&text[cursor..start]);
-        let old = &text[start..end];
+    for edit in changes {
+        after.push_str(&text[cursor..edit.start]);
+        let old = &text[edit.start..edit.end];
+        let new = edit.new;
         if old != new {
             let same = old
                 .bytes()
@@ -53,7 +89,7 @@ pub(super) fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
             positions.push(after.len() + new.floor_char_boundary(same));
         }
         after.push_str(new);
-        cursor = end;
+        cursor = edit.end;
     }
     after.push_str(&text[cursor..]);
     ensure!(
@@ -75,7 +111,7 @@ pub(super) fn write_result(text: &str, positions: Vec<usize>) -> String {
             continue;
         }
         let prefix = &text[offset..pos];
-        number += prefix.bytes().filter(|&b| b == b'\n').count();
+        number += newlines(prefix);
         let start = prefix.rfind('\n').map_or(offset, |i| offset + i + 1);
         let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
         let left = text.ceil_char_boundary(start.max(pos.saturating_sub(120)));

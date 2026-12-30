@@ -58,7 +58,7 @@ async fn edit_does_not_claim_to_have_written_identical_content() {
 }
 
 #[tokio::test]
-async fn file_errors_explain_which_path_or_replacement_to_fix() {
+async fn file_errors_explain_which_path_to_create() {
     let d = tempfile::tempdir().unwrap();
     let w = Workspace::new(d.path()).unwrap();
     for name in ["read", "edit"] {
@@ -74,18 +74,30 @@ async fn file_errors_explain_which_path_or_replacement_to_fix() {
             "{error}"
         );
     }
-    fs::write(d.path().join("shared"), "start\nAAA\nend\n").unwrap();
-    let error = w
-        .execute(
-            "edit",
-            &json!({"path":"shared","edits":[
-                {"oldText":"start","newText":"begin"},
-                {"oldText":"AA","newText":"B"}
-            ]}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+}
+
+async fn rejected_edit(src: &str, edits: serde_json::Value) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    fs::write(d.path().join("shared"), src).unwrap();
+    let args = json!({"path":"shared","edits":edits});
+    let preview = w.preview("edit", &args).err().unwrap().to_string();
+    let apply = w.execute("edit", &args).await.unwrap_err().to_string();
+    assert_eq!(preview, apply);
+    assert_eq!(fs::read_to_string(d.path().join("shared")).unwrap(), src);
+    apply
+}
+
+#[tokio::test]
+async fn ambiguous_edits_detect_overlapping_matches_on_the_same_line() {
+    let error = rejected_edit(
+        "start\nAAA\nend\n",
+        json!([
+            {"oldText":"start","newText":"begin"},
+            {"oldText":"AA","newText":"B"}
+        ]),
+    )
+    .await;
     assert!(
         error.contains("edit 2")
             && error.contains("unique")
@@ -93,30 +105,68 @@ async fn file_errors_explain_which_path_or_replacement_to_fix() {
             && error.contains("line 2"),
         "{error}"
     );
-    assert_eq!(
-        fs::read_to_string(d.path().join("shared")).unwrap(),
-        "start\nAAA\nend\n"
-    );
 }
 
 #[tokio::test]
 async fn ambiguous_edits_locate_the_first_and_last_match_in_the_original_file() {
-    let d = tempfile::tempdir().unwrap();
-    let w = Workspace::new(d.path()).unwrap();
-    let src = "α\r\nA λ\r\nend\r\nB λ\r\nend\r\nC λ\r\nend\r\n";
-    fs::write(d.path().join("shared"), src).unwrap();
-    let args = json!({"path":"shared","edits":[
-        {"oldText":"α","newText":"more\nlines"},
-        {"oldText":"λ\r\nend","newText":"done"}
-    ]});
-    let preview = w.preview("edit", &args).err().unwrap().to_string();
-    let apply = w.execute("edit", &args).await.unwrap_err().to_string();
-    assert_eq!(preview, apply);
+    let apply = rejected_edit(
+        "α\r\nA λ\r\nend\r\nB λ\r\nend\r\nC λ\r\nend\r\n",
+        json!([
+            {"oldText":"α","newText":"more\nlines"},
+            {"oldText":"λ\r\nend","newText":"done"}
+        ]),
+    )
+    .await;
     assert!(
         apply.contains("edit 2") && apply.contains("line 2") && apply.contains("line 6"),
         "{apply}"
     );
-    assert_eq!(fs::read_to_string(d.path().join("shared")).unwrap(), src);
+}
+
+#[tokio::test]
+async fn overlapping_edits_report_request_numbers_and_only_the_shared_original_lines() {
+    let error = rejected_edit(
+        "header\r\nα first\r\nλ second\r\nδ third\r\nβ last",
+        json!([
+            {"oldText":"λ second\r\nδ third\r\nβ","newText":"tail"},
+            {"oldText":"header","newText":"two\nlines"},
+            {"oldText":"α first\r\nλ second\r\nδ third\r\n","newText":"head"}
+        ]),
+    )
+    .await;
+    assert!(
+        error.contains("edits 1 and 3 overlap on lines 3–4"),
+        "{error}"
+    );
+    assert!(
+        error.contains("Nothing written")
+            && error.contains("original file")
+            && error.contains("Merge")
+            && error.contains("separate calls"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_edits_locate_nested_identical_and_newline_only_intersections() {
+    for (left, right) in [
+        ("one\ntwo\nthree", "wo"),
+        ("two", "two"),
+        ("two\n", "\nthree"),
+    ] {
+        let error = rejected_edit(
+            "one\ntwo\nthree",
+            json!([
+                {"oldText":left,"newText":"merged"},
+                {"oldText":right,"newText":"!"}
+            ]),
+        )
+        .await;
+        assert!(
+            error.contains("edits 1 and 2 overlap on line 2."),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -135,7 +185,6 @@ async fn pi_surface_and_atomic_edits() {
     )
     .await
     .unwrap();
-    assert!(w.execute("edit",&json!({"path":"src/a","edits":[{"oldText":"one","newText":"two"},{"oldText":"ne","newText":"!"}]})).await.is_err());
     w.execute("edit",&json!({"path":"src/a","edits":[{"oldText":"one","newText":"two"},{"oldText":"two","newText":"NEW"}]})).await.unwrap();
     assert_eq!(
         w.execute("read", &json!({"path":"src/a","offset":2,"limit":1}))
