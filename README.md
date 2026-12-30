@@ -8,9 +8,28 @@
 
 [Install](#install) · [Quick start](#quick-start) · [User guide](docs/guide.md) · [Swarm coordination](docs/swarms.md) · [Rust library](docs/guide.md#embed-rupi)
 
-![Rupi Activity demo showing a parser worker editing Rust code and coordinating with a test worker](docs/activity.svg)
+![Rupi’s Activity view showing two workers and a live diff for port validation](docs/activity.png)
+
+*Rupi running in a terminal with a scripted local model and a sample project.*
 
 ## Install
+
+On Linux or macOS, install the latest release without sudo.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/withzombies/rupi/main/install.sh | bash
+```
+
+The [installer](install.sh) detects your CPU, verifies the archive against the release’s SHA-256 checksum and installs `rupi` in `~/.local/bin`. Run it again to upgrade. If your shell can’t find `rupi`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
+
+<details>
+<summary>Pin a version, download manually or build from source</summary>
+
+To choose a version and destination, run
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/withzombies/rupi/v0.1.0/install.sh | RUPI_VERSION=v0.1.0 RUPI_INSTALL_DIR="$HOME/bin" bash
+```
 
 [Download a release](https://github.com/withzombies/rupi/releases/latest) for Linux or macOS. Choose `arm64` for Apple silicon or ARM Linux, and `x86_64` for Intel Macs or 64-bit Intel and AMD Linux systems. Compare the archive’s SHA-256 digest with `SHA256SUMS`, extract it and put `rupi` on your PATH. The macOS builds are not notarized.
 
@@ -20,6 +39,8 @@ To build from source with [Rust](https://rustup.rs/), run
 cargo install --locked --git https://github.com/withzombies/rupi.git rupi
 rupi --version
 ```
+
+</details>
 
 ## Quick start
 

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Exercise the documented pipe with local release assets and no network.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home" PATH="$tmp/bin:$PATH" FIXTURES="$tmp/assets"
+unset RUPI_INSTALL_DIR RUPI_VERSION
+mkdir -p "$tmp/bin" "$FIXTURES"
+cat > "$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+base=https://github.com/withzombies/rupi/releases
+case "${!#}" in
+    "$base/latest/download/SHA256SUMS"|"$base/download/v1.2.3/SHA256SUMS") cat "$FIXTURES/SHA256SUMS" ;;
+    "$base/download/v1.2.3/$EXPECTED") cat "$FIXTURES/$EXPECTED" ;;
+    *) echo "Unexpected download: ${!#}" >&2; exit 1 ;;
+esac
+SH
+cat > "$tmp/bin/uname" <<'SH'
+#!/bin/sh
+case $1 in
+    -s) echo "$OS" ;;
+    -m) echo "$CPU" ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$tmp/bin/"*
+while read -r OS CPU platform; do
+    export OS CPU
+    name=rupi-v1.2.3-$platform
+    export EXPECTED=$name.tar.gz
+    mkdir -p "$tmp/$name"
+    printf '#!/bin/sh\necho "rupi 1.2.3"\n' > "$tmp/$name/rupi"
+    chmod +x "$tmp/$name/rupi"
+    tar -czf "$FIXTURES/$EXPECTED" -C "$tmp" "$name"
+    (cd "$FIXTURES" && shasum -a 256 "$EXPECTED" >> SHA256SUMS)
+    bash < install.sh
+    test "$("$HOME/.local/bin/rupi" --version)" = "rupi 1.2.3"
+done <<'PLATFORMS'
+Linux x86_64 linux-x86_64
+Linux aarch64 linux-arm64
+Darwin x86_64 macos-x86_64
+Darwin arm64 macos-arm64
+PLATFORMS
+
+export OS=Linux CPU=x86_64 EXPECTED=rupi-v1.2.3-linux-x86_64.tar.gz
+export RUPI_INSTALL_DIR="$tmp/custom path" RUPI_VERSION=v1.2.3
+bash < install.sh
+printf 'corrupt' >> "$FIXTURES/$EXPECTED"
+if bash < install.sh 2>"$tmp/error"; then exit 1; fi
+grep -qi checksum "$tmp/error"
+test "$("$RUPI_INSTALL_DIR/rupi" --version)" = "rupi 1.2.3"
+if CPU=unsupported bash < install.sh 2>"$tmp/error"; then exit 1; fi
+grep -qi unsupported "$tmp/error"
