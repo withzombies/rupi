@@ -149,6 +149,7 @@ impl Ui {
             Next::Paused => (),
             Next::Idle => self.suggest(),
         }
+        self.restore_mode_draft();
     }
 
     fn close_turn(&mut self, end: End) {
@@ -164,6 +165,7 @@ impl Ui {
         }
         self.queue.recover();
         self.log_interruption();
+        self.restore_mode_draft();
         self.commands.set_live("");
         self.inputs.clear();
         self.finish_partial("lead");

@@ -11,6 +11,102 @@ fn fuzzy_and_live() {
 }
 
 #[tokio::test]
+async fn a_live_mode_draft_waits_for_manual_submission_after_the_queue_drains() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("initial");
+    ui.edit = editor("plain follow-up");
+    testing::key(&mut ui, K::Tab, Mod::NONE);
+    let text = "/persistent compare designs";
+    for c in text.chars() {
+        testing::key(&mut ui, K::Char(c), Mod::NONE);
+    }
+    for code in [K::Tab, K::Enter] {
+        testing::key(&mut ui, code, Mod::NONE);
+        let frame = testing::render(&mut ui, 64, 6);
+        assert!(
+            frame.contains("when idle") && frame.contains(text),
+            "{frame}"
+        );
+        assert_eq!(ui.commands.live(), text);
+        assert_eq!(ui.queue.items.len(), 1);
+        assert!(ui.queue.steering.is_empty());
+    }
+    model.complete(&mut ui, "first").await;
+    assert_eq!(ui.last_prompt, "plain follow-up");
+    assert_eq!(ui.commands.live(), text);
+    model.complete(&mut ui, "done").await;
+    assert!(!ui.busy() && ui.commands.live().is_empty());
+    assert_eq!(ui.edit.lines(), [text]);
+    let command = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&command);
+    assert_eq!(ui.mode(), Mode::Persistent);
+    assert_eq!(ui.default_mode, Mode::Chat);
+    assert_eq!(ui.last_prompt, "compare designs");
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mode_command_can_finish_typing_after_the_running_answer_ends() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("initial");
+    ui.paste_text("/per");
+    model.complete(&mut ui, "done").await;
+    ui.paste_text("sistent check edge cases");
+    let command = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&command);
+    assert_eq!(ui.mode(), Mode::Persistent);
+    assert_eq!(ui.last_prompt, "check edge cases");
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_turn_keeps_a_live_mode_draft_for_manual_submission() {
+    let mut ui = testing::ui_with_model();
+    testing::mark_busy(&mut ui, Mode::Goal);
+    ui.paste_text("/swarm check the result");
+    testing::key(&mut ui, K::Char('c'), Mod::CONTROL);
+    assert!(!ui.busy() && ui.commands.live().is_empty());
+    assert_eq!(ui.edit.lines(), ["/swarm check the result"]);
+    assert!(ui.queue.items.is_empty());
+}
+
+#[tokio::test]
+async fn a_live_mode_draft_cannot_expand_an_earlier_drafts_paste() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let marker = ui.pastes.fold("old content".repeat(140));
+    ui.submit("initial");
+    ui.paste_text(&format!("/plan {marker}"));
+    model.complete(&mut ui, "done").await;
+    let command = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&command);
+    assert_eq!(ui.mode(), Mode::Plan);
+    assert_eq!(ui.last_prompt, marker);
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_mode_drafts_preserve_the_board_shortcut_and_existing_editor() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("initial");
+    ui.paste_text("/swarm board");
+    testing::key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.panel == Panel::Board);
+    ui.edit = editor("keep my own draft");
+    ui.paste_text("/goal follow-up");
+    testing::key(&mut ui, K::Enter, Mod::NONE);
+    model.complete(&mut ui, "done").await;
+    assert_eq!(ui.commands.live(), "/goal follow-up");
+    assert!(testing::render(&mut ui, 80, 12).contains("draft"));
+    testing::key(&mut ui, K::Esc, Mod::NONE);
+    assert!(ui.commands.live().is_empty());
+    assert_eq!(ui.edit.lines(), ["keep my own draft"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn retry_targets_one_live_inference_and_ignores_stale_handles() {
     let mut ui = testing::ui();
     testing::mark_busy(&mut ui, Mode::Chat);

@@ -59,9 +59,8 @@ impl Ui {
                 self.open(Panel::Sandbox);
             }
             "/model" | "/models" => self.select_model(arg),
-            _ if let Some(name) = cmd.strip_prefix('/') => {
-                let mode = Mode::from_str(name, false)
-                    .map_err(|_| anyhow::anyhow!("Unknown command · /help"))?;
+            _ if cmd.starts_with('/') => {
+                let mode = mode_command(cmd).context("Unknown command · /help")?;
                 if arg.is_empty() {
                     self.default_mode = mode
                 } else {

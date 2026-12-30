@@ -72,7 +72,7 @@ impl Pastes {
             return Some(self.marker(prompt.to_owned()));
         }
         let (command, argument) = text.split_once(char::is_whitespace)?;
-        Mode::from_str(command.strip_prefix('/')?, false).ok()?;
+        commands::mode_command(command)?;
         if argument.trim().is_empty() {
             return None;
         }

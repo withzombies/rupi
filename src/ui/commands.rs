@@ -12,6 +12,10 @@ use ratatui::{
     style::Style,
 };
 
+pub(super) fn mode_command(cmd: &str) -> Option<Mode> {
+    Mode::from_str(cmd.strip_prefix('/')?, false).ok()
+}
+
 #[derive(Default)]
 pub(super) struct Commands {
     pub live: TextArea<'static>,
@@ -22,6 +26,9 @@ pub(super) struct Commands {
 impl Commands {
     pub fn live(&self) -> &str {
         &self.live.lines()[0]
+    }
+    fn mode_draft(&self) -> bool {
+        mode_command(split(self.live()).0).is_some()
     }
     pub fn set_live(&mut self, text: &str) {
         self.live = editor(text);
@@ -181,6 +188,9 @@ impl Ui {
         (name.starts_with('/') && catalog::known(name)).then_some(name)
     }
     pub fn entries(&self) -> Vec<Entry> {
+        if self.commands.mode_draft() {
+            return vec![];
+        }
         let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {
             entries.retain(|(cmd, _)| {
@@ -195,6 +205,16 @@ impl Ui {
         }
         entries
     }
+    /// The live line is literal, so restore it like history. Never execute a
+    /// mode automatically, consume a waiting prompt or replace a second draft.
+    pub(super) fn restore_mode_draft(&mut self) {
+        if !self.busy() && self.edit.is_empty() && self.commands.mode_draft() {
+            self.edit = self.pastes.recall(self.commands.live());
+            self.commands.set_live("");
+            self.can_restore = false;
+            self.history.reset();
+        }
+    }
     pub(super) fn can_start_live_command(&self) -> bool {
         self.busy()
             && self.commands.live().is_empty()
@@ -204,6 +224,8 @@ impl Ui {
 
     /// Consume picker navigation before the text editor or a waiting permission.
     pub fn command_key(&mut self, k: KeyEvent) -> bool {
+        // The run can end between the slash and the last letter of a mode.
+        self.restore_mode_draft();
         let code = k.code;
         if code == K::Char('/') && self.can_start_live_command() {
             self.commands.set_live("/");
@@ -249,6 +271,7 @@ impl Ui {
         if live {
             match code {
                 K::Esc => self.commands.set_live(""),
+                K::Enter if self.commands.mode_draft() => (),
                 K::Enter => {
                     let cmd = self.commands.live().to_owned();
                     self.commands.set_live("");
@@ -292,6 +315,15 @@ pub(super) fn picker(f: &mut Frame, ui: &Ui, area: Rect) -> bool {
         f.render_widget(&ui.commands.live, field)
     } else {
         f.render_widget(&ui.edit, field)
+    }
+    if ui.commands.mode_draft() {
+        let hint = if ui.edit.is_empty() {
+            " Enter when idle · Tab can't queue a mode · Esc discard"
+        } else {
+            " Another draft is open · Esc back to keep it"
+        };
+        f.render_widget(hint.fg(GOLD), menu);
+        return true;
     }
     let selected = ui.commands.selected.min(entries.len().saturating_sub(1));
     let start = selected / 4 * 4;
