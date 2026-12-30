@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, io::Read, path::Path};
 pub(super) struct Snapshot {
     files: BTreeMap<PathBuf, Option<String>>,
     limited: bool,
+    root: Option<cap_std::fs::Dir>,
 }
 impl Snapshot {
     pub fn capture(root: &Path) -> Self {
@@ -58,9 +59,13 @@ impl Snapshot {
             snap.limited |= data.is_none();
             snap.files.insert(path.into(), data);
         }
+        snap.root = Some(dir);
         snap
     }
     pub fn compare(self, after: Self) -> String {
+        if after.root.is_none() {
+            return "Partial snapshot · workspace unavailable, cannot compare changes.\n".into();
+        }
         let mut patch = String::new();
         for path in self
             .files
@@ -71,6 +76,14 @@ impl Snapshot {
             let old = self.files.get(path);
             let new = after.files.get(path);
             if old == new {
+                continue;
+            }
+            // A new ignore rule or a walk limit can hide an existing file.
+            // Only include deleted contents when the path really disappeared.
+            if new.is_none()
+                && let Some(dir) = &after.root
+                && !matches!(dir.symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
                 continue;
             }
             let kind = if old.is_none() {
@@ -117,6 +130,42 @@ fn diff_uses_dirty_baseline() {
     let patch = before.compare(Snapshot::capture(d.path()));
     assert!(
         patch.contains("+added") && patch.contains("+shell") && !patch.contains("+existing"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn ignored_files_are_not_deletions() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("data"), "old contents").unwrap();
+    let before = Snapshot::capture(d.path());
+    std::fs::write(d.path().join(".gitignore"), "data\n").unwrap();
+    let patch = before.compare(Snapshot::capture(d.path()));
+    assert!(
+        !patch.contains("Deleted data") && !patch.contains("old contents"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn only_confirmed_deletions_are_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("gone");
+    std::fs::write(&file, "contents").unwrap();
+    let before = Snapshot::capture(&root);
+    let before_loss = Snapshot::capture(&root);
+    std::fs::remove_file(file).unwrap();
+    assert!(
+        before
+            .compare(Snapshot::capture(&root))
+            .contains("Deleted gone")
+    );
+    std::fs::remove_dir(&root).unwrap();
+    let patch = before_loss.compare(Snapshot::capture(&root));
+    assert!(
+        patch.contains("Partial snapshot") && !patch.contains("Deleted gone"),
         "{patch}"
     );
 }
