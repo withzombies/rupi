@@ -481,3 +481,91 @@ fn page_up_immediately_leaves_follow_mode_and_keeps_the_position_as_output_arriv
     testing::key(&mut ui, K::Home, Mod::NONE);
     assert!(render(&mut ui, 100, 17).contains("output-00"));
 }
+
+#[tokio::test]
+async fn sandbox_commands_and_launch_flags_grant_the_same_files_and_show_the_actual_scope()
+-> Result<()> {
+    use clap::Parser;
+    let (root, mut ui, _model) = testing::project()?;
+    let create = |relative: &str| root.path().join(relative);
+    std::fs::create_dir(create("writable files"))?;
+    std::fs::create_dir(create("read only"))?;
+    std::fs::create_dir_all(create("sdk/bin"))?;
+    std::fs::write(create("rules.txt"), "one file")?;
+    let dir = root.path().canonicalize()?;
+    let args = [
+        ("--add-dir", "add", "writable files"),
+        ("--read-dir", "read", "read only"),
+        ("--read-file", "read", "rules.txt"),
+        ("--toolchain", "toolchain", "sdk"),
+    ];
+    let mut flags = vec![
+        "rupi".to_owned(),
+        "--sandbox".into(),
+        "--allow-loopback".into(),
+    ];
+    ui.submit("/sandbox on");
+    ui.submit("/sandbox loopback on");
+    for (flag, command, name) in args {
+        flags.push(flag.into());
+        flags.push(dir.join(name).display().to_string());
+        ui.open(Panel::None);
+        ui.submit(&format!("/sandbox {command}\t../{name}"));
+        assert!(ui.panel == Panel::Sandbox, "{command} {name}");
+    }
+    let launched = crate::Cli::try_parse_from(flags)?.workspace()?;
+    let frame = render(&mut ui, 140, 26);
+    for label in [
+        "Sandbox on",
+        "writable files",
+        "read only",
+        "rules.txt",
+        "toolchain (read only)",
+    ] {
+        assert!(frame.contains(label), "{label}: {frame}");
+    }
+    let ws = &ui.settings.workspace;
+    assert!(ws.shell_sandbox() && ws.loopback());
+    assert_eq!(launched.network_scope(), ws.network_scope());
+    assert_eq!(&launched.roots()[1..], &ws.roots()[1..]);
+    assert!(launched.read_files().eq(ws.read_files()));
+    assert_eq!(launched.toolchains(), ws.toolchains());
+    assert!(ws.is_read_only(&dir.join("read only")));
+    assert!(!ws.is_read_only(&dir.join("writable files")));
+    ui.submit("/sandbox loopback off");
+    assert!(!ui.settings.workspace.loopback());
+    ui.submit("/sandbox reset");
+    let ws = &ui.settings.workspace;
+    assert!(ws.shell_sandbox() && ws.roots().len() == 1);
+    assert!(ws.read_files().next().is_none() && ws.toolchains().is_empty());
+    ui.submit("/sandbox off");
+    assert!(render(&mut ui, 90, 14).contains("Sandbox off"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_grants_leave_the_workspace_unchanged() -> Result<()> {
+    use clap::Parser;
+    let (root, mut ui, _model) = testing::project()?;
+    let dir = root.path();
+    std::fs::create_dir(dir.join("read only"))?;
+    for arg in ["maybe", "add", "toolchain ../read only", "read ../missing"] {
+        ui.pending.clear();
+        ui.submit(&format!("/sandbox {arg}"));
+        assert!(ui.panel == Panel::None);
+        assert!(
+            ui.pending
+                .iter()
+                .any(|line| line.to_string().contains("Sandbox ·"))
+        );
+    }
+    let ws = &ui.settings.workspace;
+    assert_eq!(ws.roots(), [ws.root()]);
+    assert!(ws.read_files().next().is_none() && ws.toolchains().is_empty());
+    assert!(
+        crate::Cli::try_parse_from(["rupi", "--read-file", dir.to_str().unwrap()])?
+            .workspace()
+            .is_err()
+    );
+    Ok(())
+}

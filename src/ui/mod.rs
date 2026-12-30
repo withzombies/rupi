@@ -254,41 +254,10 @@ impl Ui {
             }
             "/history" => self.open(Panel::History),
             "/sandbox" => {
-                let ws = &mut self.settings.workspace;
-                let update = match arg {
-                    "" => Ok(()),
-                    "reset" => {
-                        ws.reset_grants();
-                        Ok(())
-                    }
-                    "on" | "off" => {
-                        ws.set_shell_sandbox(arg == "on");
-                        Ok(())
-                    }
-                    "loopback on" | "loopback off" => {
-                        ws.allow_loopback(arg == "loopback on");
-                        Ok(())
-                    }
-                    _ if arg.starts_with("add ") => ws.grant(ws.root().join(arg[4..].trim())),
-                    _ if arg.starts_with("read ") => {
-                        let path = arg[5..].trim();
-                        let expanded = path
-                            .strip_prefix("~/")
-                            .and_then(|rest| std::env::home_dir().map(|home| home.join(rest)));
-                        ws.grant_read(expanded.unwrap_or_else(|| ws.root().join(path)))
-                    }
-                    _ if arg.starts_with("toolchain ") => {
-                        ws.grant_toolchain(ws.root().join(arg[10..].trim()))
-                    }
-                    _ => Err(anyhow::anyhow!(
-                        "Use /sandbox on|off, add|toolchain DIR, read PATH, loopback on|off, or reset"
-                    )),
-                };
-                if let Err(e) = update {
-                    self.note(format!("Sandbox · {e}"), GOLD);
-                    return false;
+                match crate::workspace::sandbox_command(&mut self.settings.workspace, arg) {
+                    Ok(()) => self.open(Panel::Sandbox),
+                    Err(e) => self.note(format!("Sandbox · {e}"), GOLD),
                 }
-                self.open(Panel::Sandbox)
             }
             "/model" | "/models" => self.select_model(arg),
             _ if let Some(name) = cmd.strip_prefix('/')

@@ -19,6 +19,7 @@ mod print;
 use outcomes::Outcomes;
 mod sessions;
 mod ui;
+mod workspace;
 #[derive(Parser)]
 #[command(version,about="A small local-first coding agent",group=clap::ArgGroup::new("mode").args(["plan","goal","swarm","persistent"]))]
 struct Cli {
@@ -166,28 +167,6 @@ impl Cli {
         } else {
             Mode::Chat
         }
-    }
-    fn workspace(&self) -> Result<Workspace> {
-        let mut workspace = Workspace::new(env::current_dir()?)?;
-        workspace.set_shell_sandbox(self.sandbox || self.sandbox_check);
-        workspace.set_bash_timeout(self.bash_timeout)?;
-        if self.repo_scope {
-            workspace.repository_scope("repo")?;
-        }
-        workspace.allow_loopback(self.allow_loopback);
-        for path in &self.add_dir {
-            workspace.grant(path)?
-        }
-        for path in &self.read_dir {
-            workspace.grant_read(path)?
-        }
-        for path in &self.toolchain {
-            workspace.grant_toolchain(path)?
-        }
-        for file in &self.read_file {
-            workspace.grant_read_file(file)?;
-        }
-        Ok(workspace)
     }
     fn config(&self) -> Result<Config> {
         let mut c = if !self.endpoint.is_empty() {

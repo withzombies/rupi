@@ -27,6 +27,8 @@ This uses the real shell launcher, writes probes to a private temporary home and
 | Test a local server on macOS | `--allow-loopback` | `/sandbox loopback on` |
 | Revoke extra grants | Restart without the flags | `/sandbox reset` |
 
+Both forms resolve relative paths from the active checkout. A leading `~/` refers to your home directory. In the terminal, type paths with spaces directly after the grant name.
+
 Repeat directory flags as needed. Use absolute paths to address files outside the main project. A toolchain grants read access to the tree and adds its `bin` to the command search path. Only grant toolchains you trust. Read-only and writable roots must be disjoint. Reset keeps the starting directory, clears extra grants and turns off host loopback. Grants apply to new work and stay out of saved conversations.
 
 ### Git and other dotfiles

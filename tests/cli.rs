@@ -77,7 +77,7 @@ fn sandbox_git_only_finds_explicitly_granted_home_configs() {
             .arg("--sandbox-check");
         if enabled {
             cmd.arg("--read-file")
-                .arg(home.path().join(".gitconfig"))
+                .arg("~/.gitconfig")
                 .arg("--read-file")
                 .arg(xdg.join("config"));
         }
