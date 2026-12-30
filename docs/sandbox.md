@@ -2,7 +2,7 @@
 
 The CLI runs Bash directly on your host by default. Commands have your normal filesystem access, environment variables, Git configuration and network access. This includes credentials available to processes you run. In `/yolo`, a model can use these without an approval prompt.
 
-Rupi asks the lead and workers to keep file searches inside the workspace and granted paths unless you request a wider search. This prompt leaves host permissions unchanged. A missing compiler, for example, should prompt a check of `PATH` and the project's build instructions.
+Rupi asks the lead and workers to search the workspace and granted paths. It tells them to leave shell history, private session logs and unrelated projects alone unless you explicitly request them. If files appear in the Git index during a run, the agent should preserve them and report the change. Git status alone cannot establish who staged a file. These instructions leave host permissions unchanged.
 
 Use `rupi --sandbox` to isolate Bash, or toggle `/sandbox on` and `/sandbox off` between turns. The choice applies to the lead, all workers and commands you type with `!` or `!!`. File tools stay scoped to their grants in either mode. Library workspaces start isolated unless the caller uses `set_shell_sandbox(false)`.
 

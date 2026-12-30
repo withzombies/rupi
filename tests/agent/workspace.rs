@@ -202,7 +202,9 @@ async fn host_shell_search_guidance_reaches_the_lead_and_its_workers() -> Result
             for part in [
                 "host shell",
                 "workspace and granted paths",
-                "unless asked",
+                "shell history",
+                "session logs",
+                "explicit user request",
                 "PATH",
                 "missing tools",
             ] {
@@ -304,6 +306,10 @@ async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_sep
         // the read-only tools directly with no shell approval.
         assert!(request.system.contains("git_status and git_diff tools"));
         assert!(request.system.contains("git status") && request.system.contains("git diff"));
+        // The index can change while an assignment is running, even when
+        // nothing was staged at its start. Git status can't identify an actor.
+        assert!(request.system.contains("unexpected staging"));
+        assert!(request.system.contains("who staged"));
         for rule in ["requested hunks", "same file", "report commit scope"] {
             assert!(guidance.contains(rule), "missing {rule} in {guidance}");
         }

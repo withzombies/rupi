@@ -198,7 +198,7 @@ impl Agent {
                 ""
             };
             lines.push(format!(
-                "Check dirty targets with the git_status and git_diff tools.{shell} Preserve unrelated work."
+                "Check dirty targets with the git_status and git_diff tools.{shell} Preserve unrelated work. Report unexpected staging without investigating who staged it."
             ));
             if let Some(count @ 1..) = run.board.staged_at_start {
                 lines.push(format!("Already staged at turn start: {count} changed path(s). Preserve that work unless explicitly requested."));
@@ -220,7 +220,7 @@ impl Agent {
                 self.workspace.network_scope()
             ));
             if !self.workspace.shell_sandbox() {
-                lines.push("Limit file searches to the workspace and granted paths unless asked otherwise. Check PATH and project setup. Report missing tools and continue independent work.".into());
+                lines.push("Search the workspace and granted paths. Reading shell history, private session logs or unrelated projects requires an explicit user request. Check PATH and project setup. Report missing tools and continue independent work.".into());
             }
             lines.push("Stage or commit only with current task authorization or standing instruction. Completed tasks grant none.".into());
         } else if has("write") {
