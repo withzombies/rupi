@@ -196,7 +196,7 @@ async fn mixed_shell_git_and_file_checks_trigger_one_actionable_reminder_before_
                 _ => None,
             })
             .collect();
-        assert_eq!(reminders.len(), usize::from(steps >= 3), "step {steps}");
+        assert_eq!(reminders.len(), usize::from(steps == 3), "step {steps}");
         if let Some(hint) = reminders.first() {
             assert!(
                 hint.contains("failing test") && hint.contains("review-only"),
@@ -226,11 +226,81 @@ async fn mixed_shell_git_and_file_checks_trigger_one_actionable_reminder_before_
             _ => say("changed"),
         })
     });
-    a.run(&mut Session::default(), "change target", Mode::Chat)
-        .await?;
+    let mut session = Session::default();
+    a.run(&mut session, "change target", Mode::Chat).await?;
+    assert!(
+        !session
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::User(s) if s.starts_with("[rupi progress check]")))
+    );
     assert_eq!(
         std::fs::read_to_string(root.path().join("target.txt"))?,
         "new"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_worker_does_not_replay_an_old_progress_check_on_reassignment() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.workers = 1;
+    a.max_steps = 14;
+    a.model = respond(|r| {
+        if r.agent == "parser-review" {
+            let editing = r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s.starts_with("Apply the fix")));
+            let checked = r
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::Results(_)))
+                .count();
+            let hint = r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s.starts_with("[rupi progress check]")));
+            if editing {
+                assert!(!hint, "a completed assignment's reminder leaked");
+                return Ok(if checked == 8 {
+                    call("write", json!({"path":"parser","content":"fixed"}))
+                } else {
+                    say("change complete")
+                });
+            }
+            assert_eq!(hint, checked == 8);
+            return Ok(if checked < 8 {
+                call("ls", json!({}))
+            } else {
+                say("gap identified")
+            });
+        }
+        let history = format!("{:?}", r.messages);
+        let assign = |task| {
+            call(
+                "subagent",
+                json!({"tasks":[{"name":"parser-review", "task":task}]}),
+            )
+        };
+        if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+            return Ok(assign("Review only"));
+        }
+        if history.contains("Report: change complete") {
+            return Ok(say("finished"));
+        }
+        if history.contains("Report: gap identified") && !history.contains("Apply the fix") {
+            return Ok(assign("Apply the fix in parser"));
+        }
+        Ok(call("board", json!({"wait":5})))
+    });
+    a.run(&mut Session::default(), "review then fix", Mode::Swarm)
+        .await?;
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("parser"))?,
+        "fixed"
     );
     Ok(())
 }

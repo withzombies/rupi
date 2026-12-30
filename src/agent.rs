@@ -547,7 +547,17 @@ impl Agent {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let step = self.step(&run, &files, stage, remaining, &mut recovery);
-                let result = step.infer(&run, history, &mut turn_input).await;
+                // Leave fresh instructions, answers and worker reports last.
+                let reminder = if remaining > 2
+                    && step.allows("edit")
+                    && !run.board.has_queued_turn()
+                    && matches!(history.last(), Some(Message::Results(_)))
+                {
+                    progress_check.reminder()
+                } else {
+                    None
+                };
+                let result = step.infer(&run, history, &mut turn_input, reminder).await;
                 let result = if final_swarm_report
                     || (run.lead() && stage.report() && run.mode.is_persistent())
                 {
@@ -824,14 +834,6 @@ impl Agent {
                             history.push(Message::User(format!("[Swarm] {} Check progress and unblock workers before continuing your work.",run.board.pool.status())));
                         }
                     }
-                }
-                if remaining > 2
-                    && step.allows("edit")
-                    && !run.board.has_queued_turn()
-                    && self.current_access() != Access::Read
-                    && let Some(message) = progress_check.reminder()
-                {
-                    history.push(message);
                 }
                 if let Some(answer) = finish {
                     if !run.board.seal_if_empty() {

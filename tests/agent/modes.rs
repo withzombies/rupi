@@ -203,14 +203,11 @@ impl Model for Inspect {
             .iter()
             .filter(|m| matches!(m,Message::User(s) if s.contains("smallest useful edit")))
             .count();
-        if steps < 8 {
-            assert_eq!(reminders, 0);
-        } else {
-            assert_eq!(
-                reminders,
-                usize::from(r.tools.iter().any(|t| t.name == "edit"))
-            );
-        }
+        assert_eq!(
+            reminders,
+            usize::from(steps == 8 && r.tools.iter().any(|t| t.name == "edit")),
+            "step {steps}"
+        );
         Ok(if steps < 12 {
             call("ls", json!({}))
         } else {
