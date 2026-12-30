@@ -1,0 +1,237 @@
+use super::*;
+
+#[tokio::test]
+async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
+    let (url, server) = server(vec![
+        json!({"choices":[{"message":{"reasoning_content":"first draft","tool_calls":[{"id":"probe","function":{"name":"read","arguments":{"path":"status"}}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"checked","reasoning_content":"second draft"}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"recommend","arguments":"not JSON"}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"stop","arguments":{"status":"complete","reason":"verified"}}}]}}]}).to_string(),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("status"), "42 passed").unwrap();
+    let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let agent = Agent::new(
+        Arc::new(ep.model("test")),
+        tools::Workspace::new(temp.path()).unwrap(),
+    );
+    let mut session = Session::default();
+    let result = agent
+        .run(&mut session, "check", Mode::Persistent)
+        .await
+        .unwrap();
+    assert_eq!(result, "checked\ncomplete: verified");
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests[1].1["messages"][2]["reasoning_content"],
+        "first draft"
+    );
+    assert_eq!(requests[2].1["tools"], requests[3].1["tools"]);
+    for (_, review) in &requests[2..] {
+        assert_eq!(review["tools"].as_array().unwrap().len(), 2);
+        let evidence = review["messages"].as_array().unwrap();
+        assert_eq!(evidence[2]["tool_calls"][0]["id"], "probe");
+        assert_eq!(evidence[3]["content"], "42 passed");
+        assert_eq!(evidence[4]["content"], "checked");
+        assert!(
+            evidence
+                .iter()
+                .all(|m| m.get("reasoning_content").is_none())
+        );
+    }
+    assert!(
+        matches!(&session.messages[3], Message::Assistant(reply) if reply.reasoning == "second draft")
+    );
+}
+
+#[tokio::test]
+async fn planning_uses_direct_nemo_for_the_team_and_recovers_a_bad_batch() -> anyhow::Result<()> {
+    for (effort, planning) in [(None, "none"), (Some(Effort::Low), "low")] {
+        let reply = |message: Value| json!({"choices":[{"message":message}]}).to_string();
+        let (url, server) = server(vec![
+            json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string(),
+            reply(json!({"tool_calls":[{"id":"bad","function":{"name":"read","arguments":"{"}}]})),
+            reply(
+                json!({"tool_calls":[{"id":"job","function":{"name":"subagent","arguments":{
+                    "tasks":[{"name":"check","task":"inspect the interface"}]
+                }}}]}),
+            ),
+            reply(json!({"content":"interface findings"})),
+            reply(json!({"content":"plan ready"})),
+            reply(json!({"content":"back in chat"})),
+        ]);
+        let mut config = discovery::Config::default();
+        let mut ep = Endpoint::new(Api::OpenAi, url, None)?;
+        ep.effort = effort;
+        config.providers.insert("fixture".into(), ep);
+        let catalog = config.discover().await;
+        let model = &catalog.models[0];
+        let project = tempfile::tempdir()?;
+        let mut agent = Agent::new(
+            Arc::new(model.endpoint.model(&model.id)),
+            tools::Workspace::new(project.path())?,
+        );
+        agent.access = Access::All;
+        let mut session = Session::default();
+        assert_eq!(
+            agent
+                .run(&mut session, "plan with a worker", Mode::Plan)
+                .await?,
+            "plan ready"
+        );
+        assert_eq!(
+            agent.run(&mut session, "next", Mode::Chat).await?,
+            "back in chat"
+        );
+        let requests = server.join().unwrap();
+        let efforts: Vec<_> = requests[1..]
+            .iter()
+            .map(|(_, b)| b["reasoning_effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, [planning, "low", planning, planning, "low"]);
+        for (_, body) in &requests[1..=4] {
+            assert!(!body["tools"].as_array().unwrap().iter().any(|t| matches!(
+                t["function"]["name"].as_str(),
+                Some("bash" | "write" | "edit")
+            )));
+        }
+        assert!(
+            requests[4].1["messages"]
+                .to_string()
+                .contains("interface findings")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn truncated_work_and_review_retry_directly_without_replaying_actions() {
+    for (effort, retry) in [(None, "none"), (Some(Effort::Low), "low")] {
+        let cutoff = sse(vec![
+            json!({"choices":[{"delta":{"reasoning_content":"unfinished","tool_calls":[{"index":0,"id":"bad","function":{"name":"write","arguments":"{\"path\":\"bad\",\"content\":\"cut\"}"}}]}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+        ]);
+        let (url, server) = server(vec![
+            json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string(),
+            cutoff,
+            json!({"choices":[{"message":{"tool_calls":[{"id":"ok","function":{"name":"write","arguments":{"path":"ok","content":"done"}}}]}}]}).to_string(),
+            json!({"choices":[{"message":{"content":"written"}}]}).to_string(),
+            json!({"choices":[{"message":{"reasoning_content":"unfinished review"},"finish_reason":"length"}]}).to_string(),
+            json!({"choices":[{"message":{"tool_calls":[{"id":"stop","function":{"name":"stop","arguments":{"status":"complete","reason":"verified"}}}]}}]}).to_string(),
+        ]);
+        let mut config = discovery::Config::default();
+        let mut ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+        ep.effort = effort;
+        config.providers.insert("fixture".into(), ep);
+        let catalog = config.discover().await;
+        let model = &catalog.models[0];
+        let tmp = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(
+            Arc::new(model.endpoint.model(&model.id)),
+            tools::Workspace::new(tmp.path()).unwrap(),
+        );
+        agent.access = Access::Write;
+        let answer = agent
+            .run(&mut Session::default(), "make a file", Mode::Persistent)
+            .await
+            .unwrap();
+        assert_eq!(answer, "written\ncomplete: verified");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("ok")).unwrap(),
+            "done"
+        );
+        assert!(!tmp.path().join("bad").exists());
+        let req = server.join().unwrap();
+        let efforts: Vec<_> = req[1..]
+            .iter()
+            .map(|(_, body)| body["reasoning_effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, ["low", retry, "low", "low", retry]);
+        assert_eq!(req[1].1["max_tokens"], req[2].1["max_tokens"]);
+        assert_eq!(req[4].1["max_tokens"], 2048);
+        assert_eq!(req[5].1["max_tokens"], 4096);
+        for (first, second) in [(1, 2), (4, 5)] {
+            assert_eq!(req[first].1["tools"], req[second].1["tools"]);
+            assert!(!req[second].1["messages"].to_string().contains("unfinished"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let d = tempfile::tempdir().unwrap();
+        let (truncated, complete) = if api == Api::OpenAi {
+            (
+                json!({"choices":[{"message":{"tool_calls":[{"id":"id","function":{"name":"write","arguments":{"path":"cut","content":"partial"}}}]},"finish_reason":"length"}]}),
+                json!({"choices":[{"message":{"content":"recovered"}}]}),
+            )
+        } else {
+            (
+                json!({"content":[{"type":"tool_use","id":"id","name":"write","input":{"path":"cut","content":"partial"}}],"stop_reason":"max_tokens"}),
+                json!({"content":[{"type":"text","text":"recovered"}]}),
+            )
+        };
+        for success in [true, false] {
+            let (url, h) = server(vec![
+                truncated.to_string(),
+                if success {
+                    complete.to_string()
+                } else {
+                    truncated.to_string()
+                },
+            ]);
+            let mut ep = Endpoint::new(api, url, None).unwrap();
+            ep.max_tokens = 128;
+            let mut agent = Agent::new(
+                Arc::new(ep.model("test")),
+                tools::Workspace::new(d.path()).unwrap(),
+            );
+            agent.access = Access::All;
+            let result = agent.run(&mut Session::default(), "code", Mode::Chat).await;
+            if success {
+                assert_eq!(result.unwrap(), "recovered")
+            } else {
+                assert!(result.unwrap_err().to_string().contains("128"))
+            }
+            let req = h.join().unwrap();
+            assert_eq!(req[1].1["max_tokens"], 128);
+            assert!(!req[1].1.to_string().contains("partial"));
+            assert!(!d.path().join("cut").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_overflow_retries_only_inference() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let command =
+        json!({"command":"echo once >> marker; printf '%030000d' 1; echo DIAGNOSTIC; exit 2"});
+    let (base,server)=status_server(vec![
+        (200,json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"bash","arguments":command.to_string()}}]}}]}).to_string()),
+        (400,json!({"error":{"code":"context_length_exceeded"}}).to_string()),
+        (200,json!({"choices":[{"message":{"content":"reported"}}]}).to_string()),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let mut ws = tools::Workspace::new(dir.path())?;
+    ws.set_shell_sandbox(false);
+    let mut agent = Agent::new(Arc::new(model), ws);
+    agent.access = Access::All;
+    let mut session = Session::default();
+    assert_eq!(
+        agent.run(&mut session, "check build", Mode::Chat).await?,
+        "reported"
+    );
+    let reqs = server.join().unwrap();
+    let brief = reqs[2].1["messages"].to_string();
+    assert!(
+        brief.len() < reqs[1].1["messages"].to_string().len()
+            && brief.contains("DIAGNOSTIC")
+            && brief.contains("check build")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))?,
+        "once\n"
+    );
+    Ok(())
+}

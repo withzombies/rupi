@@ -1,0 +1,118 @@
+use anyhow::Result;
+use rupi::*;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct Fake(tokio::sync::Barrier);
+fn call(name: &str, args: Value) -> Reply {
+    Reply {
+        calls: vec![Call {
+            id: "id".into(),
+            name: name.into(),
+            args,
+        }],
+        ..Default::default()
+    }
+}
+fn say(text: &str) -> Reply {
+    Reply {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+#[async_trait::async_trait]
+impl Model for Fake {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let Message::User(first) = &r.messages[0] else {
+            panic!()
+        };
+        let first = first.lines().next().unwrap();
+        if first == "plan" || r.system.contains("Plan only") {
+            assert!(!r.system.contains("implement requested changes"));
+            assert!(!r.system.contains("write a working first part"));
+            assert!(r.system.contains("Plan only"));
+        }
+        let result = match r
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m, Message::Results(_)))
+            .unwrap_or(&r.messages[0])
+        {
+            Message::Results(v) => Some(&v[0]),
+            _ => None,
+        };
+        if first == "goal" {
+            assert!(r.tools.iter().any(|t| t.name == "finish_goal"));
+            return Ok(if r.messages.len() == 1 {
+                say("almost")
+            } else {
+                call(
+                    "finish_goal",
+                    json!({"status":"complete","summary":"done","evidence":"verified"}),
+                )
+            });
+        }
+        if r.agent == "lead" && first == "do it" && result.is_some() {
+            let posts = r
+                .messages
+                .iter()
+                .filter_map(|m| {
+                    if let Message::User(s) = m {
+                        Some(s.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>();
+            return Ok(say(&posts));
+        }
+        if r.agent == "lead" {
+            if let Some(result) = result {
+                return Ok(say(&result.content));
+            }
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"a","task":"alpha"},{"name":"b","task":"beta"}]}),
+            ));
+        }
+        if r.messages.len() == 1 {
+            self.0.wait().await;
+            if first == "alpha" && r.tools.iter().any(|t| t.name == "post") {
+                return Ok(call("post", json!({"message":"hello","to":"b"})));
+            }
+            if first == "beta" && r.tools.iter().any(|t| t.name == "board") {
+                return Ok(call("board", json!({"wait":2})));
+            }
+        }
+        if let Some(result) = result {
+            if result.name == "write" {
+                return Ok(say(if result.error { "denied" } else { "written" }));
+            }
+            if result.name == "board" {
+                assert!(result.content.contains("hello"))
+            }
+        }
+        Ok(call("write", json!({"path":r.agent,"content":first})))
+    }
+}
+fn agent(d: &tempfile::TempDir) -> Agent {
+    Agent::new(
+        Arc::new(Fake(tokio::sync::Barrier::new(2))),
+        tools::Workspace::new(d.path()).unwrap(),
+    )
+}
+
+mod approvals;
+mod background;
+mod concurrency;
+mod coordination;
+mod delegation;
+mod interaction;
+mod launch;
+mod modes;
+mod ownership;
+mod persistent;
+mod reports;
+mod worker_recovery;
+mod workspace;

@@ -1,0 +1,237 @@
+use super::*;
+
+struct Questions;
+#[async_trait::async_trait]
+impl Observer for Questions {
+    fn can_ask(&self) -> bool {
+        true
+    }
+    async fn ask(&self, _: &str, q: &str, options: &[String]) -> Option<String> {
+        assert_eq!(q, "Which?");
+        Some(options[1].clone())
+    }
+}
+#[async_trait::async_trait]
+impl Model for Questions {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        assert!(r.tools.iter().any(|t| t.name == "ask_user"));
+        Ok(match r.messages.last().unwrap() {
+            Message::Results(v) if v[0].name == "ask_user" => {
+                assert_eq!(v[0].content, "blue");
+                call(
+                    "update_plan",
+                    json!({"plan":[{"step":"choose","status":"completed"}]}),
+                )
+            }
+            Message::Results(_) => say("done"),
+            _ => call(
+                "ask_user",
+                json!({"question":"Which?","options":["red","blue"]}),
+            ),
+        })
+    }
+}
+#[tokio::test]
+async fn interactive_question_and_todo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Questions);
+    a.observer = Arc::new(Questions);
+    let mut s = Session::default();
+    a.run(&mut s, "ask", Mode::Plan).await.unwrap();
+    assert_eq!(s.todos[0].step, "choose");
+}
+
+#[derive(Default)]
+struct MidTurn(std::sync::Mutex<Option<LeadInput>>);
+impl Observer for MidTurn {
+    fn lead_input(&self, input: LeadInput) {
+        *self.0.lock().unwrap() = Some(input);
+    }
+}
+#[async_trait::async_trait]
+impl Model for MidTurn {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "review" {
+            return Ok(call(
+                "stop",
+                json!({"status":"complete","reason":"verified"}),
+            ));
+        }
+        if r.agent != "lead" {
+            assert!(!format!("{:?}", r.messages).contains("commit as you go"));
+            return Ok(say("worker done"));
+        }
+        let first = r.messages.len() == 1;
+        if first {
+            let input = self.0.lock().unwrap();
+            let input = input.as_ref().unwrap();
+            input.send("commit as you go")?;
+            input.send("include tests")?;
+            if r.tools
+                .iter()
+                .any(|t| t.name == "subagent" && t.schema["properties"]["tasks"]["minItems"] == 1)
+            {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"probe"}]}),
+                ));
+            }
+        }
+        let answer = if first { "early" } else { "received" };
+        if r.tools.iter().any(|t| t.name == "finish_goal") {
+            return Ok(call(
+                "finish_goal",
+                json!({"status":"complete","summary":answer,"evidence":"verified"}),
+            ));
+        }
+        Ok(say(answer))
+    }
+}
+#[tokio::test]
+async fn messages_sent_during_inference_reach_only_the_lead_before_completion() -> Result<()> {
+    for mode in [
+        Mode::Chat,
+        Mode::Plan,
+        Mode::Goal,
+        Mode::Persistent,
+        Mode::Swarm,
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut a = agent(&dir);
+        let model = Arc::new(MidTurn::default());
+        a.workers = 1;
+        a.model = model.clone();
+        a.observer = model.clone();
+        let mut session = Session::default();
+        let answer = a.run(&mut session, "start", mode).await?;
+        assert!(answer.contains("received"), "{mode:?}: {answer}");
+        assert!(session.messages.windows(2).any(|pair| matches!(pair, [Message::User(a),Message::User(b)] if a=="commit as you go" && b=="include tests")));
+        assert!(
+            model
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .send("late")
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn commands_can_finish_while_the_user_keeps_steering_before_the_first_request() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let mut agent = agent(&dir);
+    let model = Arc::new(MidTurn::default());
+    agent.observer = model.clone();
+    agent.model = model.clone();
+    let mut session = Session::default();
+    let context = async {
+        let input = model.0.lock().unwrap().clone().expect("open inbox");
+        let later = input.clone();
+        input
+            .send_with_context("explain", async move {
+                // A second Enter during the wait must not deadlock or require
+                // another inference to deliver.
+                later.send("briefly").unwrap();
+                vec!["second command".into()]
+            })
+            .unwrap();
+        vec!["first command".into()]
+    };
+    agent.max_steps = 2;
+    let answer = agent
+        .run_with_context(&mut session, "start", vec![], Mode::Chat, context)
+        .await?;
+    assert_eq!(answer, "received");
+    let inputs = session
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::User(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            "first command",
+            "start",
+            "second command",
+            "explain",
+            "briefly"
+        ]
+    );
+    assert_eq!(session.messages.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn steering_skips_unstarted_mutations_with_paired_results() -> Result<()> {
+    #[derive(Default)]
+    struct Batch(MidTurn);
+    impl Observer for Batch {
+        fn lead_input(&self, input: LeadInput) {
+            self.0.lead_input(input);
+        }
+        fn event(&self, _: &str, event: Event<'_>) {
+            if let Event::Result(r) = event
+                && r.id == "first"
+            {
+                self.0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .send("hold off")
+                    .unwrap();
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl Model for Batch {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.messages.len() == 1 {
+                return Ok(Reply {
+                    calls: ["first", "second", "third"]
+                        .into_iter()
+                        .map(|id| Call {
+                            id: id.into(),
+                            name: "write".into(),
+                            args: json!({"path":id,"content":"changed"}),
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            let Some(Message::User(s)) = r.messages.last() else {
+                panic!()
+            };
+            assert_eq!(s, "hold off");
+            let Message::Results(results) = &r.messages[r.messages.len() - 2] else {
+                panic!()
+            };
+            assert_eq!(results.len(), 3);
+            assert!(
+                results[1..]
+                    .iter()
+                    .all(|r| r.error && r.content.contains("Skipped"))
+            );
+            Ok(say("held"))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let b = Arc::new(Batch::default());
+    a.model = b.clone();
+    a.observer = b;
+    a.access = Access::Write;
+    a.run(&mut Session::default(), "go", Mode::Chat).await?;
+    assert!(dir.path().join("first").exists() && !dir.path().join("second").exists());
+    Ok(())
+}

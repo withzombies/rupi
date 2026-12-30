@@ -1,0 +1,151 @@
+use super::*;
+
+struct Scratch;
+#[async_trait::async_trait]
+impl Model for Scratch {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        assert!(r.system.contains("$TMPDIR"));
+        let step = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count();
+        let last = match r.messages.last() {
+            Some(Message::Results(v)) => Some(&v[0]),
+            _ => None,
+        };
+        if let Some(result) = last {
+            assert!(!result.error, "{:?}", result.content);
+        }
+        Ok(match step {
+            0 => call(
+                "bash",
+                json!({"command":"cat >\"$TMPDIR/probe\" <<'EOF'\nhello\nEOF\nprintf 'world\\n' | tee -a \"$TMPDIR/probe\""}),
+            ),
+            1 => call(
+                "write",
+                json!({"path":"$TMPDIR/test.cpp","content":"int main(){}"}),
+            ),
+            2 => call(
+                "edit",
+                json!({"path":"$TMPDIR/test.cpp","edits":[{"oldText":"{}","newText":"{return 0;}"}]}),
+            ),
+            3 => call(
+                "bash",
+                json!({"command":"test \"$(cat \"$TMPDIR/probe\")\" = $'hello\\nworld' && grep -q 'return 0' \"$TMPDIR/test.cpp\" && printf '%s' \"$TMPDIR\""}),
+            ),
+            _ => say(&last.unwrap().content),
+        })
+    }
+}
+#[tokio::test]
+async fn authorized_shell_redirection_and_file_tools_share_the_assignment_scratch() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Scratch);
+    a.access = Access::All;
+    let path = a
+        .run(&mut Session::default(), "test a compiler probe", Mode::Chat)
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&path).is_absolute());
+    assert!(
+        !std::path::Path::new(&path).exists(),
+        "scratch outlived its assignment"
+    );
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+struct ProjectDocs {
+    root: std::path::PathBuf,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+#[async_trait::async_trait]
+impl Model for ProjectDocs {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let mut seen = self.seen.lock().unwrap();
+        let context = r
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User(s) if s.starts_with("AGENTS.md (") => Some(s),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(context.len(), 1);
+        let docs = context[0];
+        assert!(docs.contains("project overview") && docs.contains("Excerpt ends here"));
+        assert!(!docs.contains("outside excerpt") && !docs.contains('�'));
+        assert!(!r.system.contains("project overview"));
+        if seen.is_empty() {
+            std::fs::write(self.root.join("AGENTS.md"), "updated guidance")?;
+        }
+        let second_turn = docs.ends_with("[Current task]\nreview");
+        assert!(docs.contains(if second_turn {
+            "updated guidance"
+        } else {
+            "initial guidance"
+        }));
+        seen.push(r.agent.into());
+        Ok(match r.agent {
+            "review" => call("stop", json!({"status":"complete","reason":"checked"})),
+            "lead" if !second_turn && r.tools.iter().any(|t| t.name == "subagent") => {
+                call("subagent", json!({"tasks":[{"name":"dev","task":"check"}]}))
+            }
+            _ => say("done"),
+        })
+    }
+}
+#[tokio::test]
+async fn project_docs_are_shared_per_turn_and_never_accumulate_in_sessions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("AGENTS.md"), "initial guidance")?;
+    let readme = format!("{:x<2047}🦀outside excerpt", "project overview");
+    std::fs::write(dir.path().join("README.md"), readme)?;
+    let model = Arc::new(ProjectDocs {
+        root: dir.path().into(),
+        seen: Default::default(),
+    });
+    let mut a = agent(&dir);
+    a.model = model.clone();
+    a.workers = 1;
+    a.max_steps = 2;
+    let mut session = Session::default();
+    a.run(&mut session, "start", Mode::Swarm).await?;
+    a.run(&mut session, "review", Mode::Persistent).await?;
+    assert!(!format!("{:?}", session.messages).contains("project overview"));
+    let seen = model.seen.lock().unwrap();
+    assert!(seen.iter().any(|name| name == "dev") && seen.iter().any(|name| name == "review"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
+    struct Plan;
+    #[async_trait::async_trait]
+    impl Model for Plan {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if let Some(Message::Results(results)) = r.messages.last() {
+                assert!(!results[0].error);
+                assert!(results[0].content.contains("preexisting"));
+                return Ok(say("inspected"));
+            }
+            let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+            assert!(has("git_status") && has("git_diff"));
+            assert!(!has("bash") && !has("edit") && !has("write"));
+            Ok(call("git_status", json!({})))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    git2::Repository::init(d.path())?;
+    std::fs::write(d.path().join("preexisting"), "existing edit")?;
+    let mut a = agent(&d);
+    a.access = Access::All;
+    a.model = Arc::new(Plan);
+    assert_eq!(
+        a.run(&mut Session::default(), "plan changes", Mode::Plan)
+            .await?,
+        "inspected"
+    );
+    Ok(())
+}

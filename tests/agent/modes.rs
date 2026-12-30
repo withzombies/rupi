@@ -1,0 +1,234 @@
+use super::*;
+
+#[tokio::test]
+async fn parallel_writers_exchange_messages() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.access = Access::Write;
+    let mut s = Session::default();
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        a.run(&mut s, "do it", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.matches("written").count(), 2);
+    assert_eq!(std::fs::read_to_string(d.path().join("b")).unwrap(), "beta");
+    assert!(s.posts.iter().any(|p| p.message == "hello"));
+}
+#[tokio::test]
+async fn plan_denies_even_forged_child_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.access = Access::All;
+    let out = a
+        .run(&mut Session::default(), "plan", Mode::Plan)
+        .await
+        .unwrap();
+    assert_eq!(out.matches("denied").count(), 2);
+    assert!(!d.path().join("a").exists());
+}
+#[tokio::test]
+async fn goal_requires_explicit_completion() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.max_steps = 1;
+    assert!(
+        a.run(&mut Session::default(), "goal", Mode::Goal)
+            .await
+            .is_err()
+    );
+    a.max_steps = 2;
+    assert!(
+        a.run(&mut Session::default(), "goal", Mode::Goal)
+            .await
+            .unwrap()
+            .contains("verified")
+    );
+}
+#[tokio::test]
+async fn plan_and_goal_have_one_last_step_to_report_what_they_actually_checked() -> Result<()> {
+    struct AtLimit(Mode);
+    #[async_trait::async_trait]
+    impl Model for AtLimit {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.messages.len() == 1 {
+                return Ok(call("read", json!({"path":"contract"})));
+            }
+            assert!(
+                r.messages.iter().any(
+                    |m| matches!(m, Message::Results(rs) if rs[0].content=="pending migration")
+                )
+            );
+            if self.0 == Mode::Plan {
+                assert!(r.tools.is_empty());
+                assert!(r.system.contains("Plan only"));
+                assert!(!r.options.require_tool);
+                return Ok(say("Plan the migration"));
+            }
+            if r.tools.iter().any(|t| t.name == "write") {
+                return Ok(call(
+                    "write",
+                    json!({"path":"too-late","content":"unverified"}),
+                ));
+            }
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "finish_goal");
+            assert!(r.options.require_tool);
+            assert!(r.system.contains("blocked"));
+            Ok(call(
+                "finish_goal",
+                json!({"status":"blocked","summary":"Migration pending","evidence":"Only contract was read"}),
+            ))
+        }
+    }
+    for mode in [Mode::Goal, Mode::Plan] {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("contract"), "pending migration")?;
+        let mut a = agent(&d);
+        a.model = Arc::new(AtLimit(mode));
+        a.access = Access::All;
+        a.max_steps = 2;
+        let result = a.run(&mut Session::default(), "migrate", mode).await;
+        assert!(!d.path().join("too-late").exists());
+        assert_eq!(
+            result?,
+            if mode == Mode::Plan {
+                "Plan the migration"
+            } else {
+                "blocked: Migration pending\nOnly contract was read"
+            }
+        );
+    }
+    Ok(())
+}
+
+struct CheckPrompt;
+#[async_trait::async_trait]
+impl Model for CheckPrompt {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let sys = r.system;
+        assert!(sys.contains("rupi") && sys.contains("TEST INSTRUCTIONS"));
+        assert!(
+            sys.split_whitespace().count() <= 125,
+            "prompt too long: {sys}"
+        );
+        let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+        for name in [
+            "ask_user",
+            "web_search",
+            "subagent",
+            "update_plan",
+            "bash",
+            "finish_goal",
+        ] {
+            assert_eq!(has(name), sys.contains(name), "{name}: {sys}");
+        }
+        if r.agent == "lead" && r.tools.len() == 1 && has("subagent") {
+            assert!(sys.contains("swarm") && sys.contains("subagent"));
+            if sys.contains("read-only") {
+                assert!(!sys.contains("implementation"));
+            } else {
+                assert!(
+                    sys.contains("missing") && sys.contains("regression tests"),
+                    "{sys}"
+                );
+            }
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"check"},{"name":"qa","task":"test"}]}),
+            ));
+        }
+        if r.agent != "lead" {
+            assert!(sys.contains(r.agent) && sys.contains("peers"));
+            if has("write") {
+                assert!(
+                    sys.contains("behavior") && sys.contains("interfaces"),
+                    "{sys}"
+                );
+            }
+        } else if sys.contains("swarm lead") && has("write") {
+            assert!(sys.contains("regressions"), "{sys}");
+        }
+        if has("finish_goal") {
+            return Ok(call(
+                "finish_goal",
+                json!({"status":"complete","summary":"ok","evidence":"verified"}),
+            ));
+        }
+        if has("write") {
+            assert!(sys.contains("edit") && sys.contains("write"));
+            if !has("bash") {
+                assert!(sys.contains("execution unavailable"), "{sys}");
+            }
+        } else if has("read") {
+            assert!(sys.to_lowercase().contains("read-only"));
+            assert!(
+                !sys.contains("write a working first part")
+                    && !sys.contains("implement requested changes")
+            );
+        }
+        if has("bash") {
+            assert!(sys.contains("$TMPDIR") && sys.contains("/tmp"), "{sys}");
+        }
+        Ok(say("done"))
+    }
+}
+#[tokio::test]
+async fn short_prompt_tracks_role_mode_and_enabled_tools() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(CheckPrompt);
+    a.instructions = "TEST INSTRUCTIONS".into();
+    for mode in [Mode::Chat, Mode::Swarm, Mode::Plan, Mode::Goal] {
+        for access in [Access::All, Access::Write, Access::Read] {
+            a.access = access;
+            a.run(&mut Session::default(), "test", mode).await.unwrap();
+        }
+    }
+}
+
+struct Inspect;
+#[async_trait::async_trait]
+impl Model for Inspect {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count();
+        let reminders = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m,Message::User(s) if s.contains("smallest useful edit")))
+            .count();
+        if steps < 8 {
+            assert_eq!(reminders, 0);
+        } else {
+            assert_eq!(
+                reminders,
+                usize::from(r.tools.iter().any(|t| t.name == "edit"))
+            );
+        }
+        Ok(if steps < 12 {
+            call("ls", json!({}))
+        } else {
+            say("done")
+        })
+    }
+}
+#[tokio::test]
+async fn repeated_inspection_gets_one_conditional_reminder_only_when_writable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Inspect);
+    for (access, mode) in [
+        (Access::Write, Mode::Chat),
+        (Access::Read, Mode::Chat),
+        (Access::All, Mode::Plan),
+    ] {
+        a.access = access;
+        a.run(&mut Session::default(), "task", mode).await.unwrap();
+    }
+}

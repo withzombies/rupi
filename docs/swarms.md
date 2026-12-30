@@ -100,4 +100,4 @@ Shell commands and independent rupi processes have no shared reservation system.
 
 [Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system) emphasizes clear assignments and division of effort. The [ParallACT shared-codebase study](https://arxiv.org/abs/2611.00314) shows that messaging alone leaves integration problems. Rupi combines a short assignment, file ownership, and a final check by the lead. [Research on scaling coding teams](https://arxiv.org/abs/2610.17471) is another reason to start with a small team and measure the result.
 
-For programmatic control, see [the single-step research example](../examples/research.rs). For executable examples of concurrency and recovery, see [agent tests](../tests/agent.rs) and [HTTP tests](../tests/http.rs).
+For programmatic control, see [the single-step research example](../examples/research.rs). For executable examples of concurrency and recovery, see [agent tests](../tests/agent/main.rs) and [HTTP tests](../tests/http/main.rs).

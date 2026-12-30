@@ -1,0 +1,352 @@
+use super::*;
+
+struct LiveLead;
+#[async_trait::async_trait]
+impl Model for LiveLead {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        let calls = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        Ok(match r.agent {
+            "lead" => match calls {
+                0 => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"first","task":"wait for guidance"},{"name":"qa","task":"review the plan"}]}),
+                ),
+                1 => {
+                    assert!(history.contains("Started"));
+                    call("post", json!({"message":"proceed","to":"first"}))
+                }
+                2 => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"second","task":"join"}]}),
+                ),
+                _ if history.contains("received guidance") && history.contains("second report") => {
+                    say("integrated")
+                }
+                _ => say("early answer"),
+            },
+            "first" if history.contains("proceed") => say("received guidance"),
+            "first" => call("board", json!({"wait":15})),
+            "second" => say("second report"),
+            "qa" => say("ready"),
+            _ => panic!(),
+        })
+    }
+}
+#[tokio::test]
+async fn lead_sends_guidance_and_starts_more_work_before_join() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(LiveLead);
+    let mut s = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut s, "coordinate", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert!(
+        s.posts
+            .iter()
+            .any(|p| p.from == "lead" && p.to.as_deref() == Some("first"))
+    );
+}
+
+struct Team;
+#[async_trait::async_trait]
+impl Model for Team {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        Ok(match r.agent {
+            "lead" if steps == 0 => call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"api","task":"check the interface"},
+                    {"name":"client","task":"write the client"},
+                    {"name":"docs","task":"write docs"}
+                ]}),
+            ),
+            "lead"
+                if history.contains("client checked")
+                    && history.contains("docs done")
+                    && history.contains("api done") =>
+            {
+                assert!(history.contains("api → client"));
+                say("integrated")
+            }
+            "lead" => call("board", json!({"wait":10})),
+            "api" if steps == 0 => call("post", json!({"to":"client","message":"use fetch_v2"})),
+            "api" => say("api done"),
+            "client" if history.contains("use fetch_v2") && !history.contains("fetch_v2();") => {
+                call("write", json!({"path":"client.rs","content":"fetch_v2();"}))
+            }
+            "client" if history.contains("fetch_v2();") => say("client checked"),
+            "client" => call("board", json!({"wait":10})),
+            "docs" => {
+                assert!(!history.contains("fetch_v2"));
+                say("docs done")
+            }
+            _ => panic!(),
+        })
+    }
+}
+#[tokio::test]
+async fn peer_message_changes_implementation_while_lead_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    a.model = Arc::new(Team);
+    a.access = Access::Write;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut Session::default(), "coordinate peers", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("client.rs")).unwrap(),
+        "fetch_v2();"
+    );
+}
+
+#[derive(Default)]
+struct Steer {
+    input: std::sync::Mutex<Option<SwarmInput>>,
+}
+impl Observer for Steer {
+    fn event(&self, agent: &str, event: Event<'_>) {
+        match event {
+            Event::Swarm(sender) => *self.input.lock().unwrap() = Some(sender),
+            Event::Start(_) if agent == "ui" => self
+                .input
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .post(Some("ui"), "use the compact layout")
+                .unwrap(),
+            _ => (),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for Steer {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        Ok(match r.agent {
+            "lead" if r.messages.len() == 1 => call(
+                "subagent",
+                json!({"tasks":[{"name":"ui","task":"update layout"}]}),
+            ),
+            "lead" if history.contains("Report: compact ready") => say("integrated"),
+            "ui" if history.contains("you → ui: use the compact layout") => {
+                // Check the board after an automatic delivery. The first
+                // explicit check should return immediately with that message.
+                match r.messages.last() {
+                    Some(Message::Results(results)) if results[0].name == "board" => {
+                        assert!(
+                            results[0]
+                                .content
+                                .contains("you → ui: use the compact layout")
+                        );
+                        say("compact ready")
+                    }
+                    _ => call("board", json!({"wait":30})),
+                }
+            }
+            _ => call("board", json!({"wait":10})),
+        })
+    }
+}
+#[tokio::test]
+async fn user_can_steer_a_worker_and_sender_expires_with_the_swarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let steer = Arc::new(Steer::default());
+    a.workers = 1;
+    a.model = steer.clone();
+    a.observer = steer.clone();
+    let mut s = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut s, "mobile", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert!(
+        s.posts
+            .iter()
+            .any(|p| p.from == "you" && p.to.as_deref() == Some("ui"))
+    );
+    assert!(
+        steer
+            .input
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .post(None, "too late")
+            .is_err()
+    );
+}
+
+#[derive(Default)]
+struct LatePost(std::sync::Mutex<Option<SwarmInput>>);
+impl LatePost {
+    fn send(&self, name: &str, message: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .post(Some(name), message)
+    }
+}
+impl Observer for LatePost {
+    fn event(&self, _: &str, event: Event<'_>) {
+        if let Event::Swarm(input) = event {
+            *self.0.lock().unwrap() = Some(input);
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for LatePost {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent == "dev" {
+            return Ok(say("ready"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"probe"}]}),
+            ));
+        }
+        if !history.contains("Report: ready") {
+            return Ok(call("board", json!({"wait":2})));
+        }
+        if history.contains("user correction") {
+            return Ok(say("correction received"));
+        }
+        // No yield between queueing input and returning the candidate final
+        // answer. The user has been told the message was accepted.
+        self.send("lead", "user correction")?;
+        Ok(say("premature"))
+    }
+}
+#[tokio::test]
+async fn a_post_in_the_last_delta_is_processed_before_the_lead_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let late = Arc::new(LatePost::default());
+    a.workers = 1;
+    a.model = late.clone();
+    a.observer = late;
+    let mut s = Session::default();
+    let answer = a.run(&mut s, "go", Mode::Swarm).await.unwrap();
+    assert_eq!(answer, "correction received");
+    assert_eq!(s.posts.iter().filter(|p| p.from == "you").count(), 1);
+}
+
+struct LastStep(Arc<LatePost>);
+#[async_trait::async_trait]
+impl Model for LastStep {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "dev" {
+            if !r.tools.is_empty() {
+                return Ok(call("ls", json!({})));
+            }
+            self.0.send("dev", "also test the client")?;
+            tokio::task::yield_now().await;
+            return Ok(say("server verified"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"verify server"}]}),
+            ));
+        }
+        if !r.tools.is_empty() {
+            return Ok(call("board", json!({"wait":2})));
+        }
+        assert!(self.0.send("lead", "too late").is_err());
+        Ok(say("lead done"))
+    }
+}
+#[tokio::test]
+async fn late_guidance_preserves_the_worker_report_and_identifies_unhandled_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let late = Arc::new(LatePost::default());
+    a.workers = 1;
+    a.max_steps = 3;
+    a.model = Arc::new(LastStep(late.clone()));
+    a.observer = late;
+    let mut s = Session::default();
+    a.run(&mut s, "go", Mode::Swarm).await.unwrap();
+    let report = s.posts.iter().find(|p| p.from == "dev").unwrap();
+    assert!(
+        report.message.contains("server verified") && report.message.contains("unhandled"),
+        "{report:?}"
+    );
+    assert!(s.posts.iter().any(|p| p.message == "also test the client"));
+}
+
+struct SlowCompiler;
+#[async_trait::async_trait]
+impl Model for SlowCompiler {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent != "lead" {
+            if r.messages.len() == 1 {
+                return Ok(call("board", json!({})));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(240)).await;
+            return Ok(say("compiled"));
+        }
+        let history = format!("{:?}", r.messages);
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"builder","task":"build it"}]}),
+            ));
+        }
+        if history.contains("Report: compiled") {
+            assert!(
+                history.contains("generating") && history.contains("after board"),
+                "{history}"
+            );
+            return Ok(say("verified"));
+        }
+        Ok(call("board", json!({"wait":30})))
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn empty_board_polls_do_not_spend_the_leads_integration_budget() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.max_steps = 5;
+    a.model = Arc::new(SlowCompiler);
+    let started = tokio::time::Instant::now();
+    let result = a
+        .run(&mut Session::default(), "build", Mode::Swarm)
+        .await
+        .unwrap();
+    assert_eq!(result, "verified");
+    // A waiting lead resumes as soon as the worker reports.
+    assert!(started.elapsed().as_secs() < 245);
+}

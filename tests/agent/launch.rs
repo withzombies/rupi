@@ -1,0 +1,207 @@
+use super::*;
+
+#[tokio::test]
+async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retries() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Transition {
+        attempts: AtomicUsize,
+        recover: bool,
+        wrong_tool: bool,
+    }
+    const STALE: &str = "I can't launch workers. Only read-only tools are available.";
+    impl Observer for Transition {
+        fn event(&self, _: &str, event: Event<'_>) {
+            if let Event::Delta(text) = event {
+                assert_ne!(text, STALE);
+            }
+            if let Event::Result(result) = event
+                && result.name == "write"
+            {
+                assert!(result.error && result.content.contains("subagent"));
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl Model for Transition {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert!(r.tools.iter().any(|t| t.name == "write"));
+                return Ok(say("worker done"));
+            }
+            if r.system.contains("Plan only") {
+                return Ok(say("plan for fee.cpp"));
+            }
+            let history = format!("{:?}", r.messages);
+            assert!(history.contains("plan for fee.cpp") && !history.contains(STALE));
+            if !r.options.require_tool {
+                return Ok(say("integrated"));
+            }
+            if r.tools.iter().any(|t| t.name == "subagent") {
+                assert!(match r.messages.last() {
+                    Some(Message::User(s)) => s.contains("subagent"),
+                    Some(Message::Results(v)) => v[0].error && v[0].content.contains("subagent"),
+                    _ => false,
+                });
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 && self.recover {
+                    return Ok(call(
+                        "subagent",
+                        json!({"tasks":[
+                            {"name":"fee","task":"fix fee.cpp"},
+                            {"name":"tests","task":"test the change"}
+                        ]}),
+                    ));
+                }
+            }
+            if self.wrong_tool {
+                return Ok(call(
+                    "write",
+                    json!({"path":"fee.cpp","content":"premature"}),
+                ));
+            }
+            (r.delta)(STALE);
+            Ok(say(STALE))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("fee.cpp"), "int fee(int);")?;
+    for (recover, wrong_tool) in [(true, false), (false, false), (true, true), (false, true)] {
+        let model = Arc::new(Transition {
+            attempts: AtomicUsize::new(0),
+            recover,
+            wrong_tool,
+        });
+        let mut a = agent(&d);
+        a.access = Access::Write;
+        a.model = model.clone();
+        a.observer = model.clone();
+        let mut session = Session::default();
+        a.run(&mut session, "plan a fix", Mode::Plan).await?;
+        let result = a.run(&mut session, "implement it", Mode::Swarm).await;
+        assert_eq!(model.attempts.load(Ordering::SeqCst), 2);
+        if recover {
+            assert_eq!(result?, "integrated");
+            assert_eq!(session.posts.len(), 2);
+        } else {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("subagent") && err.contains("launch"), "{err}");
+            assert!(session.posts.is_empty());
+        }
+        assert!(!format!("{:?}", session.messages).contains(STALE));
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("fee.cpp"))?,
+            "int fee(int);"
+        );
+    }
+    Ok(())
+}
+
+struct ExistingProject {
+    truncate_first: bool,
+}
+#[async_trait::async_trait]
+impl Model for ExistingProject {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent != "lead" {
+            return Ok(say("ready"));
+        }
+        if !history.contains("Assistant(") {
+            assert!(r.options.require_tool);
+            if self.truncate_first && !history.contains("output limit") {
+                return Err(http::OutputLimit(1024).into());
+            }
+            assert_eq!(
+                r.options.max_tokens,
+                Some(if self.truncate_first { 2048 } else { 1024 })
+            );
+            assert!(r.system.contains("one") && r.system.contains("read"));
+            assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
+            assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
+            assert!(
+                !r.tools
+                    .iter()
+                    .any(|t| t.name == "write" || t.name == "bash")
+            );
+            return Ok(call("read", json!({"path":"src/api.rs"})));
+        }
+        if !history.contains("Started ") {
+            assert!(history.contains("fn existing()"));
+            assert!(r.options.require_tool);
+            assert_eq!(r.options.max_tokens, Some(2048));
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "subagent");
+            assert!(r.system.contains("existing"));
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"api","task":"implement"},{"name":"tests","task":"test"}]}),
+            ));
+        }
+        assert!(!r.options.require_tool);
+        assert!(r.options.max_tokens.is_none());
+        Ok(say("done"))
+    }
+}
+#[tokio::test]
+async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Limits(AtomicUsize);
+    #[async_trait::async_trait]
+    impl Model for Limits {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert_eq!(r.options.max_tokens, None);
+                return Ok(say("worker finished"));
+            }
+            if !r.options.require_tool {
+                assert_eq!(r.options.max_tokens, None);
+                return Ok(say("integrated"));
+            }
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            let cap = [1024, 2048, 2048, 4096][n];
+            assert_eq!(r.options.max_tokens, Some(cap));
+            assert_eq!(n >= 2, r.tools.iter().any(|t| t.name == "subagent"));
+            if n < 3 {
+                return Err(http::OutputLimit(cap).into());
+            }
+            Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"inspect"}]}),
+            ))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("README"), "existing")?;
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.model = Arc::new(Limits(AtomicUsize::new(0)));
+    let mut s = Session::default();
+    assert_eq!(a.run(&mut s, "check", Mode::Swarm).await?, "integrated");
+    assert_eq!(s.posts.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
+    let d = tempfile::tempdir().unwrap();
+    for (path, body) in [
+        ("src/api.rs", "fn existing() {}"),
+        ("target/nested.rs", "ignored"),
+        ("Cargo.toml", "[package]"),
+        (".secret", "private"),
+    ] {
+        let p = d.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    let mut a = agent(&d);
+    a.access = Access::All;
+    for truncate_first in [false, true] {
+        a.model = Arc::new(ExistingProject { truncate_first });
+        assert_eq!(
+            a.run(&mut Session::default(), "team", Mode::Swarm)
+                .await
+                .unwrap(),
+            "done"
+        );
+    }
+}
