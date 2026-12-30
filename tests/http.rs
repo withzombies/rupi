@@ -1,0 +1,491 @@
+use rupi::{http::*, *};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::Arc,
+};
+fn server(responses: Vec<String>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", socket.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        let mut requests = vec![];
+        for body in responses {
+            let (mut conn, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&mut conn);
+            let mut headers = String::new();
+            let mut n = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(s) = line.to_lowercase().strip_prefix("content-length:") {
+                    n = s.trim().parse().unwrap()
+                }
+                headers.push_str(&line);
+            }
+            let mut buf = vec![0; n];
+            reader.read_exact(&mut buf).unwrap();
+            requests.push((headers, serde_json::from_slice(&buf).unwrap_or(Value::Null)));
+            let mime = if body.starts_with("data:") {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        requests
+    });
+    (base, thread)
+}
+fn sse(values: Vec<Value>) -> String {
+    values.iter().map(|v| format!("data: {v}\n\n")).collect()
+}
+#[tokio::test]
+async fn both_dialects_stream_fragments_and_replay_results() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let (first, last) = match api {
+            Api::OpenAi => (
+                sse(vec![
+                    json!({"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"index":0,"id":"t","function":{"name":"ls","arguments":"{"}}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}),
+                ]) + "data: [DONE]\n\n",
+                json!({"choices":[{"message":{"content":"done"}}]}),
+            ),
+            Api::Anthropic => (
+                sse(vec![
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"ls","input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+                    json!({"type":"message_stop"}),
+                ]),
+                json!({"content":[{"type":"text","text":"done"}]}),
+            ),
+        };
+        let (base, handle) = server(vec![
+            json!({"data":[{"id":"m"}]}).to_string(),
+            first,
+            last.to_string(),
+        ]);
+        let endpoint = Endpoint::new(api, base, Some("test".into())).unwrap();
+        assert_eq!(endpoint.models().await.unwrap(), ["m"]);
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("here"), "").unwrap();
+        let mut a = Agent::new(
+            Arc::new(endpoint.model("m")),
+            tools::Workspace::new(d.path()).unwrap(),
+        );
+        a.max_steps = 2;
+        assert_eq!(
+            a.run(&mut Session::default(), "list", Mode::Chat)
+                .await
+                .unwrap(),
+            "done"
+        );
+        let req = handle.join().unwrap();
+        let (headers, v) = &req[2];
+        assert_eq!(v["model"], "m");
+        match api {
+            Api::OpenAi => {
+                assert!(headers.contains("/v1/chat/completions"));
+                assert!(headers.contains("Bearer test"));
+                assert_eq!(v["messages"][2]["reasoning_content"], "think");
+                assert_eq!(v["messages"][3]["content"], "here");
+                assert_eq!(v["messages"][3]["tool_call_id"], "t")
+            }
+            Api::Anthropic => {
+                assert!(headers.contains("x-api-key: test"));
+                assert!(headers.contains("/v1/messages"));
+                assert_eq!(v["messages"][2]["content"][0]["content"], "here");
+                assert_eq!(v["messages"][2]["content"][0]["tool_use_id"], "t")
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn discovery_uses_only_advertised_models_and_prioritizes_resident_models() {
+    use rupi::discovery::*;
+    let (base, h) = server(vec![
+        json!({"data":[{"id":"cold"},{"id":"warm"}]}).to_string(),
+        json!({"models":[{"name":"warm"}]}).to_string(),
+    ]);
+    let config = Config {
+        providers: [(
+            "ollama".into(),
+            Endpoint::new(Api::OpenAi, base, None).unwrap(),
+        )]
+        .into(),
+    };
+    let list = config.discover().await;
+    assert_eq!(
+        list.models.iter().map(|m| m.label()).collect::<Vec<_>>(),
+        ["ollama/warm", "ollama/cold"]
+    );
+    assert!(list.models[0].loaded);
+    h.join().unwrap();
+}
+#[tokio::test]
+async fn exa_limits_query_and_preserves_sources() {
+    use rupi::search::*;
+    let (base, h) = server(vec![
+        json!({"results":[{"title":"Docs","url":"https://example.org","highlights":["example"]}]})
+            .to_string(),
+    ]);
+    let exa = Exa::new("test".into(), &base).unwrap();
+    let out = exa.search("example", 10).await.unwrap();
+    assert!(out.contains("https://example.org") && out.contains("example"));
+    let req = h.join().unwrap();
+    assert!(req[0].0.contains("x-api-key: test"));
+    assert_eq!(req[0].1["numResults"], 10);
+    assert!(exa.search("  ", 2).await.is_err());
+}
+#[test]
+fn cli_ignores_disk_and_env_and_checks_model_before_inference() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join(".rupi")).unwrap();
+    std::fs::write(d.path().join(".rupi/models.json"), "invalid").unwrap();
+    let (url, h) = server(vec![
+        json!({"data":[{"id":"actual","context_length":32768}]}).to_string(),
+    ]);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .env("HOME", d.path())
+        .env("RUPI_MODEL", "wrong")
+        .env("OPENAI_API_KEY", "unused")
+        .args(["--base-url", &url, "--model", "absent", "-p", "hi"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown model"));
+    let req = h.join().unwrap();
+    assert!(req[0].0.starts_with("GET /v1/models "));
+    assert!(!req[0].0.contains("unused"));
+}
+
+#[tokio::test]
+async fn anthropic_paginates_and_respects_advertised_limits() {
+    let (base,h)=server(vec![
+json!({"data":[{"id":"alpha","max_input_tokens":32000,"max_output_tokens":1200}],"has_more":true,"last_id":"alpha"}).to_string(),
+json!({"data":[{"id":"beta","context_window":4096}],"has_more":false}).to_string()
+]);
+    let config = discovery::Config {
+        providers: [(
+            "test".into(),
+            Endpoint::new(Api::Anthropic, base, None).unwrap(),
+        )]
+        .into(),
+    };
+    let list = config.discover().await;
+    assert_eq!(list.select("alpha").unwrap().endpoint.max_tokens, 1200);
+    assert_eq!(list.select("test/beta").unwrap().endpoint.max_tokens, 2048);
+    assert!(h.join().unwrap()[1].0.contains("after_id=alpha"));
+}
+#[test]
+fn print_mode_executes_only_advertised_tools() {
+    for access in ["read", "write"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (url,h)=server(vec![
+json!({"data":[{"id":"small"}]}).to_string(),
+json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"out","content":"hello"}}}]}}]}).to_string(),
+json!({"choices":[{"message":{"content":"ok"}}]}).to_string()
+]);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .args([
+                "--base-url",
+                &url,
+                "--access",
+                access,
+                "--no-stream",
+                "-p",
+                "hi",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert_eq!(output.stdout, b"ok\n");
+        assert_eq!(dir.path().join("out").exists(), access == "write");
+        let requests = h.join().unwrap();
+        let v = &requests[1].1;
+        assert_eq!(v["model"], "small");
+        assert_eq!(v["stream"], false);
+        assert!(
+            !v["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["function"]["name"] == "bash")
+        );
+        assert_eq!(requests[2].1["messages"][3]["tool_call_id"], "a");
+    }
+}
+#[tokio::test]
+async fn incomplete_stream_never_executes_a_mutation() {
+    let d = tempfile::tempdir().unwrap();
+    let (base, h) = server(vec![sse(vec![
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"write","arguments":{"path":"bad","content":"partial"}}}]}}]}),
+    ])]);
+    let mut a = Agent::new(
+        Arc::new(Endpoint::new(Api::OpenAi, base, None).unwrap().model("m")),
+        tools::Workspace::new(d.path()).unwrap(),
+    );
+    a.access = Access::All;
+    let mut session = Session::default();
+    assert!(
+        a.run(&mut session, "hello", Mode::Chat)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("incomplete")
+    );
+    assert!(session.messages.is_empty());
+    assert!(!d.path().join("bad").exists());
+    h.join().unwrap();
+}
+#[test]
+fn multiple_named_http_servers_and_ambiguous_ids() {
+    let (one, h1) = server(vec![json!({"data":[{"id":"shared"}]}).to_string()]);
+    let (two, h2) = server(vec![json!({"data":[{"id":"shared"}]}).to_string()]);
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .args([
+            "--endpoint",
+            &format!("ds4={one}"),
+            "--endpoint",
+            &format!("mtplx={two}"),
+            "-m",
+            "shared",
+            "-p",
+            "test",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&result.stderr).contains("ambiguous id"));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+
+#[derive(Default)]
+struct Tracker(std::sync::Mutex<Vec<String>>);
+impl Observer for Tracker {
+    fn event(&self, _: &str, e: Event<'_>) {
+        let item = match e {
+            Event::Thinking(s) => format!("thinking {s}"),
+            Event::Delta(s) => format!("text {s}"),
+            Event::Usage {
+                tokens: Some(n), ..
+            } => format!("tokens {n}"),
+            _ => return,
+        };
+        self.0.lock().unwrap().push(item)
+    }
+}
+#[tokio::test]
+async fn streaming_usage_and_thinking_events_are_distinct() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let body = match api {
+            Api::OpenAi => sse(vec![
+                json!({"choices":[{"delta":{"reasoning_content":"checking"}}]}),
+                json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}),
+                json!({"choices":[],"usage":{"completion_tokens":23}}),
+            ]),
+            Api::Anthropic => sse(vec![
+                json!({"type":"content_block_delta","delta":{"thinking":"checking"}}),
+                json!({"type":"content_block_delta","delta":{"text":"done"}}),
+                json!({"type":"message_delta","usage":{"output_tokens":23}}),
+                json!({"type":"message_stop"}),
+            ]),
+        };
+        let (url, h) = server(vec![body]);
+        let observer = Arc::new(Tracker::default());
+        let mut driver = sdk::Driver::new(
+            Arc::new(Endpoint::new(api, url, None).unwrap().model("m")),
+            "test",
+        );
+        driver.observer = observer.clone();
+        driver.user("hello").unwrap();
+        let reply = driver.step().await.unwrap();
+        assert_eq!(reply.text, "done");
+        assert_eq!(reply.reasoning, "checking");
+        assert_eq!(
+            *observer.0.lock().unwrap(),
+            ["thinking checking", "text done", "tokens 23"]
+        );
+        h.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn vision_metadata_and_image_blocks() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let (url,h)=server(vec![
+json!({"data":[{"id":"v","architecture":{"input_modalities":["text","image"]}},{"id":"t","input_modalities":["text"]},{"id":"u"}]}).to_string(),
+json!({"choices":[{"message":{"content":"ok"}}],"content":[{"type":"text","text":"ok"}]}).to_string()]);
+        let config = discovery::Config {
+            providers: [("test".into(), Endpoint::new(api, url, None).unwrap())].into(),
+        };
+        let list = config.discover().await;
+        assert_eq!(list.select("v").unwrap().vision, Some(true));
+        assert_eq!(list.select("t").unwrap().vision, Some(false));
+        assert_eq!(list.select("u").unwrap().vision, None);
+        let m = list.select("v").unwrap();
+        let mut d = sdk::Driver::new(Arc::new(m.endpoint.model("v")), "describe");
+        let pic = Image::new("image/png", b"abc").unwrap();
+        d.user_with_images("what?", vec![pic.clone(), pic]).unwrap();
+        assert_eq!(d.step().await.unwrap().text, "ok");
+        let req = h.join().unwrap();
+        let msg = req[1].1["messages"].as_array().unwrap().last().unwrap();
+        let content = &msg["content"];
+        assert_eq!(content.as_array().unwrap().len(), 3);
+        assert_eq!(content[0]["text"], "what?");
+        match api {
+            Api::OpenAi => assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,YWJj"),
+            Api::Anthropic => assert_eq!(
+                content[2]["source"],
+                json!({"type":"base64","media_type":"image/png","data":"YWJj"})
+            ),
+        }
+    }
+}
+
+#[test]
+fn cli_restores_tool_context_and_lists_sessions_offline() {
+    use std::process::Command;
+    let env = tempfile::tempdir().unwrap();
+    let logs = env.path().join("journal");
+    let catalog = json!({"data":[{"id":"mock"}]}).to_string();
+    let (base,h) = server(vec![
+        catalog.clone(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"ls","arguments":"{}"}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"files listed","reasoning_content":"private thinking"}}]}).to_string(),
+        catalog,
+        json!({"choices":[{"message":{"content":"I remember"}}]}).to_string(),
+    ]);
+    let invoke = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rupi"));
+        c.current_dir(env.path())
+            .arg("--session-dir")
+            .arg(&logs)
+            .args(args);
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{:?} {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        invoke(&["--base-url", &base, "-p", "list this project"]).trim(),
+        "files listed"
+    );
+    let index = invoke(&["--sessions", "--base-url", "unusable"]);
+    assert!(index.contains("list this project"));
+    let id = index.split_whitespace().next().unwrap();
+    assert_eq!(
+        invoke(&["--base-url", &base, "-c", "-p", "recall"]).trim(),
+        "I remember"
+    );
+    let requests = h.join().unwrap();
+    let m = &requests[4].1["messages"];
+    assert_eq!(m[1]["content"], "list this project");
+    assert_eq!(m[2]["tool_calls"][0]["id"], "a");
+    assert_eq!(m[3]["tool_call_id"], "a");
+    assert_eq!(m[4]["content"], "files listed");
+    assert_eq!(m[5]["content"], "recall");
+    assert!(!m.to_string().contains("private thinking"));
+    let out = invoke(&["--show-session", id]);
+    assert!(out.contains("files listed") && out.contains("I remember"));
+    assert_eq!(invoke(&["--sessions"]).lines().count(), 1);
+}
+
+#[test]
+fn reasoning_effort_is_transport_specific_and_superalloy_discovers_vision() {
+    let nemo = "mistralai/mistral5-nemochonk-nano-95b-a7b";
+    for (api, effort, model, expected) in [
+        ("openai", None, nemo, Some("low")),
+        ("openai", Some("high"), nemo, Some("high")),
+        ("openai", Some("default"), nemo, None),
+        ("openai", None, "other", None),
+        ("anthropic", Some("low"), "other", Some("low")),
+    ] {
+        let (base,h)=server(vec![
+            json!({"data":[{"id":model,"owned_by":"superalloy","superalloy":{"input_modalities":["text","image"]}}]}).to_string(),
+            json!({"choices":[{"message":{"content":"done"}}],"content":[{"type":"text","text":"done"}]}).to_string(),
+        ]);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cmd.args(["--base-url", &base, "--api", api, "-p", "hi"]);
+        if let Some(level) = effort {
+            cmd.args(["--effort", level]);
+        }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "{:?}", result);
+        let req = h.join().unwrap();
+        let v = &req[1].1;
+        assert_eq!(
+            v["reasoning_effort"].as_str(),
+            if api == "openai" { expected } else { None }
+        );
+        assert_eq!(
+            v["output_config"]["effort"].as_str(),
+            if api == "anthropic" { expected } else { None }
+        );
+        if expected.is_none() {
+            assert!(v.get("reasoning_effort").is_none());
+        }
+    }
+    let (base, h) = server(vec![
+        json!({"data":[{"id":nemo,"superalloy":{"input_modalities":["text","image"]}}]})
+            .to_string(),
+    ]);
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .args(["--base-url", &base, "--models"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&result.stdout).contains("vision"));
+    h.join().unwrap();
+}
+
+#[test]
+fn interrupted_turn_keeps_actions_without_replaying_them() {
+    use std::process::Command;
+    let env = tempfile::tempdir().unwrap();
+    let (url,h)=server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"sample","content":"ok"}}}]}}]}).to_string(),
+        json!({"error":"server stopped"}).to_string(),
+    ]);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(env.path())
+            .args(["--session-dir", "logs"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[
+        "--base-url",
+        &url,
+        "--access",
+        "auto",
+        "-p",
+        "create sample",
+    ]);
+    assert!(!out.status.success());
+    h.join().unwrap();
+    let file = env.path().join("sample");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ok");
+    std::fs::write(&file, "subsequent user edit").unwrap();
+    let log = run(&["--show-session", "latest"]);
+    let text = String::from_utf8(log.stdout).unwrap();
+    assert!(
+        text.contains("[interrupted]")
+            && text.contains("write")
+            && text.contains("sample")
+            && text.contains("Wrote 2 bytes"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "subsequent user edit"
+    );
+}

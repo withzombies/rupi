@@ -1,0 +1,763 @@
+use anyhow::Result;
+use rupi::*;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct Fake(tokio::sync::Barrier);
+fn call(name: &str, args: Value) -> Reply {
+    Reply {
+        calls: vec![Call {
+            id: "id".into(),
+            name: name.into(),
+            args,
+        }],
+        ..Default::default()
+    }
+}
+fn say(text: &str) -> Reply {
+    Reply {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+#[async_trait::async_trait]
+impl Model for Fake {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let Message::User(first) = &r.messages[0] else {
+            panic!()
+        };
+        let first = first.lines().next().unwrap();
+        let result = match r
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m, Message::Results(_)))
+            .unwrap_or(&r.messages[0])
+        {
+            Message::Results(v) => Some(&v[0]),
+            _ => None,
+        };
+        if first == "goal" {
+            assert!(r.tools.iter().any(|t| t.name == "finish_goal"));
+            return Ok(if r.messages.len() == 1 {
+                say("almost")
+            } else {
+                call(
+                    "finish_goal",
+                    json!({"status":"complete","summary":"done","evidence":"verified"}),
+                )
+            });
+        }
+        if r.agent == "lead" && first == "do it" && result.is_some() {
+            let posts = r
+                .messages
+                .iter()
+                .filter_map(|m| {
+                    if let Message::User(s) = m {
+                        Some(s.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>();
+            return Ok(say(&posts));
+        }
+        if r.agent == "lead" {
+            if let Some(result) = result {
+                return Ok(say(&result.content));
+            }
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"a","task":"alpha"},{"name":"b","task":"beta"}]}),
+            ));
+        }
+        if r.messages.len() == 1 {
+            self.0.wait().await;
+            if first == "alpha" && r.tools.iter().any(|t| t.name == "post") {
+                return Ok(call("post", json!({"message":"hello","to":"b"})));
+            }
+            if first == "beta" && r.tools.iter().any(|t| t.name == "board") {
+                return Ok(call("board", json!({"wait":2})));
+            }
+        }
+        if let Some(result) = result {
+            if result.name == "write" {
+                return Ok(say(if result.error { "denied" } else { "written" }));
+            }
+            if result.name == "board" {
+                assert!(result.content.contains("hello"))
+            }
+        }
+        Ok(call("write", json!({"path":r.agent,"content":first})))
+    }
+}
+fn agent(d: &tempfile::TempDir) -> Agent {
+    Agent::new(
+        Arc::new(Fake(tokio::sync::Barrier::new(2))),
+        tools::Workspace::new(d.path()).unwrap(),
+    )
+}
+#[tokio::test]
+async fn parallel_writers_exchange_messages() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.access = Access::Write;
+    let mut s = Session::default();
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        a.run(&mut s, "do it", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.matches("written").count(), 2);
+    assert_eq!(std::fs::read_to_string(d.path().join("b")).unwrap(), "beta");
+    assert!(s.posts.iter().any(|p| p.message == "hello"));
+}
+#[tokio::test]
+async fn plan_denies_even_forged_child_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.access = Access::All;
+    let out = a
+        .run(&mut Session::default(), "plan", Mode::Plan)
+        .await
+        .unwrap();
+    assert_eq!(out.matches("denied").count(), 2);
+    assert!(!d.path().join("a").exists());
+}
+#[tokio::test]
+async fn goal_requires_explicit_completion() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.max_steps = 1;
+    assert!(
+        a.run(&mut Session::default(), "goal", Mode::Goal)
+            .await
+            .is_err()
+    );
+    a.max_steps = 2;
+    assert!(
+        a.run(&mut Session::default(), "goal", Mode::Goal)
+            .await
+            .unwrap()
+            .contains("verified")
+    );
+}
+struct Recommend;
+#[async_trait::async_trait]
+impl Model for Recommend {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let review = r.tools.iter().any(|t| t.name == "recommend");
+        let acted = r
+            .messages
+            .iter()
+            .any(|m| matches!(m,Message::User(s) if s.contains("add coverage")));
+        Ok(match (review, acted) {
+            (false, false) => say("implemented"),
+            (true, false) => call(
+                "recommend",
+                json!({"action":"add coverage","reason":"untested behavior"}),
+            ),
+            (false, true) => say("tested"),
+            (true, true) => call("stop", json!({"status":"complete","reason":"verified"})),
+        })
+    }
+}
+#[tokio::test]
+async fn persistent_reviews_executes_and_stops() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Recommend);
+    let mut s = Session::default();
+    let out = a.run(&mut s, "implement", Mode::Persistent).await.unwrap();
+    assert!(out.contains("tested") && out.contains("verified"));
+    assert_eq!(s.messages.len(), 4);
+}
+struct Conflict;
+#[async_trait::async_trait]
+impl Model for Conflict {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        assert!(!r.tools.iter().any(|t| t.name == "bash"));
+        Ok(match r.messages.last().unwrap() {
+            Message::Results(items) => say(&items[0].content),
+            _ if r.agent == "lead" => call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"one"},{"name":"two","task":"two"}]}),
+            ),
+            _ => call("write", json!({"path":"shared","content":r.agent})),
+        })
+    }
+}
+#[tokio::test]
+async fn concurrent_workers_cannot_clobber_one_another() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.access = Access::Write;
+    a.model = Arc::new(Conflict);
+    let report = a
+        .run(&mut Session::default(), "do", Mode::Chat)
+        .await
+        .unwrap();
+    assert_eq!(report.matches("Wrote").count(), 1);
+    assert!(report.contains("owned by"));
+}
+struct Repeat;
+#[async_trait::async_trait]
+impl Model for Repeat {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "review" {
+            Ok(call(
+                "recommend",
+                json!({"action":"check output","reason":"verification"}),
+            ))
+        } else {
+            Ok(say("checked"))
+        }
+    }
+}
+#[tokio::test]
+async fn persistent_does_not_repeat_the_same_action() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Repeat);
+    a.max_steps = 2;
+    let output = a
+        .run(&mut Session::default(), "verify", Mode::Persistent)
+        .await
+        .unwrap();
+    assert!(output.contains("repeated recommendation"));
+}
+struct Questions;
+#[async_trait::async_trait]
+impl Observer for Questions {
+    fn can_ask(&self) -> bool {
+        true
+    }
+    async fn ask(&self, _: &str, q: &str, options: &[String]) -> Option<String> {
+        assert_eq!(q, "Which?");
+        Some(options[1].clone())
+    }
+}
+#[async_trait::async_trait]
+impl Model for Questions {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        assert!(r.tools.iter().any(|t| t.name == "ask_user"));
+        Ok(match r.messages.last().unwrap() {
+            Message::Results(v) if v[0].name == "ask_user" => {
+                assert_eq!(v[0].content, "blue");
+                call(
+                    "update_plan",
+                    json!({"plan":[{"step":"choose","status":"completed"}]}),
+                )
+            }
+            Message::Results(_) => say("done"),
+            _ => call(
+                "ask_user",
+                json!({"question":"Which?","options":["red","blue"]}),
+            ),
+        })
+    }
+}
+#[tokio::test]
+async fn interactive_question_and_todo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Questions);
+    a.observer = Arc::new(Questions);
+    let mut s = Session::default();
+    a.run(&mut s, "ask", Mode::Plan).await.unwrap();
+    assert_eq!(s.todos[0].step, "choose");
+}
+
+struct LiveLead;
+#[async_trait::async_trait]
+impl Model for LiveLead {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        let calls = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        Ok(match r.agent {
+            "lead" => match calls {
+                0 => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"first","task":"wait for guidance"}]}),
+                ),
+                1 => {
+                    assert!(history.contains("Started"));
+                    call("post", json!({"message":"proceed","to":"first"}))
+                }
+                2 => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"second","task":"join"}]}),
+                ),
+                _ if history.contains("received guidance") && history.contains("second report") => {
+                    say("integrated")
+                }
+                _ => say("early answer"),
+            },
+            "first" if history.contains("proceed") => say("received guidance"),
+            "first" => call("board", json!({"wait":15})),
+            "second" => say("second report"),
+            _ => panic!(),
+        })
+    }
+}
+#[tokio::test]
+async fn lead_sends_guidance_and_starts_more_work_before_join() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(LiveLead);
+    let mut s = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut s, "coordinate", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert!(
+        s.posts
+            .iter()
+            .any(|p| p.from == "lead" && p.to.as_deref() == Some("first"))
+    );
+}
+
+struct Waiting(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl Observer for Waiting {
+    async fn approve(&self, _: &str, _: &Call) -> bool {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+}
+#[async_trait::async_trait]
+impl Model for Waiting {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "lead" {
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"writer","task":"write it"}]}),
+                ));
+            }
+            if format!("{:?}", r.messages).contains("Report:") {
+                return Ok(say("finished"));
+            }
+            return Ok(call("board", json!({"wait":10})));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call("write", json!({"path":"live","content":"new"})));
+        }
+        assert!(!r.tools.iter().any(|t| t.name == "bash"));
+        Ok(say("updated"))
+    }
+}
+#[tokio::test]
+async fn changing_access_unblocks_active_swarm_approval() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    let observer = Arc::new(Waiting(tokio::sync::Notify::new()));
+    a.model = observer.clone();
+    a.observer = observer.clone();
+    a.access = Access::Ask;
+    let control = a.access_channel();
+    let mut session = Session::default();
+    let work = a.run(&mut session, "work", Mode::Swarm);
+    let switch = async {
+        observer.0.notified().await;
+        control.send_replace(Access::Write);
+    };
+    let (answer, _) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(work, switch)
+    })
+    .await
+    .unwrap();
+    assert_eq!(answer.unwrap(), "finished");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("live")).unwrap(),
+        "new"
+    );
+}
+
+struct Stale(std::path::PathBuf);
+#[async_trait::async_trait]
+impl Observer for Stale {
+    async fn approve(&self, _: &str, _: &Call) -> bool {
+        std::fs::write(&self.0, "newer edit").unwrap();
+        true
+    }
+}
+#[async_trait::async_trait]
+impl Model for Stale {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        Ok(if let Some(Message::Results(v)) = r.messages.last() {
+            say(&v[0].content)
+        } else {
+            call("write", json!({"path":"note","content":"approved"}))
+        })
+    }
+}
+#[tokio::test]
+async fn approval_cannot_overwrite_an_intervening_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("note");
+    std::fs::write(&path, "before").unwrap();
+    let mut a = agent(&d);
+    a.access = Access::Ask;
+    let model = Arc::new(Stale(path.clone()));
+    a.observer = model.clone();
+    a.model = model;
+    let out = a
+        .run(&mut Session::default(), "update", Mode::Chat)
+        .await
+        .unwrap();
+    assert!(out.contains("changed"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "newer edit");
+}
+
+struct CheckPrompt;
+#[async_trait::async_trait]
+impl Model for CheckPrompt {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let sys = r.system;
+        assert!(sys.contains("rupi") && sys.contains("TEST INSTRUCTIONS"));
+        assert!(
+            sys.split_whitespace().count() <= 125,
+            "prompt too long: {sys}"
+        );
+        let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+        for name in [
+            "ask_user",
+            "web_search",
+            "subagent",
+            "update_plan",
+            "bash",
+            "finish_goal",
+        ] {
+            assert_eq!(has(name), sys.contains(name), "{name}: {sys}");
+        }
+        if r.agent == "lead" && has("post") && r.messages.len() == 1 {
+            assert!(sys.contains("board") && sys.contains("post"));
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"check"}]}),
+            ));
+        }
+        if r.agent != "lead" {
+            assert!(sys.contains(r.agent) && sys.contains("peers"));
+        }
+        if has("finish_goal") {
+            return Ok(call(
+                "finish_goal",
+                json!({"status":"complete","summary":"ok","evidence":"verified"}),
+            ));
+        }
+        if has("write") {
+            assert!(sys.contains("edit") && sys.contains("write"));
+        } else {
+            assert!(sys.to_lowercase().contains("read-only"));
+        }
+        Ok(say("done"))
+    }
+}
+#[tokio::test]
+async fn short_prompt_tracks_role_mode_and_enabled_tools() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(CheckPrompt);
+    a.instructions = "TEST INSTRUCTIONS".into();
+    for mode in [Mode::Chat, Mode::Swarm, Mode::Plan, Mode::Goal] {
+        for access in [Access::All, Access::Read] {
+            a.access = access;
+            a.run(&mut Session::default(), "test", mode).await.unwrap();
+        }
+    }
+}
+
+struct Team;
+#[async_trait::async_trait]
+impl Model for Team {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        Ok(match r.agent {
+            "lead" if steps == 0 => call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"api","task":"check the interface"},
+                    {"name":"client","task":"write the client"},
+                    {"name":"docs","task":"write docs"}
+                ]}),
+            ),
+            "lead"
+                if history.contains("client checked")
+                    && history.contains("docs done")
+                    && history.contains("api done") =>
+            {
+                assert!(history.contains("api → client"));
+                say("integrated")
+            }
+            "lead" => call("board", json!({"wait":10})),
+            "api" if steps == 0 => call("post", json!({"to":"client","message":"use fetch_v2"})),
+            "api" => say("api done"),
+            "client" if history.contains("use fetch_v2") && !history.contains("fetch_v2();") => {
+                call("write", json!({"path":"client.rs","content":"fetch_v2();"}))
+            }
+            "client" if history.contains("fetch_v2();") => say("client checked"),
+            "client" => call("board", json!({"wait":10})),
+            "docs" => {
+                assert!(!history.contains("fetch_v2"));
+                say("docs done")
+            }
+            _ => panic!(),
+        })
+    }
+}
+#[tokio::test]
+async fn peer_message_changes_implementation_while_lead_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    a.model = Arc::new(Team);
+    a.access = Access::Write;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut Session::default(), "coordinate peers", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("client.rs")).unwrap(),
+        "fetch_v2();"
+    );
+}
+
+#[derive(Default)]
+struct Steer {
+    input: std::sync::Mutex<Option<SwarmInput>>,
+}
+impl Observer for Steer {
+    fn event(&self, agent: &str, event: Event<'_>) {
+        match event {
+            Event::Swarm(sender) => *self.input.lock().unwrap() = Some(sender),
+            Event::Start(_) if agent == "ui" => self
+                .input
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .post(Some("ui"), "use the compact layout")
+                .unwrap(),
+            _ => (),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for Steer {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        Ok(match r.agent {
+            "lead" if r.messages.len() == 1 => call(
+                "subagent",
+                json!({"tasks":[{"name":"ui","task":"update layout"}]}),
+            ),
+            "lead" if history.contains("Report: compact ready") => say("integrated"),
+            "ui" if history.contains("you → ui: use the compact layout") => say("compact ready"),
+            _ => call("board", json!({"wait":10})),
+        })
+    }
+}
+#[tokio::test]
+async fn user_can_steer_a_worker_and_sender_expires_with_the_swarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    let steer = Arc::new(Steer::default());
+    a.model = steer.clone();
+    a.observer = steer.clone();
+    let mut s = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        a.run(&mut s, "mobile", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert!(
+        s.posts
+            .iter()
+            .any(|p| p.from == "you" && p.to.as_deref() == Some("ui"))
+    );
+    assert!(
+        steer
+            .input
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .post(None, "too late")
+            .is_err()
+    );
+}
+
+struct Inspect;
+#[async_trait::async_trait]
+impl Model for Inspect {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count();
+        let reminders = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m,Message::User(s) if s.contains("smallest useful edit")))
+            .count();
+        if steps < 8 {
+            assert_eq!(reminders, 0);
+        } else {
+            assert_eq!(
+                reminders,
+                usize::from(r.tools.iter().any(|t| t.name == "edit"))
+            );
+        }
+        Ok(if steps < 12 {
+            call("ls", json!({}))
+        } else {
+            say("done")
+        })
+    }
+}
+#[tokio::test]
+async fn repeated_inspection_gets_one_conditional_reminder_only_when_writable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Inspect);
+    for (access, mode) in [
+        (Access::Write, Mode::Chat),
+        (Access::Read, Mode::Chat),
+        (Access::All, Mode::Plan),
+    ] {
+        a.access = access;
+        a.run(&mut Session::default(), "task", mode).await.unwrap();
+    }
+}
+
+struct Ownership {
+    first_done: tokio::sync::Notify,
+    worker_prompt: std::sync::Mutex<Option<String>>,
+}
+impl Observer for Ownership {
+    fn event(&self, who: &str, e: Event<'_>) {
+        if matches!(e, Event::Done) && who == "first" {
+            self.first_done.notify_one()
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for Ownership {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        if r.agent == "late" {
+            let mut sys = self.worker_prompt.lock().unwrap();
+            assert_eq!(sys.get_or_insert_with(|| r.system.to_owned()), r.system);
+        }
+        Ok(match r.agent {
+            "lead" if steps == 0 => call(
+                "subagent",
+                json!({"tasks":[{"name":"first","task":"edit file"},{"name":"late","task":"another change"}]}),
+            ),
+            "lead" if history.contains("Report: follows up") => say("done"),
+            "lead" if history.contains("Report: conflict") && !history.contains("follow up") => {
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"late","task":"follow up"}]}),
+                )
+            }
+            "lead" => call("board", json!({"wait":1})),
+            "first" if steps == 0 => call("write", json!({"path":"shared","content":"first"})),
+            "first" => say("first done"),
+            "late" if steps == 0 => {
+                self.first_done.notified().await;
+                call("write", json!({"path":"shared","content":"stale"}))
+            }
+            "late" if steps == 1 => {
+                assert!(history.contains("owned by first"), "{history}");
+                say("conflict")
+            }
+            "late" if steps == 2 => {
+                assert!(history.contains("another change") && history.contains("follow up"));
+                call("write", json!({"path":"shared","content":"fresh"}))
+            }
+            "late" => say("follows up"),
+            _ => panic!(),
+        })
+    }
+}
+#[tokio::test]
+async fn stale_siblings_are_blocked_and_idle_follow_up_keeps_context() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    let team = Arc::new(Ownership {
+        first_done: tokio::sync::Notify::new(),
+        worker_prompt: Default::default(),
+    });
+    a.model = team.clone();
+    a.observer = team;
+    a.access = Access::Write;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut Session::default(), "test", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, "done");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("shared")).unwrap(),
+        "fresh"
+    );
+}
+
+struct InvalidBatch;
+#[async_trait::async_trait]
+impl Model for InvalidBatch {
+    async fn complete(&self, _: Request<'_>) -> Result<Reply> {
+        let mut r = call("write", json!({"path":"must-not-exist","content":"first"}));
+        r.calls.push(Call {
+            id: "id".into(),
+            name: "write".into(),
+            args: json!({"path":"also-missing","content":"second"}),
+        });
+        Ok(r)
+    }
+}
+#[tokio::test]
+async fn malformed_batch_is_rejected_before_any_tool_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(InvalidBatch);
+    a.access = Access::All;
+    a.max_steps = 1;
+    let mut s = Session::default();
+    let err = a.run(&mut s, "test", Mode::Chat).await.unwrap_err();
+    assert!(err.to_string().contains("duplicate"), "{err}");
+    assert!(s.messages.is_empty());
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}

@@ -1,0 +1,115 @@
+use super::*;
+use crate::sessions::Saved;
+use anyhow::Context;
+
+impl Ui {
+    pub(super) fn session_command(&mut self, cmd: &str, arg: &str) -> Result<()> {
+        let journal = self
+            .journal
+            .as_ref()
+            .context("Session logs disabled · --no-log")?;
+        if cmd == "/sessions" || (cmd == "/resume" && arg.is_empty()) {
+            self.saved_sessions = journal.list()?;
+            if self.saved_sessions.is_empty() {
+                self.note("No saved conversations in this workspace", MUTED);
+            } else {
+                self.open(Panel::Sessions);
+            }
+            return Ok(());
+        }
+        let id = if arg.is_empty() {
+            journal.id().unwrap_or("latest")
+        } else {
+            arg
+        };
+        let saved = journal.load(id)?;
+        let model = saved.target.find(&self.list)?.clone();
+        if !self
+            .choice
+            .as_ref()
+            .is_some_and(|m| sessions::Target::from(m) == saved.target)
+        {
+            self.choice = Some(model);
+            self.check_model = true;
+        }
+        self.restore(saved);
+        Ok(())
+    }
+
+    pub(super) fn restore(&mut self, saved: Saved) {
+        self.clear();
+        self.open(Panel::None);
+        self.history = History::default();
+        self.edit = editor("");
+        let len = saved.turns.len();
+        self.note(
+            format!("Resumed {} · {len} turn(s)", saved.target.label),
+            MINT,
+        );
+        let mut omitted = 0;
+        for (i, t) in saved.turns.iter().enumerate() {
+            self.history.push(&t.prompt);
+            omitted += t.images;
+            if let Some(answer) = &t.answer {
+                self.last_answer = clean(answer);
+                self.last_prompt = t.prompt.clone();
+            } else if i + 1 == len {
+                self.edit = editor(&clean(&t.prompt));
+            }
+            if i + 4 >= len {
+                self.note(format!("› {}", t.prompt), MINT);
+                self.note(t.answer.as_deref().unwrap_or("[interrupted]"), MUTED);
+            }
+        }
+        if omitted > 0 {
+            self.note(
+                format!("  {omitted} image(s) omitted · reattach if needed"),
+                GOLD,
+            );
+        }
+        if saved.turns.last().is_some_and(|t| t.answer.is_none()) {
+            self.note(
+                "  Unfinished prompt restored as a draft · check for prior edits before retrying",
+                GOLD,
+            );
+        }
+        self.session = self
+            .journal
+            .as_mut()
+            .expect("saved session needs a journal")
+            .resume(saved);
+        for p in &self.session.posts {
+            self.board.push(p.clone());
+            if p.from == "you" {
+                continue;
+            }
+            let m = self.members.entry(p.from.clone()).or_default();
+            m.done = true;
+            m.state = "saved posts".into();
+            m.lines.push(Line::from(clean(&p.message)));
+        }
+    }
+
+    pub(super) fn log_start(&mut self, task: &str, mode: Mode) -> Result<()> {
+        if let (Some(log), Some(model)) = (&mut self.journal, &self.choice) {
+            log.begin(&model.into(), task, mode, self.images.len(), &self.session)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn log_finish(&mut self, result: &Result<String>) {
+        if let Some(log) = &mut self.journal {
+            match result {
+                Ok(answer) => {
+                    if let Err(err) = log.finish(&self.session, answer) {
+                        self.note(
+                            format!("  ! Could not save reply: {err:#}"),
+                            Color::LightRed,
+                        )
+                    }
+                }
+                Err(_) => log.interrupt(),
+            }
+        }
+    }
+}

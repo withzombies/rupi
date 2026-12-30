@@ -1,0 +1,488 @@
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, ValueEnum};
+use rupi::{
+    discovery::{Catalog, Config, preset},
+    http::{Api, Effort, Endpoint},
+    tools::Workspace,
+    *,
+};
+use std::{
+    env,
+    io::{self, IsTerminal, Read},
+    path::PathBuf,
+    sync::Arc,
+};
+mod sessions;
+mod ui;
+#[derive(Parser)]
+#[command(version,about="A small local-first coding agent",group=clap::ArgGroup::new("mode").args(["plan","goal","swarm","persistent"]))]
+struct Cli {
+    /// Run a single prompt and print the final answer
+    #[arg(short, long, conflicts_with = "prompt")]
+    print: Option<String>,
+    /// Initial interactive prompt
+    prompt: Vec<String>,
+    /// Continue the latest conversation in this workspace
+    #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+    latest: bool,
+    /// Resume a conversation by ID (or "latest")
+    #[arg(long, value_name = "ID")]
+    resume: Option<String>,
+    /// List saved conversations in this workspace without contacting a server
+    #[arg(long, conflicts_with_all=["models","show_session","resume","latest","print","prompt"])]
+    sessions: bool,
+    /// Print a saved conversation without contacting a server
+    #[arg(long, value_name="ID", conflicts_with_all=["models","resume","latest","print","prompt"])]
+    show_session: Option<String>,
+    /// Save a one-shot conversation too
+    #[arg(long)]
+    log: bool,
+    /// Disable reading and writing conversation logs
+    #[arg(long, conflicts_with_all=["log","session_dir","resume","latest","sessions","show_session"])]
+    no_log: bool,
+    /// Override ~/.rupi/sessions and enable logging
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+    /// Select provider/model or a discovered model ID
+    #[arg(short, long)]
+    model: Option<String>,
+    /// List discovered models and exit
+    #[arg(long, conflicts_with_all=["latest", "resume"])]
+    models: bool,
+    /// local, ollama, superalloy, ds4, mtplx, openai or anthropic
+    #[arg(long)]
+    provider: Option<String>,
+    /// Discover several named servers (repeat NAME=URL)
+    #[arg(long,value_name="NAME=URL",conflicts_with_all=["provider","base_url","ask_key","key_stdin"])]
+    endpoint: Vec<String>,
+    /// Override the endpoint (root or API base)
+    #[arg(long)]
+    base_url: Option<String>,
+    #[arg(long)]
+    api: Option<Api>,
+    /// Prompt privately for a single endpoint's API key
+    #[arg(long, conflicts_with = "key_stdin")]
+    ask_key: bool,
+    /// Read a single endpoint's API key from the first line of stdin
+    #[arg(long)]
+    key_stdin: bool,
+    /// Ask interactively by default, read-only in print mode
+    #[arg(long)]
+    access: Option<Access>,
+    /// Grant another writable directory inside the sandbox (repeatable)
+    #[arg(long)]
+    add_dir: Vec<PathBuf>,
+    /// Confirm image support if the server omits capability metadata
+    #[arg(long)]
+    vision: bool,
+    /// Attach an image to the initial prompt (repeatable, up to four)
+    #[arg(long)]
+    image: Vec<PathBuf>,
+    /// Ask the model for an editable follow-up after each answer
+    #[arg(long)]
+    suggest: bool,
+    /// Provider reasoning effort. Use default to omit it
+    #[arg(long, alias = "reasoning-effort")]
+    effort: Option<Effort>,
+    /// Show model-provided thinking blocks
+    #[arg(long)]
+    thinking: bool,
+    /// Inspect and plan without writing or executing
+    #[arg(long)]
+    plan: bool,
+    /// Continue until explicitly complete or blocked
+    #[arg(long)]
+    goal: bool,
+    /// Coordinate parallel workers on a message board
+    #[arg(long)]
+    swarm: bool,
+    /// Review and automatically act on useful follow-ups
+    #[arg(long)]
+    persistent: bool,
+    /// Enable Exa web search and prompt privately for its key
+    #[arg(long)]
+    web: bool,
+    /// Maximum concurrently active workers
+    #[arg(long, default_value_t = 8)]
+    workers: usize,
+    /// Model work steps per agent, per turn
+    #[arg(long, default_value_t = 48)]
+    max_steps: usize,
+    /// Override maximum output tokens per request
+    #[arg(long)]
+    max_tokens: Option<u32>,
+    /// Send non-streaming requests
+    #[arg(long)]
+    no_stream: bool,
+    /// Show tool activity in print mode
+    #[arg(short, long)]
+    verbose: bool,
+}
+impl Cli {
+    fn mode(&self) -> Mode {
+        if self.plan {
+            Mode::Plan
+        } else if self.goal {
+            Mode::Goal
+        } else if self.swarm {
+            Mode::Swarm
+        } else if self.persistent {
+            Mode::Persistent
+        } else {
+            Mode::Chat
+        }
+    }
+    fn config(&self) -> Result<Config> {
+        let mut c = if !self.endpoint.is_empty() {
+            let mut config = Config::default();
+            for item in &self.endpoint {
+                let Some((name, url)) = item.split_once('=') else {
+                    bail!("expected NAME=URL")
+                };
+                ensure!(
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                    "invalid endpoint name"
+                );
+                let api = preset(name).map(|p| p.0).unwrap_or(Api::OpenAi);
+                let ep = Endpoint::new(api, url, None)?;
+                ensure!(
+                    config.providers.insert(name.into(), ep).is_none(),
+                    "duplicate endpoint name {name}"
+                );
+            }
+            config
+        } else if self.provider.is_none() && self.base_url.is_none() {
+            ensure!(
+                !self.ask_key && !self.key_stdin,
+                "select one --provider or --base-url before supplying a key"
+            );
+            Config::local()?
+        } else {
+            let name = self.provider.as_deref().unwrap_or("custom");
+            let (api, url) = match &self.base_url {
+                Some(url) => (
+                    preset(name).map(|p| p.0).unwrap_or(Api::OpenAi),
+                    url.as_str(),
+                ),
+                None => preset(name)?,
+            };
+            let key = if self.ask_key {
+                Some(rpassword::prompt_password("Provider key: ")?)
+            } else if self.key_stdin {
+                let mut s = String::new();
+                io::stdin().read_line(&mut s)?;
+                Some(s.trim().to_owned())
+            } else {
+                None
+            };
+            ensure!(key.as_ref().is_none_or(|s| !s.is_empty()), "empty API key");
+            Config {
+                providers: [(
+                    name.into(),
+                    Endpoint::new(self.api.unwrap_or(api), url, key)?,
+                )]
+                .into(),
+            }
+        };
+        for ep in c.providers.values_mut() {
+            if let Some(api) = self.api {
+                ep.set_api(api)
+            }
+            ep.stream = !self.no_stream;
+            ep.effort = self.effort;
+            if let Some(n) = self.max_tokens {
+                ensure!(n > 0, "max tokens must be positive");
+                ep.max_tokens = n
+            }
+        }
+        Ok(c)
+    }
+}
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+fn show(list: &Catalog) {
+    for (i, m) in list.models.iter().enumerate() {
+        let status = if m.loaded { "  (loaded)" } else { "" };
+        let context = m.context.map(|n| format!("  {n} ctx")).unwrap_or_default();
+        let vision = if m.vision == Some(true) {
+            "  vision"
+        } else {
+            ""
+        };
+        let effort = m
+            .endpoint
+            .effort
+            .filter(|e| *e != Effort::Default)
+            .map(|e| format!("  effort {}", e.label()))
+            .unwrap_or_default();
+        println!(
+            "{:>3}  {}{status}{context}{vision}{effort}",
+            i + 1,
+            clean(&m.label())
+        )
+    }
+    for e in &list.errors {
+        eprintln!("{}", clean(e))
+    }
+}
+struct Print {
+    root: PathBuf,
+    verbose: bool,
+    thinking: bool,
+}
+impl Observer for Print {
+    fn event(&self, who: &str, event: Event<'_>) {
+        match event {
+            Event::Thinking(text) if self.thinking => eprint!("{}", clean(text)),
+            Event::Usage { .. } if self.thinking => eprintln!(),
+            _ if !self.verbose => (),
+            Event::Tool(c) => {
+                eprintln!("  · {} {}", clean(who), clean(&ui::summary(c, &self.root)))
+            }
+            Event::Post(p) => eprintln!(
+                "  · {} → {}  {}",
+                clean(who),
+                clean(p.to.as_deref().unwrap_or("*")),
+                clean(&p.message)
+            ),
+            Event::Start(_) => eprintln!("  · {} started", clean(who)),
+            Event::Done => eprintln!("  · {} done", clean(who)),
+            Event::Error(e) | Event::Next(e) => eprintln!("  · {} {}", clean(who), clean(e)),
+            _ => (),
+        }
+    }
+}
+#[derive(Clone)]
+struct Settings {
+    workspace: Workspace,
+    access: Access,
+    workers: usize,
+    max_steps: usize,
+    search: Option<Arc<dyn search::Search>>,
+}
+impl Settings {
+    fn agent(&self, m: &discovery::Choice, observer: Arc<dyn Observer>) -> Agent {
+        let mut agent = Agent::new(Arc::new(m.endpoint.model(&m.id)), self.workspace.clone());
+        agent.access = self.access;
+        agent.observer = observer;
+        agent.workers = self.workers;
+        agent.max_steps = self.max_steps;
+        agent.search = self.search.clone();
+        agent
+    }
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    ensure!(
+        cli.max_steps > 0 && cli.workers > 0,
+        "worker and step limits must be positive"
+    );
+    let interactive =
+        cli.print.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let resume = cli.resume.as_deref().or(cli.latest.then_some("latest"));
+    let mut journal = if !cli.no_log
+        && !cli.models
+        && (interactive
+            || cli.log
+            || cli.session_dir.is_some()
+            || resume.is_some()
+            || cli.sessions
+            || cli.show_session.is_some())
+    {
+        let dir = cli
+            .session_dir
+            .clone()
+            .or_else(|| env::home_dir().map(|d| d.join(".rupi/sessions")))
+            .context("no home directory · use --session-dir DIR or --no-log")?;
+        Some(sessions::Journal::new(
+            dir,
+            env::current_dir()?.canonicalize()?,
+        ))
+    } else {
+        None
+    };
+    if cli.sessions {
+        let entries = journal.as_ref().unwrap().list()?;
+        if entries.is_empty() {
+            println!("No saved sessions in this workspace.");
+        }
+        for e in entries {
+            println!(
+                "{}  {:>4}  {}  {}",
+                e.id,
+                e.age(),
+                clean(&e.target.label),
+                clean(&e.title)
+            );
+        }
+        return Ok(());
+    }
+    if let Some(id) = &cli.show_session {
+        let saved = journal
+            .as_ref()
+            .context("session logs disabled")?
+            .load(id)?;
+        for t in saved.turns {
+            println!("› {}", clean(&t.prompt));
+            if t.images > 0 {
+                println!("[{} image(s) omitted]", t.images);
+            }
+            println!(
+                "{}\n",
+                clean(t.answer.as_deref().unwrap_or("[interrupted]"))
+            );
+        }
+        return Ok(());
+    }
+    let saved = resume
+        .map(|id| journal.as_ref().context("session logs disabled")?.load(id))
+        .transpose()?;
+    let config = cli.config()?;
+    if cli.models {
+        let list = config.discover().await;
+        show(&list);
+        ensure!(!list.models.is_empty(), "no models found");
+        return Ok(());
+    }
+    let access = cli.access.unwrap_or(if interactive {
+        Access::Ask
+    } else {
+        Access::Read
+    });
+    ensure!(
+        interactive || access != Access::Ask,
+        "ask requires a terminal"
+    );
+    let search = if cli.web {
+        Some(Arc::new(search::Exa::new(
+            rpassword::prompt_password("Exa key: ")?,
+            "https://api.exa.ai",
+        )?) as Arc<dyn search::Search>)
+    } else {
+        None
+    };
+    let list = config.discover().await;
+    let mut selected = if let Some(id) = &cli.model {
+        Some(
+            list.select(id)
+                .inspect_err(|_| {
+                    for error in &list.errors {
+                        eprintln!("{}", clean(error))
+                    }
+                })?
+                .clone(),
+        )
+    } else {
+        list.models.first().cloned()
+    };
+    if let Some(saved) = &saved {
+        let matching = saved.target.find(&list)?;
+        ensure!(
+            cli.model.is_none()
+                || selected
+                    .as_ref()
+                    .is_some_and(|m| m.label() == matching.label()),
+            "session uses {} · omit --model to resume it",
+            clean(&matching.label())
+        );
+        selected = Some(matching.clone());
+    }
+    let mut images = vec![];
+    if let Some(c) = &mut selected {
+        if interactive || !cli.image.is_empty() {
+            c.check_vision().await;
+        }
+        if c.vision.is_none() && cli.vision {
+            c.vision = Some(true)
+        }
+    }
+    if !cli.image.is_empty() {
+        ensure!(cli.image.len() <= 4, "at most four images");
+        ensure!(
+            selected.as_ref().is_some_and(|c| c.vision == Some(true)),
+            "select a vision model; use --vision for unknown capabilities"
+        );
+        for path in &cli.image {
+            images.push(ui::clipboard::read_image(path)?)
+        }
+    }
+    let mut first = cli.print.clone().unwrap_or_else(|| cli.prompt.join(" "));
+    if !interactive && !images.is_empty() && first.is_empty() && io::stdin().is_terminal() {
+        first = "Describe the attached images.".into()
+    }
+    if !interactive && first.trim().is_empty() {
+        ensure!(cli.print.is_none(), "empty prompt");
+        io::stdin().read_to_string(&mut first)?;
+        ensure!(!first.trim().is_empty(), "missing prompt")
+    }
+    let mut workspace = Workspace::new(env::current_dir()?)?;
+    for path in &cli.add_dir {
+        workspace.grant(path)?
+    }
+    let settings = Settings {
+        workspace,
+        access,
+        workers: cli.workers,
+        max_steps: cli.max_steps,
+        search,
+    };
+    if interactive {
+        return ui::run(
+            config,
+            list,
+            selected,
+            settings,
+            ui::Startup {
+                mode: cli.mode(),
+                thinking: cli.thinking,
+                first,
+                images,
+                suggest: cli.suggest,
+                journal,
+                saved,
+            },
+        )
+        .await;
+    }
+    let Some(choice) = selected else {
+        show(&list);
+        bail!("no model advertised; start a server or check --base-url")
+    };
+    let agent = settings.agent(
+        &choice,
+        Arc::new(Print {
+            root: settings.workspace.root().to_path_buf(),
+            verbose: cli.verbose,
+            thinking: cli.thinking,
+        }),
+    );
+    let mut session = match saved {
+        Some(saved) => journal.as_mut().unwrap().resume(saved),
+        None => Session::default(),
+    };
+    if let Some(log) = &mut journal {
+        log.begin(
+            &(&choice).into(),
+            &first,
+            cli.mode(),
+            images.len(),
+            &session,
+        )?;
+    }
+    let answer = tokio::select! {
+        result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result?,
+        _=tokio::signal::ctrl_c()=>bail!("cancelled")
+    };
+    if let Some(log) = &mut journal {
+        log.finish(&session, &answer)?;
+    }
+    println!("{}", clean(&answer));
+    Ok(())
+}

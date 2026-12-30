@@ -1,0 +1,1092 @@
+mod activity;
+mod board;
+mod bridge;
+pub(super) mod clipboard;
+mod commands;
+mod compose;
+mod input;
+mod resume;
+mod view;
+use super::*;
+use bridge::{Bridge, Prompt, Update};
+use crossterm::event::{self, KeyCode as K, KeyEvent, KeyModifiers as Mod};
+use input::{History, editor};
+use ratatui::{
+    style::{Color, Stylize},
+    text::Line,
+};
+use ratatui_textarea::TextArea;
+use rupi::discovery::Choice;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::{Duration, Instant},
+};
+use tokio::{sync::mpsc, task::JoinHandle};
+use view::{GOLD, LILAC, MINT, MUTED, Screen};
+
+pub(crate) use activity::summary;
+fn short(s: &str, n: usize) -> String {
+    let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() > n {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    } else {
+        s
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Panel {
+    #[default]
+    None,
+    Help,
+    Agents,
+    Board,
+    Todos,
+    History,
+    Sessions,
+    Models,
+    Question,
+    Sandbox,
+    Import,
+}
+#[derive(Default)]
+struct Member {
+    lines: Vec<Line<'static>>,
+    partial: String,
+    last_tool: String,
+    thinking: bool,
+    state: String,
+    done: bool,
+    estimate: usize,
+}
+#[derive(Default)]
+struct Meter {
+    started: Option<Instant>,
+    elapsed: Duration,
+    tokens: u64,
+    estimated: bool,
+}
+impl Meter {
+    fn time(&self) -> Duration {
+        self.started.map(|t| t.elapsed()).unwrap_or(self.elapsed)
+    }
+    fn finish(&mut self) {
+        self.elapsed = self.time();
+        self.started = None
+    }
+}
+struct Ui {
+    commands: commands::Commands,
+    last_prompt: String,
+    images: Vec<Image>,
+    import: Option<compose::Import>,
+    clipboard: clipboard::Clipboard,
+    last_answer: String,
+    check_model: bool,
+    settings: Settings,
+    mode: Mode,
+    active: Mode,
+    choice: Option<Choice>,
+    list: Catalog,
+    session: Session,
+    journal: Option<sessions::Journal>,
+    saved_sessions: Vec<sessions::Entry>,
+    edit: TextArea<'static>,
+    history: History,
+    panel: Panel,
+    index: usize,
+    scroll: usize,
+    query: String,
+    answer: TextArea<'static>,
+    inputs: VecDeque<Prompt>,
+    return_panel: (Panel, usize, usize),
+    thinking: bool,
+    members: BTreeMap<String, Member>,
+    board: board::Board,
+    pending: Vec<Line<'static>>,
+    meter: Meter,
+    job: Option<JoinHandle<()>>,
+    rx: mpsc::UnboundedReceiver<(String, Update)>,
+    hint: String,
+}
+impl Ui {
+    fn new(
+        settings: Settings,
+        mode: Mode,
+        choice: Option<Choice>,
+        list: Catalog,
+        thinking: bool,
+    ) -> Self {
+        Self {
+            commands: Default::default(),
+            last_prompt: String::new(),
+            images: vec![],
+            import: None,
+            clipboard: Default::default(),
+            last_answer: String::new(),
+            check_model: false,
+            settings,
+            mode,
+            active: mode,
+            choice,
+            list,
+            session: Session::default(),
+            journal: None,
+            saved_sessions: vec![],
+            edit: editor(""),
+            history: History::default(),
+            panel: Panel::None,
+            index: 0,
+            scroll: 0,
+            query: String::new(),
+            answer: editor(""),
+            inputs: VecDeque::new(),
+            return_panel: Default::default(),
+            thinking,
+            members: BTreeMap::new(),
+            board: Default::default(),
+            pending: vec![],
+            meter: Meter::default(),
+            job: None,
+            rx: mpsc::unbounded_channel().1,
+            hint: String::new(),
+        }
+    }
+    fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+    fn open(&mut self, p: Panel) {
+        self.panel = p;
+        self.scroll = 0;
+        self.index = 0;
+        self.query.clear();
+        if p == Panel::Question {
+            self.answer = editor("");
+            self.answer.set_placeholder_text("Type your own answer");
+        }
+        if p == Panel::Models
+            && let Some(c) = &self.choice
+        {
+            self.index = self
+                .list
+                .models
+                .iter()
+                .position(|v| v.label() == c.label())
+                .unwrap_or(0)
+        }
+    }
+    fn note(&mut self, text: impl Into<String>, color: Color) {
+        self.pending.extend(
+            clean(&text.into())
+                .lines()
+                .map(|s| Line::from(s.to_owned()).fg(color)),
+        )
+    }
+    fn finish_partial(&mut self, who: &str) {
+        let Some(m) = self.members.get_mut(who) else {
+            return;
+        };
+        let s = std::mem::take(&mut m.partial);
+        if !s.is_empty() {
+            let line = if m.thinking {
+                Line::from(format!("  ┊ {s}")).fg(MUTED).italic()
+            } else {
+                Line::from(s)
+            };
+            if who == "lead" && (!m.thinking || self.thinking) {
+                self.pending.push(line.clone())
+            }
+            m.lines.push(line);
+        }
+    }
+    fn update(&mut self, who: String, u: Update) {
+        let lead = who == "lead";
+        if who == "you" {
+            match u {
+                Update::Post(post) => {
+                    self.note(
+                        format!(
+                            "  you → {}  {}",
+                            post.to.as_deref().unwrap_or("all"),
+                            short(&post.message, 90)
+                        ),
+                        LILAC,
+                    );
+                    self.board.push(post);
+                    self.hint = "Posted".into();
+                }
+                Update::Note(s) => {
+                    self.note(&s, GOLD);
+                    self.hint = s;
+                }
+                _ => (),
+            }
+            return;
+        }
+        if let Update::Text(s, thinking) = u {
+            if self
+                .members
+                .get(&who)
+                .is_some_and(|m| m.thinking != thinking)
+            {
+                self.finish_partial(&who)
+            }
+            let m = self.members.entry(who).or_default();
+            m.estimate += s.len();
+            m.thinking = thinking;
+            m.state = if thinking { "thinking" } else { "replying" }.into();
+            m.partial.push_str(&s);
+            while let Some(pos) = m.partial.find('\n') {
+                let rest = m.partial.split_off(pos + 1);
+                m.partial.pop();
+                let text = std::mem::replace(&mut m.partial, rest);
+                let line = if thinking {
+                    Line::from(format!("  ┊ {text}")).fg(MUTED).italic()
+                } else {
+                    Line::from(text)
+                };
+                if lead && (!thinking || self.thinking) {
+                    self.pending.push(line.clone())
+                }
+                m.lines.push(line);
+            }
+            return;
+        }
+        self.finish_partial(&who);
+        let m = self.members.entry(who.clone()).or_default();
+        match u {
+            Update::Swarm(input) => self.commands.swarm = Some(input),
+            Update::Text(..) => unreachable!(),
+            Update::Start(task) => {
+                if self.active == Mode::Swarm {
+                    self.board.assign(&who, &task)
+                }
+                m.done = false;
+                m.state = "working".into();
+                m.lines.push(Line::from(task.clone()).fg(MINT));
+                self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
+            }
+            Update::Done => {
+                m.done = true;
+                m.state = "done".into();
+                self.note(format!("  ✓ {who}"), MINT)
+            }
+            Update::Tool(call) => {
+                m.state = summary(&call, self.settings.workspace.root());
+                m.last_tool = m.state.clone();
+                let line = Line::from(vec![
+                    "  → ".fg(MUTED),
+                    clean(&call.name).fg(MINT).bold(),
+                    format!(
+                        "  {}",
+                        m.state.strip_prefix(&call.name).unwrap_or("").trim()
+                    )
+                    .fg(MUTED),
+                ]);
+                if lead {
+                    self.pending.push(line.clone())
+                }
+                m.lines.push(line);
+                m.lines.extend(
+                    activity::details(&call)
+                        .into_iter()
+                        .map(|s| Line::from(s).fg(MUTED)),
+                );
+            }
+            Update::Result(result) => {
+                m.state = "working".into();
+                let color = if result.error { Color::LightRed } else { MUTED };
+                if result.error {
+                    let action = if result.name == "bash" || m.last_tool.is_empty() {
+                        &result.name
+                    } else {
+                        &m.last_tool
+                    };
+                    self.pending.push(
+                        Line::from(format!(
+                            "  ! {who} · {} · {}",
+                            clean(action),
+                            activity::failure(&result.content)
+                        ))
+                        .fg(color),
+                    )
+                }
+                m.lines.extend(
+                    activity::excerpt(&result.content)
+                        .into_iter()
+                        .map(|s| Line::from(s).fg(color)),
+                );
+            }
+            Update::Plan(t) => self.session.todos = t,
+            Update::Note(s) => self.note(s, GOLD),
+            Update::Post(p) => {
+                let line = Line::from(format!(
+                    "  {who} → {}  {}",
+                    clean(p.to.as_deref().unwrap_or("all")),
+                    clean(&p.message)
+                ))
+                .fg(LILAC);
+                self.pending.push(
+                    Line::from(format!(
+                        "  {} → {}  {}",
+                        who,
+                        p.to.as_deref().unwrap_or("all"),
+                        short(&p.message, 90)
+                    ))
+                    .fg(LILAC),
+                );
+                self.board.push(p);
+                m.lines.push(line);
+            }
+            Update::Usage(tokens, bytes) => {
+                self.meter.estimated |= tokens.is_none();
+                self.meter.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
+                m.estimate = 0;
+            }
+            Update::Input(p) => {
+                m.state = "waiting for you".into();
+                self.inputs.push_back(p);
+                if self.inputs.len() == 1 {
+                    self.return_panel = (self.panel, self.index, self.scroll);
+                    self.open(Panel::Question)
+                }
+            }
+            Update::Finished(s, result) => {
+                self.session = s;
+                self.log_finish(&result);
+                if let Ok(text) = &result {
+                    self.last_answer = clean(text);
+                    self.suggest()
+                }
+                self.job = None;
+                self.commands.control = None;
+                self.commands.swarm = None;
+                self.meter.finish();
+                for m in self.members.values_mut() {
+                    if !m.done {
+                        m.state = if result.is_err() { "stopped" } else { "done" }.into()
+                    }
+                    m.done = true
+                }
+                match result {
+                    Ok(s) if self.active == Mode::Goal => self.note(s, MINT),
+                    Err(e) => self.note(format!("  ! {e:#}"), Color::LightRed),
+                    _ => (),
+                }
+                self.pending.push(Line::default());
+            }
+        }
+    }
+    fn cancel(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.abort();
+            if let Some(log) = &mut self.journal {
+                log.interrupt();
+            }
+            self.commands.control = None;
+            self.commands.swarm = None;
+            self.commands.live.clear();
+            self.rx.close();
+            self.inputs.clear();
+            self.meter.finish();
+            self.finish_partial("lead");
+            for m in self.members.values_mut().filter(|m| !m.done) {
+                m.done = true;
+                m.state = "cancelled".into()
+            }
+            self.open(Panel::None);
+            self.note("  cancelled · completed edits remain", GOLD)
+        }
+    }
+    fn start(&mut self, task: &str, mode: Mode) {
+        if let Err(e) = self.log_start(task, mode) {
+            self.edit = editor(task);
+            self.note(format!("Cannot save prompt: {e:#}"), GOLD);
+            return;
+        }
+        let Some(choice) = &self.choice else {
+            self.edit = editor(task);
+            self.note("No model · /models to refresh", GOLD);
+            return;
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.rx = rx;
+        let mut agent = self.settings.agent(
+            choice,
+            Arc::new(Bridge(
+                tx.clone(),
+                self.settings.workspace.root().to_path_buf(),
+            )),
+        );
+        self.commands.control = Some(agent.access_channel());
+        self.commands.clear_next();
+        self.history.push(task);
+        self.last_prompt = task.into();
+        let images = std::mem::take(&mut self.images);
+        if !images.is_empty() {
+            self.note(format!("  {} image(s) attached", images.len()), LILAC)
+        }
+        let prompt = task.to_owned();
+        let mut session = self.session.clone();
+        self.members.clear();
+        self.members.insert(
+            "lead".into(),
+            Member {
+                state: "working".into(),
+                ..Default::default()
+            },
+        );
+        if mode == Mode::Swarm {
+            self.board = Default::default();
+            self.board.assign("lead", task);
+        }
+        self.meter = Meter {
+            started: Some(Instant::now()),
+            ..Default::default()
+        };
+        self.active = mode;
+        for (i, line) in clean(task).lines().enumerate() {
+            let prefix = if i == 0 { "› " } else { "  " };
+            self.pending.push(Line::from(vec![
+                prefix.fg(MINT).bold(),
+                line.to_owned().bold(),
+            ]));
+        }
+        self.job = Some(tokio::spawn(async move {
+            let result = agent
+                .run_with_images(&mut session, &prompt, images, mode)
+                .await;
+            let _ = tx.send(("lead".into(), Update::Finished(session, result)));
+        }));
+    }
+}
+
+impl Ui {
+    fn choose(&mut self, i: usize) {
+        if let Some(m) = self.list.models.get(i) {
+            if self.choice.as_ref().is_none_or(|v| v.label() != m.label()) {
+                self.clear()
+            }
+            self.choice = Some(self.list.models[i].clone());
+            self.check_model = true;
+            self.open(Panel::None);
+        }
+    }
+    fn clear(&mut self) {
+        if let Some(log) = &mut self.journal {
+            log.reset();
+        }
+        self.last_prompt.clear();
+        self.images.clear();
+        self.commands.clear_next();
+        self.last_answer.clear();
+        self.session = Session::default();
+        self.members.clear();
+        self.board = Default::default();
+        self.meter = Meter::default()
+    }
+    fn submit(&mut self, s: &str) -> bool {
+        let s = s.trim();
+        let s = if s.is_empty() && !self.images.is_empty() {
+            "Describe the attached images."
+        } else {
+            s
+        };
+        if s.is_empty() {
+            return false;
+        }
+        let (cmd, arg) = s
+            .split_once(char::is_whitespace)
+            .map(|(c, a)| (c, a.trim()))
+            .unwrap_or((s, ""));
+        let (paths, rest) = clipboard::uploads(s);
+        if !paths.is_empty() {
+            let text = if rest.is_empty() {
+                "Describe the attached images."
+            } else {
+                rest
+            };
+            self.attach(paths, s, Some(text.into()), self.mode);
+            return false;
+        }
+        match cmd {
+            "/copy" => {
+                if let Err(e) = self.copy(arg) {
+                    self.note(e.to_string(), GOLD)
+                }
+            }
+            "/paste" => {
+                if let Err(e) = self.paste() {
+                    self.note(e.to_string(), GOLD)
+                }
+            }
+            "/effort" => {
+                if let Some(c) = &mut self.choice {
+                    if !arg.is_empty() {
+                        let Ok(effort) = Effort::from_str(arg, true) else {
+                            self.note("Use /effort default, low, medium, high, xhigh or max", GOLD);
+                            return false;
+                        };
+                        c.endpoint.effort = Some(effort);
+                        if let Some(entry) =
+                            self.list.models.iter_mut().find(|m| m.label() == c.label())
+                        {
+                            entry.endpoint.effort = Some(effort);
+                        }
+                    }
+                    let level = c.endpoint.effort.unwrap_or(Effort::Default).label();
+                    self.note(format!("Reasoning effort · {level}"), MINT)
+                } else {
+                    self.note("No model selected", GOLD)
+                }
+            }
+            "/vision" => {
+                if let Some(c) = &mut self.choice {
+                    if c.vision.is_none() && arg == "on" {
+                        c.vision = Some(true)
+                    }
+                    let vision = c.vision;
+                    self.note(
+                        match vision {
+                            Some(true) => "Vision on",
+                            Some(false) => "Text-only model",
+                            None => "Vision unknown · /vision on to confirm",
+                        },
+                        MINT,
+                    )
+                }
+            }
+            "/detach" => {
+                if arg == "all" {
+                    self.images.clear()
+                } else {
+                    self.images.pop();
+                }
+            }
+            "/attach" => {
+                if arg.is_empty() {
+                    self.note("Use /attach PATH", GOLD)
+                } else {
+                    let paths = shlex::split(arg).unwrap_or_default();
+                    let paths = if paths.len() == 1 {
+                        vec![PathBuf::from(&paths[0])]
+                    } else {
+                        vec![PathBuf::from(arg)]
+                    };
+                    self.attach(paths, s, None, self.mode)
+                }
+            }
+            "/suggest" => {
+                self.commands.suggest = match arg {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.commands.suggest,
+                };
+                self.suggest();
+                self.hint = if self.commands.suggest {
+                    "Suggestions on"
+                } else {
+                    "Suggestions off"
+                }
+                .into()
+            }
+            "/next" => self.accept_suggestion(),
+            "/quit" | "/exit" => return true,
+            "/" | "/help" => self.open(Panel::Help),
+            "/clear" | "/new" => {
+                self.clear();
+                self.note("New conversation", MINT);
+            }
+            "/sessions" | "/resume" | "/restart" => {
+                if let Err(e) = self.session_command(cmd, arg) {
+                    self.note(format!("{e:#}"), GOLD);
+                }
+            }
+            "/thinking" => {
+                self.thinking = match arg {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.thinking,
+                }
+            }
+            "/agents" => self.open(Panel::Agents),
+            "/board" => self.open(Panel::Board),
+            "/post" => self.note("Start /swarm to post", GOLD),
+            "/swarm" if arg == "board" => self.open(Panel::Board),
+            "/todo" => self.open(Panel::Todos),
+            "/history" => self.open(Panel::History),
+            "/sandbox" => {
+                if arg == "reset" {
+                    self.settings.workspace.reset_grants()
+                } else if let Some(path) = arg.strip_prefix("add ") {
+                    if let Err(e) = self.settings.workspace.grant(path.trim()) {
+                        self.note(format!("Grant failed: {e}"), GOLD);
+                        return false;
+                    }
+                } else if !arg.is_empty() {
+                    self.note("Use /sandbox add PATH or /sandbox reset", GOLD);
+                    return false;
+                }
+                self.open(Panel::Sandbox)
+            }
+            "/access" => match Access::from_str(arg, true) {
+                Ok(a) => self.set_access(a),
+                Err(_) => self.note("Choose read, ask, auto or yolo", GOLD),
+            },
+            "/model" | "/models" => {
+                if arg.is_empty() {
+                    self.open(Panel::Models)
+                } else {
+                    match self.list.select(arg) {
+                        Ok(m) => {
+                            let i = self
+                                .list
+                                .models
+                                .iter()
+                                .position(|v| v.label() == m.label())
+                                .unwrap();
+                            self.choose(i)
+                        }
+                        Err(e) => self.note(e.to_string(), GOLD),
+                    }
+                }
+            }
+            "/auto" | "/yolo" | "/ask" | "/read" => {
+                self.set_access(Access::from_str(&cmd[1..], true).unwrap());
+                if self.mode == Mode::Plan {
+                    self.mode = Mode::Chat
+                }
+            }
+            "/plan" | "/goal" | "/swarm" | "/persistent" | "/chat" => {
+                let mode = match cmd {
+                    "/plan" => Mode::Plan,
+                    "/goal" => Mode::Goal,
+                    "/swarm" => Mode::Swarm,
+                    "/persistent" => Mode::Persistent,
+                    _ => Mode::Chat,
+                };
+                if arg.is_empty() {
+                    self.mode = mode
+                } else {
+                    self.start(arg, mode)
+                }
+            }
+            _ if cmd.starts_with('/') => self.note("Unknown command · /help", GOLD),
+            _ => self.start(s, self.mode),
+        }
+        false
+    }
+    fn answer(&mut self, cancel: bool) {
+        let Some(p) = self.inputs.pop_front() else {
+            return;
+        };
+        let custom = self.answer.lines().join("\n");
+        let value = if cancel {
+            None
+        } else if !p.permission && !custom.trim().is_empty() {
+            Some(custom)
+        } else {
+            p.options.get(self.index).cloned()
+        };
+        if !cancel && value.is_none() {
+            self.inputs.push_front(p);
+            return;
+        }
+        self.note(
+            format!("  ↪ {}", value.as_deref().unwrap_or("dismissed")),
+            MUTED,
+        );
+        let _ = p.answer.send(value);
+        self.next_question()
+    }
+    fn next_question(&mut self) {
+        if self.inputs.is_empty() {
+            (self.panel, self.index, self.scroll) = std::mem::take(&mut self.return_panel);
+        } else {
+            self.open(Panel::Question)
+        }
+    }
+    fn key(&mut self, k: KeyEvent) -> Option<String> {
+        self.hint.clear();
+        if self.panel == Panel::Import {
+            match k.code {
+                K::Enter | K::Char('y') => self.finish_import(true),
+                K::Esc | K::Char('n' | 'q' | 'c') => self.finish_import(false),
+                K::PageDown | K::Down => self.scroll = self.scroll.saturating_add(3),
+                K::PageUp | K::Up => self.scroll = self.scroll.saturating_sub(3),
+                _ => (),
+            }
+            return None;
+        }
+        if self.clipboard_key(k) {
+            return None;
+        }
+        let ctrl = k.modifiers.contains(Mod::CONTROL);
+        let alt = k.modifiers.contains(Mod::ALT);
+        let code = k.code;
+        if ctrl && code == K::Char('c') {
+            if self.busy() {
+                self.cancel()
+            } else if self.panel != Panel::None {
+                self.open(Panel::None)
+            } else {
+                self.edit = editor("");
+                self.history.reset()
+            }
+            return None;
+        }
+        if self.command_key(k) {
+            return None;
+        }
+        if self.panel == Panel::Question {
+            let permission = self.inputs.front().is_some_and(|p| p.permission);
+            match code {
+                K::Esc => self.answer(true),
+                K::Char('y') if permission && k.modifiers.is_empty() => {
+                    self.index = 1;
+                    self.answer(false)
+                }
+                K::Char('n') if permission && k.modifiers.is_empty() => self.answer(true),
+                K::Enter => self.answer(false),
+                K::Char('j') if permission => self.scroll = self.scroll.saturating_add(4),
+                K::Char('k') if permission => self.scroll = self.scroll.saturating_sub(4),
+                K::PageDown => self.scroll = self.scroll.saturating_add(8),
+                K::PageUp => self.scroll = self.scroll.saturating_sub(8),
+                K::Up => self.index = self.index.saturating_sub(1),
+                K::Down | K::Tab => {
+                    let n = self.inputs[0].options.len().max(1);
+                    self.index = (self.index + 1) % n
+                }
+                _ if !permission => {
+                    self.answer.input(k);
+                }
+                _ => (),
+            }
+            return None;
+        }
+        if self.panel == Panel::History {
+            match code {
+                K::Esc => self.open(Panel::None),
+                K::Char('r') if ctrl => {
+                    let n = self.history.search(&self.query).len().max(1);
+                    self.index = (self.index + 1) % n
+                }
+                K::Char(c) if !ctrl => {
+                    self.query.push(c);
+                    self.index = 0
+                }
+                K::Backspace => {
+                    self.query.pop();
+                    self.index = 0
+                }
+                K::Up => self.index = self.index.saturating_sub(1),
+                K::Down => {
+                    self.index = (self.index + 1)
+                        .min(self.history.search(&self.query).len().saturating_sub(1))
+                }
+                K::Enter => {
+                    if let Some(s) = self.history.search(&self.query).get(self.index) {
+                        self.edit = editor(s);
+                        self.history.reset();
+                        self.open(Panel::None)
+                    }
+                }
+                _ => (),
+            }
+            return None;
+        }
+        if ctrl && code == K::Char('t') {
+            self.thinking = !self.thinking;
+            return None;
+        }
+        let toggle = match code {
+            K::F(1) => Some(Panel::Help),
+            K::Char('a') if alt => Some(Panel::Agents),
+            K::Char('b') if alt => Some(Panel::Board),
+            K::Char('t') if alt => Some(Panel::Todos),
+            K::Char('r') if ctrl && !self.busy() => Some(Panel::History),
+            K::Char('m') if alt && !self.busy() => Some(Panel::Models),
+            _ => None,
+        };
+        if let Some(p) = toggle {
+            self.open(if self.panel == p { Panel::None } else { p });
+            return None;
+        }
+        if self.panel == Panel::Board {
+            self.board_key(code);
+            return None;
+        }
+        if self.panel != Panel::None {
+            let n = match self.panel {
+                Panel::Models => self.list.models.len(),
+                Panel::Sessions => self.saved_sessions.len(),
+                Panel::Agents => self.members.len(),
+                _ => 0,
+            };
+            match code {
+                K::Esc | K::Char('q') => self.open(Panel::None),
+                K::Char('a') => self.open(Panel::Agents),
+                K::Char('b') => self.open(Panel::Board),
+                K::Char('t') => self.open(Panel::Todos),
+                K::Char(' ') => self.scroll = self.scroll.saturating_add(5),
+                K::Char('u') => self.scroll = self.scroll.saturating_sub(5),
+                K::Enter if self.panel == Panel::Models => self.choose(self.index),
+                K::Enter if self.panel == Panel::Sessions => {
+                    if let Some(entry) = self.saved_sessions.get(self.index) {
+                        let id = entry.id.clone();
+                        self.open(Panel::None);
+                        if let Err(e) = self.session_command("/resume", &id) {
+                            self.note(format!("{e:#}"), GOLD);
+                        }
+                    }
+                }
+                K::Tab | K::Right if self.panel != Panel::Models => self.open(match self.panel {
+                    Panel::Agents => Panel::Board,
+                    Panel::Board => Panel::Todos,
+                    _ => Panel::Agents,
+                }),
+                K::Up | K::Char('k') if n > 0 => {
+                    self.index = self.index.saturating_sub(1);
+                    self.scroll = 0
+                }
+                K::Down | K::Char('j') if n > 0 => {
+                    self.index = (self.index + 1).min(n - 1);
+                    self.scroll = 0
+                }
+                K::Up | K::Char('k') | K::PageUp => self.scroll = self.scroll.saturating_sub(8),
+                K::Down | K::Char('j') | K::PageDown => self.scroll = self.scroll.saturating_add(8),
+                K::End => self.scroll = usize::MAX,
+                K::Home => self.scroll = 0,
+                _ => (),
+            }
+            return None;
+        }
+        if self.busy() {
+            match code {
+                K::Esc => self.cancel(),
+                K::Char('a') => self.open(Panel::Agents),
+                K::Char('b') => self.open(Panel::Board),
+                K::Char('t') => self.open(Panel::Todos),
+                K::Char('?') => self.open(Panel::Help),
+                _ => (),
+            }
+            return None;
+        }
+        match code {
+            K::Char('d') if ctrl && self.edit.lines().join("").is_empty() => {
+                return Some("/quit".into());
+            }
+            K::BackTab => {
+                if self.mode == Mode::Plan {
+                    self.mode = Mode::Chat;
+                    self.settings.access = Access::Ask
+                } else {
+                    match self.settings.access {
+                        Access::Read => self.settings.access = Access::Ask,
+                        Access::Ask => self.settings.access = Access::Write,
+                        Access::Write => self.settings.access = Access::All,
+                        Access::All => {
+                            self.mode = Mode::Plan;
+                            self.settings.access = Access::Ask
+                        }
+                    }
+                }
+            }
+            K::Backspace if self.edit.lines().join("\n").is_empty() && !self.images.is_empty() => {
+                self.images.pop();
+            }
+            K::Enter if alt || k.modifiers.contains(Mod::SHIFT) => {
+                self.edit.insert_newline();
+            }
+            K::Enter => {
+                let s = self.edit.lines().join("\n");
+                self.edit = editor("");
+                return Some(s);
+            }
+            K::Up if self.edit.cursor().0 == 0 => {
+                self.edit = editor(&self.history.recall(true, self.edit.lines().join("\n")))
+            }
+            K::Down if self.edit.cursor().0 + 1 == self.edit.lines().len() => {
+                self.edit = editor(&self.history.recall(false, self.edit.lines().join("\n")))
+            }
+            K::Esc => {
+                self.edit = editor("");
+                self.history.reset()
+            }
+            K::Tab if self.edit.lines().join("").is_empty() && !self.commands.next.is_empty() => {
+                self.accept_suggestion()
+            }
+            K::Tab => self.complete(),
+            _ => {
+                self.edit.input(k);
+            }
+        }
+        None
+    }
+    fn complete(&mut self) {
+        let line = self.edit.lines().join("\n");
+        let word = line.split_whitespace().next_back().unwrap_or("");
+        if word.is_empty() || line.ends_with(char::is_whitespace) {
+            return;
+        }
+        let mut matches: Vec<String> = {
+            let (dir, stem) = word
+                .rsplit_once('/')
+                .map(|(d, s)| (format!("{d}/"), s))
+                .unwrap_or((String::new(), word));
+            if dir.starts_with('/') || dir.split('/').any(|p| p == "..") {
+                return;
+            }
+            let Ok(files) = std::fs::read_dir(
+                self.settings
+                    .workspace
+                    .root()
+                    .join(&dir)
+                    .canonicalize()
+                    .ok()
+                    .filter(|p| p.starts_with(self.settings.workspace.root()))
+                    .unwrap_or_default(),
+            ) else {
+                return;
+            };
+            files
+                .flatten()
+                .filter_map(|f| {
+                    let name = f.file_name().into_string().ok()?;
+                    name.starts_with(stem).then(|| {
+                        format!(
+                            "{dir}{name}{}",
+                            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                                "/"
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                })
+                .take(100)
+                .collect()
+        };
+        matches.sort();
+        if matches.len() == 1 {
+            self.edit = editor(&format!(
+                "{}{}",
+                &line[..line.len() - word.len()],
+                matches[0]
+            ))
+        } else if !matches.is_empty() {
+            self.note(matches.join("   "), MUTED)
+        }
+    }
+}
+
+pub(super) struct Startup {
+    pub mode: Mode,
+    pub thinking: bool,
+    pub first: String,
+    pub images: Vec<Image>,
+    pub suggest: bool,
+    pub journal: Option<sessions::Journal>,
+    pub saved: Option<sessions::Saved>,
+}
+pub(super) async fn run(
+    config: Config,
+    list: Catalog,
+    choice: Option<Choice>,
+    settings: Settings,
+    Startup {
+        mode,
+        thinking,
+        first,
+        images,
+        suggest,
+        journal,
+        saved,
+    }: Startup,
+) -> Result<()> {
+    let mut screen = Screen::new()?;
+    let mut ui = Ui::new(settings, mode, choice, list, thinking);
+    ui.journal = journal;
+    if let Some(saved) = saved {
+        ui.restore(saved);
+        if !first.is_empty() {
+            ui.edit = editor("");
+        }
+    }
+    ui.images = images;
+    ui.commands.suggest = suggest;
+    let mut submitted = (!first.is_empty()).then_some(first);
+    loop {
+        if let Some(s) = submitted.take() {
+            if matches!(s.trim(), "/models" | "/model") {
+                ui.hint = "refreshing models…".into();
+                screen.draw(&mut ui)?;
+                ui.list = config.discover().await;
+                ui.hint.clear();
+                if let Some(c) = &ui.choice {
+                    if let Some(entry) = ui.list.models.iter_mut().find(|m| m.label() == c.label())
+                    {
+                        entry.endpoint.effort = c.endpoint.effort.or(entry.endpoint.effort);
+                    }
+                    ui.choice = ui
+                        .list
+                        .models
+                        .iter()
+                        .find(|m| m.label() == c.label())
+                        .cloned();
+                    if ui.choice.is_none() {
+                        ui.clear()
+                    }
+                } else {
+                    ui.choice = ui.list.models.first().cloned()
+                }
+            }
+            if ui.submit(&s) {
+                break;
+            }
+        }
+        if std::mem::take(&mut ui.check_model)
+            && let Some(c) = &mut ui.choice
+        {
+            c.check_vision().await;
+        }
+        while let Ok((who, u)) = ui.rx.try_recv() {
+            ui.update(who, u)
+        }
+        ui.prune_prompts();
+        if ui.commands.task.as_ref().is_some_and(|t| t.is_finished())
+            && let Ok(Ok(s)) = ui.commands.task.take().unwrap().await
+        {
+            ui.commands.next = s
+        }
+        if ui.busy() && ui.rx.is_closed() && ui.rx.is_empty() {
+            ui.cancel();
+            ui.note("Agent stopped unexpectedly", GOLD)
+        }
+        let command = ui.command_text().starts_with('/');
+        ui.edit.set_style(if command {
+            ratatui::style::Style::default().fg(MINT).bold()
+        } else {
+            ratatui::style::Style::default()
+        });
+        ui.edit
+            .set_placeholder_text(if ui.commands.next.is_empty() {
+                "Ask rupi or type /help".to_owned()
+            } else {
+                format!("Tab › {}", ui.commands.next)
+            });
+        screen.draw(&mut ui)?;
+        if !event::poll(Duration::from_millis(if ui.busy() { 50 } else { 500 }))? {
+            continue;
+        }
+        match event::read()? {
+            event::Event::Key(k) if k.kind != event::KeyEventKind::Release => submitted = ui.key(k),
+            event::Event::Paste(s) => ui.paste_text(&s),
+            _ => (),
+        }
+    }
+    drop(screen);
+    if let Some(id) = ui.journal.as_ref().and_then(sessions::Journal::id) {
+        eprintln!("Saved {id} · rupi --resume {id} with the same endpoint and session flags");
+    }
+    Ok(())
+}

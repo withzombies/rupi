@@ -1,0 +1,577 @@
+//! OpenAI Chat Completions and Anthropic Messages transports.
+use crate::*;
+use anyhow::{Context, Result, bail, ensure};
+use eventsource_stream::Eventsource;
+use futures_util::StreamExt;
+use reqwest::{Client, RequestBuilder, Response};
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::BTreeMap, time::Duration};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum Api {
+    #[serde(rename = "openai-completions", alias = "openai")]
+    #[cfg_attr(feature = "cli", value(name = "openai", alias = "openai-completions"))]
+    OpenAi,
+    #[serde(rename = "anthropic-messages", alias = "anthropic")]
+    #[cfg_attr(feature = "cli", value(alias = "anthropic-messages"))]
+    Anthropic,
+}
+/// Reasoning requested from the provider, independent of displaying thinking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum Effort {
+    Default,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+impl Effort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Endpoint {
+    client: Client,
+    api: Api,
+    base: String,
+    key: Option<String>,
+    pub max_tokens: u32,
+    pub effort: Option<Effort>,
+    pub stream: bool,
+}
+pub(crate) fn vision(m: &Value) -> Option<bool> {
+    for path in [
+        "/vision",
+        "/supports_vision",
+        "/capabilities/vision",
+        "/capabilities/image_input/supported",
+        "/capabilities/image_input",
+    ] {
+        if let Some(v) = m.pointer(path).and_then(Value::as_bool) {
+            return Some(v);
+        }
+    }
+    for path in [
+        "/architecture/input_modalities",
+        "/superalloy/input_modalities",
+        "/input_modalities",
+        "/modalities/input",
+        "/input",
+        "/capabilities",
+    ] {
+        if let Some(v) = m.pointer(path).and_then(Value::as_array) {
+            if v.iter().any(|t| {
+                matches!(
+                    t.as_str(),
+                    Some("image" | "images" | "vision" | "image_input")
+                )
+            }) {
+                return Some(true);
+            }
+            if v.iter().any(|t| t == "text" || t == "completion") {
+                return Some(false);
+            }
+        }
+    }
+    None
+}
+pub(crate) struct Entry {
+    pub vision: Option<bool>,
+    pub id: String,
+    pub loaded: bool,
+    pub context: Option<u64>,
+    pub output_limit: Option<u32>,
+    pub effort: Option<Effort>,
+}
+fn positive(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n > 0)
+}
+impl Endpoint {
+    /// Origin for displaying and matching an endpoint, excluding keys and URL paths.
+    pub fn origin(&self) -> String {
+        reqwest::Url::parse(&self.base)
+            .expect("validated base URL")
+            .origin()
+            .ascii_serialization()
+    }
+    pub fn set_api(&mut self, api: Api) {
+        self.api = api
+    }
+    pub fn new(api: Api, base: impl Into<String>, key: Option<String>) -> Result<Self> {
+        let mut base = base.into();
+        base.truncate(base.trim_end_matches('/').len());
+        let url = reqwest::Url::parse(&base)?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "expected HTTP base URL without credentials, query or fragment"
+        );
+        if url.path() == "/" {
+            base.push_str("/v1")
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(300))
+            .build()?;
+        Ok(Self {
+            client,
+            api,
+            base,
+            key,
+            max_tokens: 8192,
+            effort: None,
+            stream: true,
+        })
+    }
+    fn auth(&self, mut b: RequestBuilder) -> RequestBuilder {
+        if self.api == Api::Anthropic {
+            b = b.header("anthropic-version", "2023-06-01")
+        }
+        match (&self.key, self.api) {
+            (Some(k), Api::OpenAi) => b.bearer_auth(k),
+            (Some(k), Api::Anthropic) => b.header("x-api-key", k),
+            _ => b,
+        }
+    }
+    async fn get(&self, url: &str) -> Result<Value> {
+        let response = self
+            .auth(self.client.get(url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?;
+        Ok(checked(response).await?.json().await?)
+    }
+    pub async fn models(&self) -> Result<Vec<String>> {
+        Ok(self
+            .catalog(false)
+            .await?
+            .into_iter()
+            .map(|m| m.id)
+            .collect())
+    }
+    pub(crate) async fn catalog(&self, ollama: bool) -> Result<Vec<Entry>> {
+        let base = self.base.trim_end_matches("/v1");
+        let url = format!("{}/models", self.base);
+        let mut page = match self.get(&url).await {
+            Ok(v) => v,
+            Err(_) if ollama => self.get(&format!("{base}/api/tags")).await?,
+            Err(e) => return Err(e),
+        };
+        let mut entries = vec![];
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let models = page["data"]
+                .as_array()
+                .or_else(|| page["models"].as_array())
+                .context("missing models data")?;
+            for m in models {
+                let Some(id) = m["id"].as_str().or_else(|| m["name"].as_str()) else {
+                    continue;
+                };
+                let context = [
+                    "context_length",
+                    "max_context_length",
+                    "max_input_tokens",
+                    "context_window",
+                    "max_model_len",
+                ]
+                .iter()
+                .find_map(|k| positive(&m[k]));
+                let output_limit =
+                    positive(&m["max_output_tokens"]).and_then(|n| n.try_into().ok());
+                let effort = (self.api == Api::OpenAi
+                    && (m["owned_by"] == "superalloy" || m["superalloy"].is_object())
+                    && id.to_ascii_lowercase().contains("nemochonk"))
+                .then_some(Effort::Low);
+                entries.push(Entry {
+                    effort,
+                    vision: vision(m),
+                    id: id.into(),
+                    loaded: m["loaded"] == true || m["status"] == "loaded",
+                    context,
+                    output_limit,
+                });
+            }
+            if self.api != Api::Anthropic || page["has_more"] != true {
+                break;
+            }
+            let cursor = page["last_id"].as_str().context("missing model cursor")?;
+            ensure!(
+                cursors.len() < 100 && cursors.insert(cursor.to_owned()),
+                "invalid model pagination"
+            );
+            let mut next = reqwest::Url::parse(&url)?;
+            next.query_pairs_mut().append_pair("after_id", cursor);
+            page = self.get(next.as_str()).await?;
+        }
+        if ollama
+            && let Ok(ps) = self.get(&format!("{base}/api/ps")).await
+            && let Some(loaded) = ps["models"].as_array()
+        {
+            for entry in &mut entries {
+                if let Some(m) = loaded
+                    .iter()
+                    .find(|m| m["name"] == entry.id || m["model"] == entry.id)
+                {
+                    entry.loaded = true;
+                    entry.context = positive(&m["context_length"]).or(entry.context);
+                }
+            }
+        }
+        Ok(entries)
+    }
+    pub(crate) async fn ollama_vision(&self, id: &str) -> Result<Option<bool>> {
+        let url = format!("{}/api/show", self.base.trim_end_matches("/v1"));
+        let response = self
+            .auth(self.client.post(url))
+            .timeout(Duration::from_secs(3))
+            .json(&json!({"model":id}))
+            .send()
+            .await?;
+        Ok(vision(&checked(response).await?.json::<Value>().await?))
+    }
+    pub fn model(&self, id: impl Into<String>) -> HttpModel {
+        HttpModel {
+            endpoint: self.clone(),
+            id: id.into(),
+        }
+    }
+}
+async fn checked(r: Response) -> Result<Response> {
+    let status = r.status();
+    if !status.is_success() {
+        bail!(
+            "HTTP {status}: {}",
+            r.text().await?.chars().take(1024).collect::<String>()
+        )
+    }
+    Ok(r)
+}
+pub struct HttpModel {
+    endpoint: Endpoint,
+    id: String,
+}
+impl HttpModel {
+    fn body(&self, r: &Request<'_>) -> Value {
+        let ep = &self.endpoint;
+        let open = ep.api == Api::OpenAi;
+        let mut messages = Vec::new();
+        if open {
+            messages.push(json!({"role":"system","content":r.system}))
+        }
+        for m in r.messages {
+            match m {
+                Message::UserImages { text, images } => {
+                    let mut parts = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(json!({"type":"text","text":text}))
+                    }
+                    for image in images {
+                        parts.push(if open{
+                            let url=format!("data:{};base64,{}",image.media_type(),image.base64());
+                            json!({"type":"image_url","image_url":{"url":url}})
+                        }else{
+                            json!({"type":"image","source":{"type":"base64","media_type":image.media_type(),"data":image.base64()}})
+                        })
+                    }
+                    messages.push(json!({"role":"user","content":parts}))
+                }
+                Message::User(text) => messages.push(json!({"role":"user","content":text})),
+                Message::Assistant(reply) if open => {
+                    let mut v = json!({"role":"assistant","content":reply.text});
+                    if !reply.reasoning.is_empty() {
+                        v["reasoning_content"] = json!(reply.reasoning)
+                    }
+                    if !reply.calls.is_empty() {
+                        let calls = reply.calls.iter().map(|c| {
+                            json!({
+                                "id":c.id,"type":"function",
+                                "function":{"name":c.name,"arguments":c.args.to_string()}
+                            })
+                        });
+                        v["tool_calls"] = Value::Array(calls.collect());
+                    }
+                    messages.push(v)
+                }
+                Message::Assistant(reply) => {
+                    let mut content = vec![];
+                    if !reply.text.is_empty() {
+                        content.push(json!({"type":"text","text":reply.text}))
+                    }
+                    content.extend(reply.calls.iter().map(
+                        |c| json!({"type":"tool_use","id":c.id,"name":c.name,"input":c.args}),
+                    ));
+                    messages.push(json!({"role":"assistant","content":content}))
+                }
+                Message::Results(results) if open => messages.extend(
+                    results
+                        .iter()
+                        .map(|t| json!({"role":"tool","tool_call_id":t.id,"content":t.content})),
+                ),
+                Message::Results(results) => {
+                    let blocks = results
+                        .iter()
+                        .map(|t| {
+                            json!({"type":"tool_result","tool_use_id":t.id,
+                               "content":t.content,"is_error":t.error})
+                        })
+                        .collect::<Vec<_>>();
+                    messages.push(json!({"role":"user","content":blocks}))
+                }
+            }
+        }
+        let tools = r
+            .tools
+            .iter()
+            .map(|t| {
+                if open {
+                    json!({"type":"function","function":{
+                        "name":t.name,"description":t.description,"parameters":t.schema
+                    }})
+                } else {
+                    json!({"name":t.name,"description":t.description,"input_schema":t.schema})
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut body = json!({"model":self.id,"messages":messages,"stream":ep.stream});
+        if let Some(effort) = ep.effort
+            && effort != Effort::Default
+        {
+            if open {
+                body["reasoning_effort"] = json!(effort.label());
+            } else {
+                body["output_config"] = json!({"effort":effort.label()});
+            }
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools)
+        }
+        if open && ep.stream {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        if open && ep.base.starts_with("https://api.openai.com/") {
+            body["max_completion_tokens"] = json!(ep.max_tokens)
+        } else {
+            body["max_tokens"] = json!(ep.max_tokens)
+        }
+        if !open {
+            body["system"] = json!(r.system)
+        }
+        body
+    }
+}
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    args: String,
+}
+#[derive(Default)]
+struct Output {
+    reply: Reply,
+    calls: BTreeMap<u64, PartialCall>,
+    finished: bool,
+}
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+impl Output {
+    fn text(&mut self, s: &str, r: &Request<'_>) {
+        if !s.is_empty() {
+            self.reply.text.push_str(s);
+            (r.delta)(s)
+        }
+    }
+    fn push(&mut self, api: Api, v: &Value, r: &Request<'_>) -> Result<()> {
+        if !v["error"].is_null() {
+            bail!("provider: {}", v["error"])
+        }
+        if let Some(n) = v["usage"]["completion_tokens"]
+            .as_u64()
+            .or_else(|| v["usage"]["output_tokens"].as_u64())
+        {
+            self.reply.output_tokens = Some(n)
+        }
+        match api {
+            Api::OpenAi => {
+                let choice = &v["choices"][0];
+                let m = choice.get("message").unwrap_or(&choice["delta"]);
+
+                let thought = m["reasoning_content"]
+                    .as_str()
+                    .or_else(|| m["reasoning"].as_str())
+                    .unwrap_or_default();
+                if !thought.is_empty() {
+                    (r.thinking)(thought);
+                    self.reply.reasoning.push_str(thought)
+                }
+                self.text(string(&m["content"]), r);
+                if let Some(calls) = m["tool_calls"].as_array() {
+                    for (i, t) in calls.iter().enumerate() {
+                        let c = self
+                            .calls
+                            .entry(t["index"].as_u64().unwrap_or(i as u64))
+                            .or_default();
+                        if let Some(id) = t["id"].as_str() {
+                            c.id = id.into()
+                        }
+                        let f = &t["function"];
+                        c.name.push_str(string(&f["name"]));
+                        if f["arguments"].is_object() {
+                            c.args = f["arguments"].to_string()
+                        } else {
+                            c.args.push_str(string(&f["arguments"]))
+                        }
+                    }
+                }
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    ensure!(
+                        !matches!(reason, "length" | "content_filter"),
+                        "generation stopped: {reason}{}",
+                        if reason == "length" {
+                            " · lower reasoning effort or increase --max-tokens"
+                        } else {
+                            ""
+                        }
+                    );
+                    self.finished = true;
+                }
+            }
+            Api::Anthropic => {
+                let index = v["index"].as_u64().unwrap_or(0);
+                match string(&v["type"]) {
+                    "content_block_start" => self.block(index, &v["content_block"], r),
+                    "content_block_delta" => {
+                        let d = &v["delta"];
+                        self.text(string(&d["text"]), r);
+                        if let Some(thought) = d["thinking"].as_str() {
+                            (r.thinking)(thought);
+                            self.reply.reasoning.push_str(thought)
+                        }
+                        if let Some(part) = d["partial_json"].as_str() {
+                            self.calls.entry(index).or_default().args.push_str(part)
+                        }
+                    }
+                    "message_stop" => self.finished = true,
+                    _ => {
+                        if let Some(blocks) = v["content"].as_array() {
+                            for (i, b) in blocks.iter().enumerate() {
+                                self.block(i as u64, b, r)
+                            }
+                        }
+                    }
+                }
+                ensure!(
+                    v["stop_reason"] != "max_tokens" && v["delta"]["stop_reason"] != "max_tokens",
+                    "generation reached max_tokens"
+                );
+            }
+        }
+        Ok(())
+    }
+    fn block(&mut self, i: u64, b: &Value, r: &Request<'_>) {
+        if b["type"] == "thinking" {
+            let thought = string(&b["thinking"]);
+            (r.thinking)(thought);
+            self.reply.reasoning.push_str(thought)
+        } else if b["type"] == "tool_use" {
+            let input = &b["input"];
+            self.calls.insert(
+                i,
+                PartialCall {
+                    id: string(&b["id"]).into(),
+                    name: string(&b["name"]).into(),
+                    args: if input.is_object() && input != &json!({}) {
+                        input.to_string()
+                    } else {
+                        String::new()
+                    },
+                },
+            );
+        } else {
+            self.text(string(&b["text"]), r)
+        }
+    }
+    fn finish(mut self, step: usize) -> Result<Reply> {
+        for (index, c) in self.calls {
+            ensure!(!c.name.is_empty(), "missing tool name");
+            let args = if c.args.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&c.args)
+                    .with_context(|| format!("invalid arguments for {}", c.name))?
+            };
+            ensure!(args.is_object(), "tool arguments must be an object");
+            self.reply.calls.push(Call {
+                id: if c.id.is_empty() {
+                    format!("call_{step}_{index}")
+                } else {
+                    c.id
+                },
+                name: c.name,
+                args,
+            })
+        }
+        Ok(self.reply)
+    }
+}
+#[async_trait::async_trait]
+impl Model for HttpModel {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let ep = &self.endpoint;
+        let path = if ep.api == Api::OpenAi {
+            "chat/completions"
+        } else {
+            "messages"
+        };
+        let req = ep
+            .client
+            .post(format!("{}/{path}", ep.base))
+            .json(&self.body(&r));
+        let res = checked(ep.auth(req).send().await?).await?;
+        let mut output = Output::default();
+        if res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.starts_with("text/event-stream"))
+        {
+            let mut stream = res.bytes_stream().eventsource();
+            while let Some(event) = stream.next().await {
+                let data = event?.data;
+                if data.trim() == "[DONE]" {
+                    output.finished = true;
+                    break;
+                }
+                if data.trim().is_empty() {
+                    continue;
+                }
+                output.push(ep.api, &serde_json::from_str(&data)?, &r)?;
+                if ep.api == Api::Anthropic && output.finished {
+                    break;
+                }
+            }
+            ensure!(output.finished, "incomplete provider stream")
+        } else {
+            output.push(ep.api, &res.json().await?, &r)?
+        }
+        output.finish(r.messages.len())
+    }
+}

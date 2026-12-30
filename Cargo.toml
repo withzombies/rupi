@@ -1,0 +1,68 @@
+[package]
+name = "rupi"
+version = "0.1.0"
+edition = "2024"
+description = "A local-first coding agent and composable Rust library"
+
+[features]
+default = ["cli"]
+cli = ["dep:similar", "dep:strsim", "dep:arboard", "dep:image", "dep:shlex", "coding", "tokio/signal", "dep:clap", "dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rpassword", "ratatui/unstable-rendered-line-info"]
+coding = ["tokio/process", "tokio/io-util", "dep:cap-std", "dep:cap-tempfile", "dep:globset", "dep:ignore", "dep:nix", "dep:regex", "dep:tempfile"]
+
+[[bin]]
+name = "rupi"
+required-features = ["cli"]
+
+[[example]]
+name = "plan"
+required-features = ["coding"]
+
+[[test]]
+name = "agent"
+required-features = ["coding"]
+
+[[test]]
+name = "tools"
+required-features = ["coding"]
+
+[[test]]
+name = "cli"
+required-features = ["cli"]
+
+[[test]]
+name = "http"
+required-features = ["cli"]
+
+[dependencies]
+anyhow = "1.0.105"
+arboard = { version = "3.7.0", optional = true }
+async-trait = "0.1.95"
+base64 = "0.22.1"
+cap-std = { version = "4.0.3", optional = true }
+cap-tempfile = { version = "4.0.3", optional = true }
+clap = { optional = true, version = "4.6.10", features = ["derive"] }
+crossterm = { optional = true, version = "0.29.0" }
+eventsource-stream = "0.2.3"
+futures-util = "0.3.34"
+globset = { optional = true, version = "0.4.22" }
+ignore = { optional = true, version = "0.4.35" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
+nix = { optional = true, version = "0.32.0", features = ["signal"] }
+ratatui = { optional = true, version = "0.30.2", default-features = false, features = ["crossterm"] }
+ratatui-textarea = { optional = true, version = "0.9.5", default-features = false, features = ["crossterm"] }
+regex = { optional = true, version = "1.13.2" }
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls", "stream"] }
+rpassword = { optional = true, version = "8.0.0" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+shlex = { version = "2.0.1", optional = true }
+similar = { version = "3.3.0", optional = true }
+strsim = { version = "0.11.1", optional = true }
+tempfile = { optional = true, version = "3.27.0" }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "s"
+codegen-units = 1

@@ -1,0 +1,197 @@
+//! The lead and its worker pool are sibling futures. Neither outlives a turn.
+//! Launches are queued as data, so dropping the turn drops every worker too.
+use super::*;
+use futures_util::stream::FuturesUnordered;
+use std::collections::{BTreeMap, VecDeque};
+use tokio::sync::mpsc;
+
+/// A bounded input for a single swarm turn, provided via [Event::Swarm].
+/// Posts are delivered between model steps. Dropping this handle leaves the
+/// team running. Closing the turn invalidates every copy.
+#[derive(Clone)]
+pub struct SwarmInput(mpsc::Sender<Post>);
+impl SwarmInput {
+    pub fn post(&self, to: Option<&str>, message: &str) -> Result<()> {
+        ensure!(
+            !message.trim().is_empty() && message.len() <= 4096,
+            "expected a post of 1–4096 bytes"
+        );
+        self.0
+            .try_send(Post {
+                from: "you".into(),
+                to: to.map(str::to_owned),
+                message: message.into(),
+            })
+            .map_err(|e| anyhow::anyhow!("swarm could not queue post: {e}"))
+    }
+}
+pub(super) fn channel() -> (SwarmInput, mpsc::Receiver<Post>) {
+    let (tx, rx) = mpsc::channel(16);
+    (SwarmInput(tx), rx)
+}
+impl Board {
+    pub(super) async fn receive(&self, agent: &Agent, mut rx: mpsc::Receiver<Post>) {
+        while let Some(p) = rx.recv().await {
+            if let Some(name) = &p.to
+                && name != "lead"
+                && !self.pool.is_active(name)
+            {
+                agent.observer.event(
+                    "you",
+                    Event::Error(&format!("{name} is not active. Send the message to @lead.")),
+                );
+                continue;
+            }
+            agent.observer.event("you", Event::Post(&p));
+            self.post(p);
+        }
+        // The observer can ignore the sender, in particular in print mode.
+        std::future::pending().await
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pool {
+    state: Mutex<State>,
+    launch: tokio::sync::Notify,
+    pub owners: Owners,
+}
+#[derive(Default)]
+struct State {
+    active: BTreeMap<String, String>,
+    jobs: VecDeque<Job>,
+    idle: HashMap<String, (Vec<Message>, usize)>,
+}
+impl Pool {
+    pub fn is_active(&self, name: &str) -> bool {
+        self.state.lock().unwrap().active.contains_key(name)
+    }
+    pub fn active(&self) -> bool {
+        !self.state.lock().unwrap().active.is_empty()
+    }
+    pub fn status(&self) -> String {
+        let state = self.state.lock().unwrap();
+        let mut idle = state.idle.keys().cloned().collect::<Vec<_>>();
+        idle.sort();
+        let active = state
+            .active
+            .iter()
+            .map(|(name, task)| format!("{name} ({task})"))
+            .collect::<Vec<_>>();
+        let mut status = format!(
+            "Active: [{}]. Idle: [{}].",
+            active.join(", "),
+            idle.join(", ")
+        );
+        if status.len() > 3500 {
+            status.truncate(status.floor_char_boundary(3500));
+            status.push('…');
+        }
+        status
+    }
+    pub fn submit(&self, jobs: Vec<Job>, limit: usize) -> Result<String> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            state.active.len() + jobs.len() <= limit,
+            "worker limit {limit}; wait for a report before launching more"
+        );
+        for job in &jobs {
+            ensure!(
+                !state.active.contains_key(&job.name),
+                "{} is active; use post for guidance",
+                job.name
+            );
+        }
+        let names = jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>();
+        for j in jobs {
+            let mut task = j.task.split_whitespace().collect::<Vec<_>>().join(" ");
+            if task.len() > 100 {
+                task.truncate(task.floor_char_boundary(100));
+                task.push('…');
+            }
+            state.active.insert(j.name.clone(), task);
+            state.jobs.push_back(j);
+        }
+        drop(state);
+        self.launch.notify_one();
+        Ok(format!(
+            "Started {}. {} Continue coordinating; use board to wait for updates.",
+            names.join(", "),
+            self.status()
+        ))
+    }
+    pub async fn drive(&self, agent: &Agent, board: &Board) {
+        let mut running = FuturesUnordered::new();
+        loop {
+            let queued = std::mem::take(&mut self.state.lock().unwrap().jobs);
+            for job in queued {
+                running.push(self.worker(agent, board, job))
+            }
+            tokio::select! {
+                _=self.launch.notified()=>(),
+                _=running.next(),if !running.is_empty()=>(),
+            }
+        }
+    }
+    async fn worker(&self, agent: &Agent, board: &Board, job: Job) {
+        let name = job.name;
+        let (mut history, cursor) = self
+            .state
+            .lock()
+            .unwrap()
+            .idle
+            .remove(&name)
+            .unwrap_or_default();
+        agent.observer.event(&name, Event::Start(&job.task));
+        // Keep the system prefix stable across peer changes and follow-ups.
+        // Model-authored assignments belong in the conversation.
+        history.push(Message::User(format!(
+            "{}\n\n[Team] {}",
+            job.task,
+            self.status()
+        )));
+        let run = Run {
+            owners: Some(&self.owners),
+            who: &name,
+            mode: Mode::Swarm,
+            board,
+            roster: &[],
+            cursor,
+        };
+        let result = agent.turn(run, &mut history).await;
+        let report = match result {
+            Ok(text) => format!("Report: {text}"),
+            Err(e) => {
+                // Don't replay a failed request with an incomplete tool exchange.
+                history.clear();
+                format!("FAILED: {e:#}")
+            }
+        };
+        let cursor = board.posts.lock().unwrap().len();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.active.remove(&name);
+            state.idle.insert(name.clone(), (history, cursor));
+            // A still-running sibling may have read an old version. Release
+            // claims together at the boundary between waves of work.
+            if state.active.is_empty() {
+                self.owners.lock().unwrap().clear();
+            }
+        }
+        // A long report is several complete posts, each smaller than a
+        // board page, so a following peer warning can never be clipped.
+        let mut rest = report.as_str();
+        while !rest.is_empty() {
+            let (message, tail) = rest.split_at(rest.floor_char_boundary(32 * 1024));
+            let post = Post {
+                from: name.clone(),
+                to: Some("lead".into()),
+                message: message.into(),
+            };
+            agent.observer.event(&name, Event::Post(&post));
+            board.post(post);
+            rest = tail;
+        }
+        agent.observer.event(&name, Event::Done);
+    }
+}

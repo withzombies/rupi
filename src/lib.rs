@@ -1,0 +1,199 @@
+//! Composable local-first coding agent.
+#[cfg(feature = "coding")]
+mod agent;
+pub mod discovery;
+pub mod http;
+pub mod sdk;
+pub mod search;
+#[cfg(feature = "coding")]
+pub mod tools;
+#[cfg(feature = "coding")]
+pub use agent::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use serde_json::json;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<Call>,
+    #[serde(skip)]
+    pub reasoning: String,
+    pub output_tokens: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub error: bool,
+}
+/// An encoded user attachment. Clones share the payload across transcript copies.
+#[derive(Clone)]
+pub struct Image {
+    media_type: String,
+    data: std::sync::Arc<str>,
+}
+impl Image {
+    /// Supply already encoded PNG, JPEG, GIF or WebP bytes, not raw pixels.
+    pub fn new(media_type: &str, bytes: &[u8]) -> anyhow::Result<Self> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        anyhow::ensure!(
+            matches!(
+                media_type,
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            ),
+            "unsupported image format"
+        );
+        anyhow::ensure!(
+            !bytes.is_empty() && bytes.len() <= 5_000_000,
+            "expected 1–5,000,000 encoded bytes"
+        );
+        Ok(Self {
+            media_type: media_type.into(),
+            data: STANDARD.encode(bytes).into(),
+        })
+    }
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+    pub fn base64(&self) -> &str {
+        &self.data
+    }
+}
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Image")
+            .field("media_type", &self.media_type)
+            .field("encoded_len", &self.data.len())
+            .finish()
+    }
+}
+impl Message {
+    pub fn user(text: impl Into<String>, images: Vec<Image>) -> Self {
+        if images.is_empty() {
+            Self::User(text.into())
+        } else {
+            Self::UserImages {
+                text: text.into(),
+                images,
+            }
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Message {
+    UserImages {
+        text: String,
+        #[serde(skip)]
+        images: Vec<Image>,
+    },
+    User(String),
+    Assistant(Reply),
+    Results(Vec<ToolResult>),
+}
+/// One model invocation. Send visible text fragments to `delta` and return the full reply.
+pub struct Request<'a> {
+    pub agent: &'a str,
+    pub system: &'a str,
+    pub messages: &'a [Message],
+    pub tools: &'a [Tool],
+    pub thinking: &'a (dyn Fn(&str) + Send + Sync),
+    pub delta: &'a (dyn Fn(&str) + Send + Sync),
+}
+#[async_trait::async_trait]
+pub trait Model: Send + Sync {
+    async fn complete(&self, request: Request<'_>) -> anyhow::Result<Reply>;
+}
+#[derive(Clone, Debug)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+impl Tool {
+    pub fn new(name: &str, description: &str, properties: Value, required: &[&str]) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            schema: json!({"type":"object","properties":properties,"required":required}),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Post {
+    pub from: String,
+    pub to: Option<String>,
+    pub message: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Todo {
+    pub step: String,
+    pub status: Status,
+}
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pending,
+    InProgress,
+    Completed,
+}
+#[derive(Default, Clone)]
+pub struct Session {
+    pub messages: Vec<Message>,
+    pub posts: Vec<Post>,
+    pub todos: Vec<Todo>,
+}
+pub enum Event<'a> {
+    #[cfg(feature = "coding")]
+    Swarm(SwarmInput),
+    Plan(&'a [Todo]),
+    Thinking(&'a str),
+    Usage {
+        tokens: Option<u64>,
+        bytes: usize,
+    },
+    Result(&'a ToolResult),
+    Delta(&'a str),
+    Tool(&'a Call),
+    Post(&'a Post),
+    Start(&'a str),
+    Done,
+    Next(&'a str),
+    Stop(&'a str),
+    Error(&'a str),
+}
+#[async_trait::async_trait]
+pub trait Observer: Send + Sync {
+    fn event(&self, _agent: &str, _event: Event<'_>) {}
+    fn can_ask(&self) -> bool {
+        false
+    }
+    async fn ask(&self, _agent: &str, _question: &str, _options: &[String]) -> Option<String> {
+        None
+    }
+    #[cfg(feature = "coding")]
+    async fn approve_preview(&self, agent: &str, call: &Call, _preview: &tools::Preview) -> bool {
+        self.approve(agent, call).await
+    }
+    async fn approve(&self, _agent: &str, _call: &Call) -> bool {
+        false
+    }
+}
+impl Observer for () {}
+pub(crate) const MAX: usize = 50 * 1024;
+pub(crate) fn clip(mut s: String) -> String {
+    if s.len() > MAX {
+        s.truncate(s.floor_char_boundary(MAX));
+        s.push_str("\n[truncated at 50 KiB]")
+    }
+    s
+}
+#[cfg(feature = "coding")]
+mod sandbox;

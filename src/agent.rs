@@ -1,0 +1,698 @@
+mod prompt;
+mod swarm;
+use crate::{
+    tools::{Workspace, clip, field},
+    *,
+};
+use anyhow::{Result, bail, ensure};
+use futures_util::{StreamExt, future::BoxFuture, stream};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+pub use swarm::SwarmInput;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Chat,
+    Plan,
+    Goal,
+    Swarm,
+    Persistent,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum Access {
+    #[default]
+    Read,
+    Ask,
+    #[cfg_attr(feature = "cli", value(name = "auto", alias = "write"))]
+    Write,
+    #[cfg_attr(feature = "cli", value(name = "yolo", alias = "all"))]
+    All,
+}
+pub struct Agent {
+    pub model: Arc<dyn Model>,
+    pub workspace: Workspace,
+    pub observer: Arc<dyn Observer>,
+    pub access: Access,
+    live_access: Option<tokio::sync::watch::Receiver<Access>>,
+    pub max_steps: usize,
+    pub workers: usize,
+    pub instructions: String,
+    pub search: Option<Arc<dyn search::Search>>,
+}
+
+#[derive(Default)]
+struct Board {
+    pool: swarm::Pool,
+    todos: Mutex<Vec<Todo>>,
+    posts: Mutex<Vec<Post>>,
+    wake: tokio::sync::Notify,
+}
+impl Board {
+    fn post(&self, p: Post) {
+        self.posts.lock().unwrap().push(p);
+        self.wake.notify_waiters();
+    }
+    fn read(&self, who: &str, start: usize) -> (usize, String) {
+        let posts = self.posts.lock().unwrap();
+        let mut result = String::new();
+        // Keep whole messages together. Leave room for the roster and the
+        // tool result envelope. Unread posts stay pending for the next step.
+        for (i, p) in posts.iter().enumerate().skip(start) {
+            if p.from == who || (who != "lead" && p.to.as_deref().is_some_and(|t| t != who)) {
+                continue;
+            }
+            let heading = format!(
+                "#{} {} → {}: ",
+                i + 1,
+                p.from,
+                p.to.as_deref().unwrap_or("all")
+            );
+            if !result.is_empty() && result.len() + heading.len() + p.message.len() + 1 > MAX - 4096
+            {
+                result.push_str("[more posts pending]\n");
+                return (i, result);
+            }
+            result.push_str(&heading);
+            result.push_str(&p.message);
+            result.push('\n');
+        }
+        (posts.len(), result)
+    }
+    async fn wait(&self, who: &str, cursor: &mut usize, seconds: u64) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds.min(30));
+        loop {
+            let wake = self.wake.notified();
+            let (end, s) = self.read(who, *cursor);
+            *cursor = end;
+            if !s.is_empty() {
+                return s;
+            }
+            if who == "lead" && !self.pool.active() {
+                return "All workers idle".into();
+            }
+            if seconds == 0 || tokio::time::timeout_at(deadline, wake).await.is_err() {
+                return "No new posts".into();
+            }
+        }
+    }
+}
+#[derive(Deserialize)]
+struct Job {
+    name: String,
+    task: String,
+}
+type Owners = Mutex<HashMap<PathBuf, String>>;
+struct Run<'a> {
+    owners: Option<&'a Owners>,
+    mode: Mode,
+    board: &'a Board,
+    who: &'a str,
+    roster: &'a [String],
+    cursor: usize,
+}
+impl Run<'_> {
+    fn lead(&self) -> bool {
+        self.who == "lead"
+    }
+    fn tools(&self, access: Access) -> Vec<Tool> {
+        let mut ts = tools::definitions(self.mode != Mode::Plan && access != Access::Read);
+        if access == Access::Write {
+            ts.retain(|t| t.name != "bash");
+        }
+        let string = json!({"type":"string"});
+        if self.lead() {
+            let task = json!({
+                "type":"object","properties":{"name":string,"task":string},
+                "required":["name","task"]
+            });
+            let description = if self.mode == Mode::Swarm {
+                "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
+            } else {
+                "Run named workers concurrently. Assign independent tasks and separate files. Returns all reports."
+            };
+            ts.push(Tool::new(
+                "subagent",
+                description,
+                json!({"tasks":{"type":"array","minItems":1,"items":task}}),
+                &["tasks"],
+            ));
+            ts.push(Tool::new(
+                "update_plan","Track multi-step work. Send the full ordered list with at most one step in progress.",
+                json!({"plan":{"type":"array","items":{
+                    "type":"object","properties":{"step":string,"status":{"type":"string","enum":["pending","in_progress","completed"]}},
+                    "required":["step","status"]
+                }}}),&["plan"]
+            ));
+            if self.mode == Mode::Goal {
+                ts.push(Tool::new(
+                    "finish_goal",
+                    "Call alone when verified or blocked. Give a summary and concrete evidence or blocker.",
+                    json!({
+                        "status":{"type":"string","enum":["complete","blocked"]},
+                        "summary":string,"evidence":string
+                    }),
+                    &["status","summary","evidence"],
+                ));
+            }
+        }
+        if self.mode == Mode::Swarm {
+            ts.push(Tool::new(
+                "post",
+                "Post to the swarm. Omit to for broadcast, or specify a member name.",
+                json!({"to":string,"message":string}),
+                &["message"],
+            ));
+            ts.push(Tool::new(
+                "board",
+                "Read the current roster, assignments and new posts. Optionally wait up to 30 seconds for a post.",
+                json!({"wait":{"type":"number"}}),
+                &[],
+            ));
+        }
+        ts
+    }
+}
+impl Agent {
+    pub fn new(model: Arc<dyn Model>, workspace: Workspace) -> Self {
+        Self {
+            model,
+            workspace,
+            observer: Arc::new(()),
+            access: Access::Read,
+            live_access: None,
+            max_steps: 48,
+            workers: 8,
+            instructions: String::new(),
+            search: None,
+        }
+    }
+    /// Share permission changes with all current workers and pending approvals.
+    /// The channel overrides the static access field. Plan mode always wins.
+    pub fn access_channel(&mut self) -> tokio::sync::watch::Sender<Access> {
+        let (tx, rx) = tokio::sync::watch::channel(self.access);
+        self.live_access = Some(rx);
+        tx
+    }
+    fn current_access(&self) -> Access {
+        self.live_access
+            .as_ref()
+            .map_or(self.access, |rx| *rx.borrow())
+    }
+    async fn authorize(&self, run: &Run<'_>, call: &Call) -> Result<Option<tools::Preview>> {
+        ensure!(run.mode != Mode::Plan, "plan is read only");
+        let mut changes = self.live_access.clone();
+        loop {
+            let access = changes
+                .as_mut()
+                .map_or_else(|| self.current_access(), |rx| *rx.borrow_and_update());
+            match access {
+                Access::All => return Ok(None),
+                Access::Write if call.name != "bash" => return Ok(None),
+                Access::Ask => {
+                    let preview = self.workspace.preview(&call.name, &call.args)?;
+                    let decision = self.observer.approve_preview(run.who, call, &preview);
+                    let approved = if let Some(rx) = &mut changes {
+                        tokio::select! {
+                            biased;
+                            changed=rx.changed()=>{if changed.is_err(){changes=None}continue},
+                            answer=decision=>answer,
+                        }
+                    } else {
+                        decision.await
+                    };
+                    ensure!(approved, "permission denied for {}", call.name);
+                    return Ok(Some(preview));
+                }
+                _ => bail!("permission denied for {}", call.name),
+            }
+        }
+    }
+    /// Drop this future to stop inference and active shells. Completed edits remain on disk.
+    pub async fn run(&self, session: &mut Session, prompt: &str, mode: Mode) -> Result<String> {
+        self.run_with_images(session, prompt, vec![], mode).await
+    }
+    pub async fn run_with_images(
+        &self,
+        session: &mut Session,
+        prompt: &str,
+        images: Vec<Image>,
+        mode: Mode,
+    ) -> Result<String> {
+        ensure!(
+            !prompt.trim().is_empty() || !images.is_empty(),
+            "empty prompt"
+        );
+        ensure!(self.workers > 0, "workers must be positive");
+        let board = Board {
+            todos: Mutex::new(session.todos.clone()),
+            ..Board::default()
+        };
+        let mut history = session.messages.clone();
+        history.push(Message::user(prompt, images));
+        let run = Run {
+            owners: (mode == Mode::Swarm).then_some(&board.pool.owners),
+            mode,
+            board: &board,
+            who: "lead",
+            roster: &[],
+            cursor: 0,
+        };
+        let result = if mode == Mode::Swarm {
+            let (input, rx) = swarm::channel();
+            self.observer.event("lead", Event::Swarm(input));
+            tokio::select! {
+                _=board.receive(self,rx)=>unreachable!("input lasts for the turn"),
+                result=self.turn(run,&mut history)=>result,
+                _=board.pool.drive(self,&board)=>unreachable!("pool runs until dropped"),
+            }
+        } else {
+            self.turn(run, &mut history).await
+        };
+        session.todos = board.todos.into_inner().unwrap();
+        if mode == Mode::Swarm {
+            session.posts = board.posts.into_inner().unwrap()
+        }
+        if result.is_ok() {
+            session.messages = history
+        }
+        result
+    }
+    fn turn<'a>(
+        &'a self,
+        mut run: Run<'a>,
+        history: &'a mut Vec<Message>,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let who = run.who;
+            let mut recommendations = HashSet::new();
+            let objective = match history.last() {
+                Some(Message::User(s) | Message::UserImages { text: s, .. }) => s.clone(),
+                _ => String::new(),
+            };
+            let mut delegated = false;
+            let mut inspections = 0;
+            let mut reminded = false;
+            for _ in 0..self.max_steps {
+                if run.mode == Mode::Swarm {
+                    let (end, posts) = run.board.read(who, run.cursor);
+                    run.cursor = end;
+                    if !posts.is_empty() {
+                        history.push(Message::User(format!(
+                            "[Swarm posts] {}\n{posts}",
+                            run.board.pool.status()
+                        )))
+                    }
+                }
+                let access = if run.mode == Mode::Plan {
+                    Access::Read
+                } else {
+                    self.current_access()
+                };
+                let mut tools = run.tools(access);
+                if self.observer.can_ask() {
+                    tools.push(Tool::new(
+                    "ask_user",
+                    "Ask the user when a decision is needed. Optionally suggest a few answers.",
+                    json!({"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}),
+                    &["question"]
+                ));
+                }
+                if self.search.is_some() {
+                    tools.push(Tool::new(
+                    "web_search",
+                    "Search the public web. Keep private data out of queries. Cite relevant URLs. Limit 1–10.",
+                    json!({"query":{"type":"string"},"limit":{"type":"number"}}),
+                    &["query"],
+                ));
+                }
+                let system = self.prompt(&run, &tools);
+                let reply =
+                    sdk::infer(&*self.model, &*self.observer, who, &system, history, &tools)
+                        .await?;
+                history.push(Message::Assistant(reply.clone()));
+                if reply.calls.is_empty() {
+                    ensure!(!reply.text.trim().is_empty(), "empty response from model");
+                    if run.lead() && run.mode == Mode::Goal {
+                        history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete or blocked.".into()));
+                        continue;
+                    }
+                    if run.mode == Mode::Swarm {
+                        // Messages may arrive during generation. Never finalize over an
+                        // unread update or while another worker is still active.
+                        if !run.board.read(who, run.cursor).1.is_empty() {
+                            continue;
+                        }
+                        if run.lead() && run.board.pool.active() {
+                            let mut cursor = run.cursor;
+                            let _ = run.board.wait(who, &mut cursor, 30).await;
+                            if run.board.read(who, run.cursor).1.is_empty() {
+                                history.push(Message::User(format!(
+                                    "Continue coordinating. {}",
+                                    run.board.pool.status()
+                                )));
+                            }
+                            continue;
+                        }
+                    }
+                    if run.lead() && run.mode == Mode::Swarm && !delegated {
+                        history.push(Message::User(
+                            "Launch the swarm using subagent with multiple named tasks.".into(),
+                        ));
+                        continue;
+                    }
+                    if run.lead() && run.mode == Mode::Persistent {
+                        let decision = self.review(history, &objective).await?;
+                        let reason = field(&decision.args, "reason")?.trim();
+                        ensure!(!reason.is_empty(), "empty review reason");
+                        let stop = match decision.name.as_str() {
+                            "recommend" => {
+                                let action = field(&decision.args, "action")?.trim();
+                                ensure!(!action.is_empty(), "empty recommendation");
+                                if recommendations.insert(
+                                    action
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                        .to_lowercase(),
+                                ) {
+                                    self.observer.event(who, Event::Next(action));
+                                    history.push(Message::User(format!("[Automatic follow-up for {objective}] {action}\nReason: {reason}\nExecute and verify within the original scope and permissions.")));
+                                    continue;
+                                }
+                                format!("Stopped on repeated recommendation: {action}")
+                            }
+                            "stop" => {
+                                let status = field(&decision.args, "status")?;
+                                ensure!(
+                                    matches!(status, "complete" | "blocked"),
+                                    "invalid review status"
+                                );
+                                format!("{status}: {reason}")
+                            }
+                            _ => bail!("unexpected review tool"),
+                        };
+                        self.observer.event(who, Event::Stop(&stop));
+                        return Ok(format!("{}\n{stop}", reply.text));
+                    }
+                    return Ok(reply.text);
+                }
+                let mut results = vec![];
+                let mut finish = None;
+                for call in &reply.calls {
+                    self.observer.event(who, Event::Tool(call));
+                    let outcome = if !tools.iter().any(|t| t.name == call.name) {
+                        Err(anyhow::anyhow!("tool unavailable in this mode"))
+                    } else if call.name == "finish_goal" {
+                        goal(&call.args, reply.calls.len()).inspect(|s| finish = Some(s.clone()))
+                    } else {
+                        self.invoke(&mut run, call).await
+                    };
+                    if call.name == "subagent" && outcome.is_ok() {
+                        delegated = true
+                    }
+                    let mut result = ToolResult::from_call(call, outcome);
+                    result.content = clip(result.content);
+                    if result.error {
+                        self.observer.event(who, Event::Error(&result.content))
+                    }
+                    self.observer.event(who, Event::Result(&result));
+                    results.push(result);
+                }
+                history.push(Message::Results(results));
+                if !reminded && tools.iter().any(|t| t.name == "edit") {
+                    for call in &reply.calls {
+                        match call.name.as_str() {
+                            "read" | "find" | "grep" | "ls" => inspections += 1,
+                            "update_plan" | "board" | "post" => (),
+                            _ => inspections = 0,
+                        }
+                    }
+                    if inspections >= 8 {
+                        reminded = true;
+                        history.push(Message::User("[rupi progress check] If the task requires changes, make the smallest useful edit now or identify the exact missing information. For questions, answer from the evidence.".into()));
+                    }
+                }
+                if let Some(answer) = finish {
+                    history.push(Message::Assistant(Reply {
+                        text: answer.clone(),
+                        ..Default::default()
+                    }));
+                    return Ok(answer);
+                }
+            }
+            bail!(
+                "{who} reached the {} step limit without finishing",
+                self.max_steps
+            )
+        })
+    }
+    async fn review(&self, history: &[Message], objective: &str) -> Result<Call> {
+        let string = json!({"type":"string"});
+        let tools = [
+            Tool::new(
+                "recommend",
+                "Propose the single most useful unfinished action.",
+                json!({"action":string,"reason":string}),
+                &["action", "reason"],
+            ),
+            Tool::new(
+                "stop",
+                "Stop if verified complete or blocked.",
+                json!({"status":{"type":"string","enum":["complete","blocked"]},"reason":string}),
+                &["status", "reason"],
+            ),
+        ];
+        let mut messages = history.to_vec();
+        messages.push(Message::User(format!("Review progress on this original request: {objective}\nWhat would you recommend doing next if asked to keep going? Call exactly one of recommend or stop.")));
+        let instructions = "Review the transcript. Recommend a concrete, materially useful next step only within the original request. Check correctness, tests and verification. Avoid scope expansion, busywork, repeated advice, bypassing denied permissions or unrelated changes. Stop if done, blocked or further gains would be negligible. Only call one supplied tool.";
+        let reply = sdk::infer(
+            &*self.model,
+            &*self.observer,
+            "review",
+            instructions,
+            &messages,
+            &tools,
+        )
+        .await?;
+        ensure!(reply.calls.len() == 1, "review must call recommend or stop");
+        Ok(reply.calls.into_iter().next().unwrap())
+    }
+    async fn invoke(&self, run: &mut Run<'_>, call: &Call) -> Result<String> {
+        let a = &call.args;
+        match call.name.as_str() {
+            "update_plan" => {
+                let todos: Vec<Todo> = serde_json::from_value(a["plan"].clone())?;
+                ensure!(
+                    todos.len() <= 100
+                        && todos.iter().all(|t| !t.step.trim().is_empty())
+                        && todos
+                            .iter()
+                            .filter(|t| t.status == Status::InProgress)
+                            .count()
+                            <= 1,
+                    "expected up to 100 steps and at most one in progress"
+                );
+                self.observer.event(run.who, Event::Plan(&todos));
+                *run.board.todos.lock().unwrap() = todos;
+                Ok("Plan updated".into())
+            }
+            "ask_user" => {
+                let question = field(a, "question")?;
+                let options: Vec<String> = a
+                    .get("options")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or_default();
+                ensure!(
+                    !question.trim().is_empty() && options.len() <= 9,
+                    "expected a question and at most nine options"
+                );
+                self.observer
+                    .ask(run.who, question, &options)
+                    .await
+                    .ok_or_else(|| anyhow::anyhow!("user dismissed the question"))
+            }
+            "web_search" => {
+                self.search
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("search disabled"))?
+                    .search(field(a, "query")?, a["limit"].as_u64().unwrap_or(5))
+                    .await
+            }
+            "subagent" => {
+                self.batch(run, serde_json::from_value(a["tasks"].clone())?)
+                    .await
+            }
+            "post" => {
+                let to = a["to"].as_str().map(str::to_owned);
+                if let Some(t) = &to {
+                    ensure!(
+                        t == "lead" || run.board.pool.is_active(t),
+                        "member {t} is not active; use subagent to resume idle workers"
+                    )
+                }
+                let p = Post {
+                    from: run.who.into(),
+                    to,
+                    message: field(a, "message")?.into(),
+                };
+                ensure!(
+                    !p.message.trim().is_empty() && p.message.len() <= 4096,
+                    "expected a post of 1–4096 bytes"
+                );
+                self.observer.event(run.who, Event::Post(&p));
+                run.board.post(p);
+                Ok("Posted".into())
+            }
+            "board" => {
+                let posts = run
+                    .board
+                    .wait(run.who, &mut run.cursor, a["wait"].as_u64().unwrap_or(0))
+                    .await;
+                Ok(format!("{}\n{posts}", run.board.pool.status()))
+            }
+            name => {
+                let preview = if matches!(name, "bash" | "write" | "edit") {
+                    self.authorize(run, call).await?
+                } else {
+                    None
+                };
+                // Reserve a path for this worker for the lifetime of the batch.
+                if matches!(name, "write" | "edit")
+                    && (!run.lead() || run.board.pool.active())
+                    && let Some(owners) = run.owners
+                {
+                    let path = self.workspace.resolve(field(a, "path")?)?;
+                    let mut owners = owners.lock().unwrap();
+                    let owner = owners.entry(path).or_insert_with(|| run.who.to_owned());
+                    ensure!(
+                        owner == run.who,
+                        "file owned by {owner} in this batch; coordinate with the lead"
+                    );
+                }
+                self.workspace.execute_checked(name, a, preview).await
+            }
+        }
+    }
+    async fn batch(&self, run: &Run<'_>, jobs: Vec<Job>) -> Result<String> {
+        ensure!(
+            !jobs.is_empty() && jobs.len() <= self.workers,
+            "expected 1 to {} tasks",
+            self.workers
+        );
+        let roster: Vec<_> = jobs.iter().map(|j| j.name.clone()).collect();
+        let mut names = HashSet::new();
+        for j in &jobs {
+            ensure!(
+                !j.task.trim().is_empty()
+                    && !j.name.is_empty()
+                    && j.name.len() <= 48
+                    && !matches!(j.name.as_str(), "lead" | "review" | "you" | "all")
+                    && j.name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && names.insert(&j.name),
+                "use unique worker names (letters, digits, - or _) and nonempty tasks"
+            )
+        }
+        if run.mode == Mode::Swarm {
+            let status = run.board.pool.submit(jobs, self.workers)?;
+            tokio::task::yield_now().await;
+            return Ok(status);
+        }
+        let roster = &roster;
+        let owners = &Owners::default();
+        let budget = MAX / jobs.len();
+        let reports = stream::iter(jobs)
+            .map(|job| async move {
+                let who = &job.name;
+                self.observer.event(who, Event::Start(&job.task));
+                let mut history = vec![Message::User(job.task)];
+                let child = Run {
+                    owners: Some(owners),
+                    who,
+                    mode: run.mode,
+                    board: run.board,
+                    roster,
+                    cursor: 0,
+                };
+                let result = self
+                    .turn(child, &mut history)
+                    .await
+                    .unwrap_or_else(|e| format!("FAILED: {e:#}"));
+                self.observer.event(who, Event::Done);
+                let report = format!("[{who}] {result}");
+                let room = budget.saturating_sub(1);
+                if report.len() <= room {
+                    report
+                } else {
+                    let marker = "\n[report shortened]\n";
+                    let keep = room.saturating_sub(marker.len()) / 2;
+                    format!(
+                        "{}{}{}",
+                        &report[..report.floor_char_boundary(keep)],
+                        marker,
+                        &report[report.ceil_char_boundary(report.len() - keep)..]
+                    )
+                }
+            })
+            .buffered(self.workers)
+            .collect::<Vec<_>>()
+            .await;
+        Ok(reports.join("\n"))
+    }
+}
+fn goal(a: &Value, n: usize) -> Result<String> {
+    ensure!(n == 1, "finish_goal must be called alone");
+    let status = field(a, "status")?;
+    let summary = field(a, "summary")?;
+    let evidence = field(a, "evidence")?;
+    ensure!(
+        matches!(status, "complete" | "blocked")
+            && !summary.trim().is_empty()
+            && !evidence.trim().is_empty(),
+        "expected complete or blocked, summary and evidence"
+    );
+    Ok(format!("{status}: {summary}\n{evidence}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paged_board_preserves_late_warnings_and_direct_message_scope() {
+        let board = Board::default();
+        for (from, to, message) in [
+            ("tests", Some("lead"), "λ".repeat(16_000)),
+            ("api", Some("lead"), "β".repeat(16_000)),
+            ("dev", Some("docs"), "changed return type".into()),
+            ("dev", None, "all clear".into()),
+        ] {
+            board.post(Post {
+                from: from.into(),
+                to: to.map(str::to_owned),
+                message,
+            });
+        }
+        let (next, page1) = board.read("lead", 0);
+        assert_eq!(next, 1);
+        assert!(page1.contains("#1 tests → lead"));
+        assert_eq!(page1.matches('λ').count(), 16_000);
+        let (end, page2) = board.read("lead", next);
+        assert_eq!(end, 4);
+        assert_eq!(page2.matches('β').count(), 16_000);
+        assert!(page2.contains("#3 dev → docs: changed return type"));
+        assert!(page2.contains("#4 dev → all: all clear"));
+        assert!(!board.read("tests", 0).1.contains("changed return type"));
+        assert!(board.read("docs", 0).1.contains("changed return type"));
+    }
+}

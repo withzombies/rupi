@@ -1,0 +1,888 @@
+use super::*;
+use crossterm::{
+    cursor::Show,
+    event::{DisableBracketedPaste, EnableBracketedPaste},
+    execute,
+    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    Frame, Terminal, TerminalOptions, Viewport,
+    backend::CrosstermBackend,
+    layout::{Constraint::*, Layout, Margin, Rect},
+    style::{Modifier, Style},
+    text::Span,
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Widget, Wrap},
+};
+use std::io::{Stdout, stdout};
+type Term = Terminal<CrosstermBackend<Stdout>>;
+pub(super) const MINT: Color = Color::Rgb(77, 201, 169);
+pub(super) const MUTED: Color = Color::Rgb(131, 146, 164);
+pub(super) const LILAC: Color = Color::Rgb(169, 148, 240);
+pub(super) const GOLD: Color = Color::Rgb(232, 172, 84);
+const INK: Color = Color::Rgb(24, 34, 42);
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = execute!(stdout(), DisableBracketedPaste, Show);
+        let _ = terminal::disable_raw_mode();
+    }
+}
+pub(super) struct Screen {
+    main: Term,
+    overlay: Option<Term>,
+    _guard: Guard,
+}
+impl Screen {
+    pub fn new() -> Result<Self> {
+        terminal::enable_raw_mode()?;
+        let guard = Guard;
+        execute!(stdout(), EnableBracketedPaste)?;
+        let main = Terminal::with_options(
+            CrosstermBackend::new(stdout()),
+            TerminalOptions {
+                viewport: Viewport::Inline(6),
+            },
+        )?;
+        Ok(Self {
+            main,
+            overlay: None,
+            _guard: guard,
+        })
+    }
+    fn close_panel(&mut self) -> Result<()> {
+        if self.overlay.take().is_some() {
+            execute!(stdout(), LeaveAlternateScreen)?;
+            self.main.clear()?
+        }
+        Ok(())
+    }
+    pub fn draw(&mut self, ui: &mut Ui) -> Result<()> {
+        if ui.panel != Panel::None {
+            if self.overlay.is_none() {
+                let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
+                execute!(stdout(), EnterAlternateScreen)?;
+                term.clear()?;
+                self.overlay = Some(term);
+            }
+            self.overlay.as_mut().unwrap().draw(|f| panel(f, ui))?;
+            return Ok(());
+        }
+        self.close_panel()?;
+        if !ui.pending.is_empty() {
+            let width = self.main.size()?.width.max(1);
+            let lines = std::mem::take(&mut ui.pending);
+            for chunk in lines.chunks(100) {
+                let text = Paragraph::new(chunk.to_vec()).wrap(Wrap { trim: false });
+                let n = text.line_count(width).clamp(1, u16::MAX as usize) as u16;
+                self.main
+                    .insert_before(n, |buf| text.render(buf.area, buf))?;
+            }
+        }
+        self.main.draw(|f| footer(f, ui))?;
+        Ok(())
+    }
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.close_panel();
+        let _ = self.main.clear();
+    }
+}
+fn status(ui: &Ui, width: u16) -> Line<'static> {
+    let mode = if ui.busy() { ui.active } else { ui.mode };
+    let (label, color) = if mode == Mode::Plan {
+        ("plan", LILAC)
+    } else {
+        match ui.settings.access {
+            Access::Read => ("read", MUTED),
+            Access::Ask => ("ask", MINT),
+            Access::Write => ("auto", GOLD),
+            Access::All => ("yolo", Color::LightRed),
+        }
+    };
+    let narrow = width < 64;
+    let mut spans = vec![
+        " rupi ".fg(MINT).bold(),
+        format!(" {label} ").fg(INK).bg(color).bold(),
+    ];
+    if !ui.images.is_empty() {
+        spans.push(format!("  {} img", ui.images.len()).fg(LILAC))
+    }
+    if !matches!(mode, Mode::Chat | Mode::Plan) {
+        spans.push(format!("  {}", format!("{mode:?}").to_lowercase()).fg(LILAC))
+    }
+    let time = ui.meter.time().as_secs_f64();
+    if time > 0.0 && (!narrow || ui.busy()) {
+        let pending: usize = ui.members.values().map(|m| m.estimate).sum();
+        let tokens = ui.meter.tokens + pending.div_ceil(4) as u64;
+        let mark = if ui.meter.estimated || pending > 0 {
+            "~"
+        } else {
+            ""
+        };
+        if tokens > 0 {
+            let rate = tokens as f64 / time.max(0.1);
+            let speed = if narrow {
+                format!("  {mark}{rate:.0} t/s")
+            } else {
+                format!("  {mark}{rate:.1} tok/s")
+            };
+            spans.push(speed.fg(MINT))
+        }
+    }
+    if !ui.session.todos.is_empty() && (!narrow || ui.busy()) {
+        let done = ui
+            .session
+            .todos
+            .iter()
+            .filter(|t| t.status == Status::Completed)
+            .count();
+        let suffix = if narrow { "" } else { " tasks" };
+        spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
+    }
+    let workers = ui
+        .members
+        .keys()
+        .filter(|k| *k != "lead" && *k != "review")
+        .count();
+    if workers > 0 && (!narrow || ui.busy()) {
+        spans.push(
+            if narrow {
+                format!("  {workers}w")
+            } else {
+                format!("  {workers} workers")
+            }
+            .fg(LILAC),
+        )
+    }
+    if narrow && ui.busy() {
+        let mut left = width as usize;
+        spans.retain(|span| {
+            if span.width() > left {
+                return false;
+            }
+            left -= span.width();
+            true
+        });
+        return Line::from(spans);
+    }
+    if !narrow
+        && let Some(effort) = ui
+            .choice
+            .as_ref()
+            .and_then(|m| m.endpoint.effort)
+            .filter(|e| *e != Effort::Default)
+    {
+        spans.push(format!("  {} effort", effort.label()).fg(LILAC))
+    }
+    spans.push("  ·  ".fg(MUTED));
+    spans.push(
+        ui.choice
+            .as_ref()
+            .map(|c| {
+                if narrow {
+                    clean(&c.id)
+                } else {
+                    clean(&c.label())
+                }
+            })
+            .unwrap_or_else(|| "no model · /models to refresh".into())
+            .fg(MUTED),
+    );
+    Line::from(spans)
+}
+fn footer(f: &mut Frame, ui: &Ui) {
+    let [head, body, keys] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(f.area());
+    f.render_widget(status(ui, head.width), head);
+    let narrow = head.width < 64 || f.area().height < 6;
+    let menu = Rect {
+        height: f.area().height.saturating_sub(1),
+        y: head.y + 1,
+        ..f.area()
+    };
+    if commands::picker(f, ui, menu) {
+        return;
+    }
+    let block = Block::default()
+        .borders(if narrow {
+            Borders::NONE
+        } else {
+            Borders::TOP | Borders::BOTTOM
+        })
+        .border_style(Style::default().fg(MUTED));
+    let area = block.inner(body);
+    f.render_widget(block, body);
+    if ui.busy() {
+        let [top, bottom] = Layout::vertical([Length(1), Min(0)]).areas(area);
+        let elapsed = ui.meter.time();
+        let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
+        let lead = ui.members.get("lead");
+        let state = lead.map(|m| m.state.as_str()).unwrap_or("working");
+        let mut text = vec![
+            format!(" {spin}  ").fg(MINT),
+            format!("{state}  ").bold(),
+            format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED),
+        ];
+        for (name, m) in ui
+            .members
+            .iter()
+            .filter(|(name, m)| name.as_str() != "lead" && !m.done)
+        {
+            text.push(format!("   {name} ").fg(LILAC));
+            text.push(short(&m.state, 24).fg(MUTED));
+        }
+        f.render_widget(Line::from(text), top);
+        if let Some(m) = lead
+            && (!m.thinking || ui.thinking)
+        {
+            let s = &m.partial[m.partial.ceil_char_boundary(
+                m.partial
+                    .len()
+                    .saturating_sub(usize::from(bottom.width) * 2),
+            )..];
+            let line = if m.thinking {
+                format!("  ┊ {s}").fg(MUTED).italic()
+            } else {
+                s.to_string().fg(Color::Reset)
+            };
+            f.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), bottom)
+        }
+    } else {
+        let [icon, edit] = Layout::horizontal([Length(3), Min(0)]).areas(area);
+        f.render_widget(" › ".fg(MINT).bold(), icon);
+        f.render_widget(&ui.edit, edit)
+    }
+    let mut hints = vec![" /help".fg(MUTED)];
+    if ui.busy() {
+        hints.push("   / mode · Esc stop".fg(GOLD))
+    } else {
+        hints.push("   ⇧Tab mode   ^R history".fg(MUTED))
+    }
+    hints.push(
+        format!("   ^T thinking {}", if ui.thinking { "on" } else { "off" }).fg(if ui.thinking {
+            LILAC
+        } else {
+            MUTED
+        }),
+    );
+    hints.push("   ⌥A agents   ⌥T tasks".fg(MUTED));
+    f.render_widget(
+        if !ui.hint.is_empty() {
+            Line::from(ui.hint.clone()).fg(GOLD)
+        } else if narrow {
+            Line::from(if ui.busy() {
+                " a agents · b board · t tasks · Esc stop"
+            } else if !ui.images.is_empty() {
+                " Return send · ⌫ remove · /detach all"
+            } else {
+                " /help · /copy · /attach · /history"
+            })
+            .fg(MUTED)
+        } else {
+            Line::from(hints)
+        },
+        keys,
+    )
+}
+
+fn choices(f: &mut Frame, area: Rect, items: Vec<Line<'static>>, index: usize) {
+    let mut state = ListState::default().with_selected(Some(index));
+    let list = List::new(items.into_iter().map(ListItem::new))
+        .highlight_symbol(" › ")
+        .highlight_style(Style::new().bg(MINT).fg(INK).add_modifier(Modifier::BOLD));
+    f.render_stateful_widget(list, area, &mut state)
+}
+fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usize) {
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = p
+        .line_count(area.width.max(1))
+        .saturating_sub(area.height as usize);
+    let pos = (*scroll).min(max);
+    if *scroll != usize::MAX {
+        *scroll = pos
+    }
+    f.render_widget(p.scroll((pos.min(u16::MAX as usize) as u16, 0)), area)
+}
+const HELP: &[(&str, &str)] = &[
+    (
+        "/",
+        "Choose with arrows, a number or Tab. Available during work.",
+    ),
+    (
+        "/suggest on",
+        "Request a follow-up draft · Tab or /next to accept",
+    ),
+    (
+        "/copy · Ctrl-Y",
+        "Copy selection or latest answer. /copy code copies the first fenced block.",
+    ),
+    (
+        "Paste · Ctrl-V",
+        "Paste text or an image. In Rex use Paste or Compose.",
+    ),
+    (
+        "/attach PATH",
+        "Review and attach a picture. /detach removes the last one.",
+    ),
+    (
+        "/vision",
+        "Check image support. /vision on confirms unknown models.",
+    ),
+    ("a / b / t", "During work, open agents, board or tasks."),
+    (
+        "/post [@name] text",
+        "Message the running swarm. On the board press m.",
+    ),
+    (
+        "Board 1/2/3",
+        "Select roster, posts or detail · p filter · f follow",
+    ),
+    ("Board z / o / c", "Zoom message, open worker, copy post"),
+    ("/stop", "Cancel a run, keeping completed edits"),
+    ("Up / Down", "Recall a prompt or restore your draft"),
+    (
+        "Ctrl-R",
+        "Search session history · repeat to go farther back",
+    ),
+    (
+        "Tab / Alt-Enter",
+        "Complete a path or command / insert a newline",
+    ),
+    ("Shift-Tab", "Cycle ask → auto → yolo → plan"),
+    ("Ctrl-T", "Toggle provider thinking blocks"),
+    (
+        "/effort low",
+        "Request less reasoning · /effort default for server settings",
+    ),
+    ("Alt-A / Alt-B", "Browse agents / swarm messages"),
+    ("Alt-T / Alt-M", "Task list / model picker"),
+    ("Esc / Ctrl-C", "Back, cancel a run or clear the prompt"),
+    ("/plan", "Inspect only · no execution or writes"),
+    ("/chat", "Return to ordinary conversation"),
+    ("/goal", "Continue through verification or a blocker"),
+    (
+        "/persistent",
+        "Review progress and execute useful follow-ups",
+    ),
+    ("/swarm", "Coordinate independent workers on a shared board"),
+    (
+        "/agents /board /todo",
+        "Browse activity with Tab, arrows and Page Up/Down",
+    ),
+    ("/read /ask", "Read only / approve changes individually"),
+    (
+        "/auto /yolo",
+        "Approve file edits / also allow sandboxed Bash",
+    ),
+    ("/sandbox", "Show grants · add PATH or reset extra grants"),
+    ("/model /models", "Pick an HTTP model / refresh discovery"),
+    ("/thinking on|off", "Control display of thinking blocks"),
+    ("/sessions", "Choose a conversation from this workspace"),
+    ("/resume ID", "Open a saved conversation by ID"),
+    ("/restart", "Reload the current or most recent session"),
+    ("/new /clear", "Start fresh and keep saved conversations"),
+    ("/quit", "Exit"),
+    ("", "Modes with a task apply once. Bare modes persist."),
+    ("", "Rates combine all agents. ~ means estimated tokens."),
+];
+fn panel(f: &mut Frame, ui: &mut Ui) {
+    let narrow = f.area().width < 64 || f.area().height < 16;
+    let area = if narrow {
+        f.area()
+    } else {
+        f.area().inner(Margin::new(1, 1))
+    };
+    let [head, title, body, keys] = Layout::vertical([
+        Length(1),
+        Length(if narrow { 1 } else { 3 }),
+        Min(1),
+        Length(if narrow { 1 } else { 2 }),
+    ])
+    .areas(area);
+    f.render_widget(status(ui, head.width), head);
+    if !ui.commands.live.is_empty() {
+        commands::picker(
+            f,
+            ui,
+            Rect {
+                y: title.y,
+                height: area.height.saturating_sub(1),
+                ..area
+            },
+        );
+        return;
+    }
+    if ui.panel == Panel::Board {
+        board::draw(
+            f,
+            ui,
+            Rect {
+                y: title.y,
+                height: area.height.saturating_sub(1),
+                ..area
+            },
+        );
+        return;
+    }
+    let (name, help) = match ui.panel {
+        Panel::Import => ("Review image upload", "Enter accept   Esc cancel"),
+        Panel::Help => ("Keyboard & commands", "↑ ↓ scroll"),
+        Panel::Agents => (
+            "Agents",
+            "↑ ↓ select   PgUp PgDn scroll   End follow   Tab board",
+        ),
+        Panel::Board => ("Swarm board", "PgUp PgDn scroll   Tab tasks"),
+        Panel::Todos => ("Tasks", "PgUp PgDn scroll   Tab agents"),
+        Panel::Sandbox => ("Sandbox", "/sandbox add PATH    /sandbox reset"),
+        Panel::Sessions => ("Sessions", "j/k select   Enter resume   q back"),
+        Panel::History => ("History", "Ctrl-R next   ↑ ↓ select   Enter restore"),
+        Panel::Models => ("Models", "↑ ↓ select   Enter switch and clear conversation"),
+        Panel::Question => (
+            "Waiting for you",
+            "↑ ↓ choose   Enter send   PgUp PgDn scroll",
+        ),
+        _ => return,
+    };
+    if narrow {
+        f.render_widget(
+            Line::from(format!(" {name}  {}", ui.query)).fg(MINT).bold(),
+            title,
+        );
+        let hint = match ui.panel {
+            Panel::Sessions => " j/k choose · Enter resume · q",
+            Panel::History | Panel::Models => " ↑↓ choose · Enter · Esc",
+            Panel::Import => " Enter accept · Esc cancel",
+            Panel::Question if ui.inputs.front().is_some_and(|p| p.permission) => {
+                " j/k scroll · Enter choose · Esc"
+            }
+            Panel::Question => " ↑↓ choose · Enter · Esc",
+            Panel::Agents => " j/k agent · space/u scroll · q",
+            _ => " j/k scroll · a/b/t views · q",
+        };
+        f.render_widget(hint.fg(MUTED), keys)
+    } else {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                format!(" {name}  ").fg(MINT).bold(),
+                ui.query.clone().bold(),
+            ]))
+            .block(
+                Block::default()
+                    .borders(Borders::TOP | Borders::BOTTOM)
+                    .fg(MUTED),
+            ),
+            title,
+        );
+        f.render_widget(
+            Paragraph::new(format!(" {help}   Esc back"))
+                .fg(MUTED)
+                .block(Block::default().borders(Borders::TOP)),
+            keys,
+        );
+    }
+    match ui.panel {
+        Panel::Import => {
+            let import = ui.import.as_ref().unwrap();
+            let mut lines = vec![
+                Line::from(if import.prompt.is_some() {
+                    "Read and send to the selected model?"
+                } else {
+                    "Read into this draft?"
+                })
+                .fg(GOLD),
+            ];
+            lines.extend(
+                import
+                    .paths
+                    .iter()
+                    .map(|p| Line::from(clean(&p.display().to_string()))),
+            );
+            if let Some(s) = &import.prompt {
+                lines.push(Line::from(short(s, 300)).fg(MINT))
+            }
+            lines.push(Line::from("Only these images. Directory grants stay unchanged.").fg(MUTED));
+            detail(f, body, lines, &mut ui.scroll)
+        }
+        Panel::Help => detail(
+            f,
+            body,
+            HELP.iter()
+                .map(|(key, help)| {
+                    let k = if narrow {
+                        format!(" {key}  ")
+                    } else {
+                        format!(" {key:<22}")
+                    };
+                    Line::from(vec![k.fg(MINT), Span::raw(*help)])
+                })
+                .collect(),
+            &mut ui.scroll,
+        ),
+        Panel::Sessions => {
+            let [list, info] =
+                Layout::vertical([Min(1), Length(if narrow { 2 } else { 1 })]).areas(body);
+            choices(
+                f,
+                list,
+                ui.saved_sessions
+                    .iter()
+                    .map(|e| Line::from(format!("{:>4}  {}", e.age(), clean(&e.title))))
+                    .collect(),
+                ui.index,
+            );
+            if let Some(e) = ui.saved_sessions.get(ui.index) {
+                let sep = if narrow { "\n" } else { "   " };
+                f.render_widget(
+                    Paragraph::new(format!(" {}{sep} {}", e.id, clean(&e.target.label))).fg(MUTED),
+                    info,
+                )
+            }
+        }
+        Panel::History => choices(
+            f,
+            body,
+            ui.history
+                .search(&ui.query)
+                .into_iter()
+                .map(|s| Line::from(short(s, body.width as usize)))
+                .collect(),
+            ui.index,
+        ),
+        Panel::Models => {
+            let options = ui
+                .list
+                .models
+                .iter()
+                .map(|m| {
+                    Line::from(format!(
+                        "{}{}  {} {}",
+                        if m.vision == Some(true) { "◈ " } else { "" },
+                        clean(&m.label()),
+                        if m.loaded { "● loaded" } else { "" },
+                        m.context.map(|n| format!("{n} ctx")).unwrap_or_default()
+                    ))
+                })
+                .collect();
+            let [models, errors] =
+                Layout::vertical([Min(1), Length(ui.list.errors.len().min(4) as u16)]).areas(body);
+            choices(f, models, options, ui.index);
+            f.render_widget(
+                Paragraph::new(clean(&ui.list.errors.join("\n"))).fg(GOLD),
+                errors,
+            )
+        }
+        Panel::Sandbox => {
+            let mut lines = vec!["  Workspace and writable grants".fg(MINT).bold().into()];
+            lines.extend(
+                ui.settings
+                    .workspace
+                    .roots()
+                    .iter()
+                    .map(|p| Line::from(format!("  {}", clean(&p.display().to_string())))),
+            );
+            lines.push(
+                Line::from(
+                    "  Sandbox stays active in YOLO. Bash has no network and a temporary HOME.",
+                )
+                .fg(MUTED),
+            );
+            detail(f, body, lines, &mut ui.scroll)
+        }
+        Panel::Agents => {
+            if ui.members.is_empty() {
+                f.render_widget(" No agent activity yet.".fg(MUTED), body);
+                return;
+            }
+            let [left, right] = if narrow {
+                Layout::vertical([Length((ui.members.len() as u16).min(3)), Min(1)]).areas(body)
+            } else {
+                Layout::horizontal([Percentage(28), Min(1)]).areas(body)
+            };
+            let items = ui
+                .members
+                .iter()
+                .map(|(name, m)| Line::from(format!("{} {name}", if m.done { "·" } else { "●" })))
+                .collect();
+            choices(f, left, items, ui.index);
+            if let Some((_, m)) = ui.members.iter().nth(ui.index) {
+                let mut lines = vec![Line::from(format!("  {}", m.state)).fg(MINT).bold()];
+                lines.extend(
+                    m.lines
+                        .iter()
+                        .filter(|l| ui.thinking || !l.style.add_modifier.contains(Modifier::ITALIC))
+                        .cloned(),
+                );
+                if !m.thinking || ui.thinking {
+                    lines.push(Line::from(m.partial.clone()))
+                }
+                detail(f, right, lines, &mut ui.scroll)
+            }
+        }
+        Panel::Board => unreachable!(),
+        Panel::Todos => {
+            let lines = ui
+                .session
+                .todos
+                .iter()
+                .map(|t| {
+                    let (icon, color) = match t.status {
+                        Status::Pending => ("○", MUTED),
+                        Status::InProgress => ("◉", GOLD),
+                        Status::Completed => ("✓", MINT),
+                    };
+                    Line::from(format!(" {icon}  {}", clean(&t.step))).fg(color)
+                })
+                .collect::<Vec<_>>();
+            if lines.is_empty() {
+                f.render_widget(" No tasks yet. Ask rupi to plan a task.".fg(MUTED), body)
+            } else {
+                detail(f, body, lines, &mut ui.scroll)
+            }
+        }
+        Panel::Question => {
+            let p = &ui.inputs[0];
+            let [question, options, answer] = Layout::vertical([
+                Min(2),
+                Length((p.options.len() as u16).min(body.height / 2)),
+                Length(if p.permission { 1 } else { 3 }),
+            ])
+            .areas(body);
+            detail(
+                f,
+                question,
+                p.title
+                    .lines()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let line = Line::from(s.to_owned());
+                        if !p.permission {
+                            line
+                        } else if i == 0 {
+                            line.fg(GOLD).bold()
+                        } else if s.starts_with('+') {
+                            line.fg(MINT)
+                        } else if s.starts_with('-') {
+                            line.fg(Color::LightRed)
+                        } else if s.starts_with("@@") {
+                            line.fg(LILAC)
+                        } else {
+                            line
+                        }
+                    })
+                    .collect(),
+                &mut ui.scroll,
+            );
+            choices(
+                f,
+                options,
+                p.options.iter().cloned().map(Line::from).collect(),
+                ui.index,
+            );
+            if p.permission {
+                f.render_widget(" y allow once   n deny   / mode".fg(GOLD), answer)
+            } else {
+                f.render_widget(&ui.answer, answer)
+            }
+        }
+        Panel::None => (),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    pub(super) fn ui() -> Ui {
+        let settings = Settings {
+            workspace: Workspace::new(".").unwrap(),
+            access: Access::Ask,
+            workers: 4,
+            max_steps: 8,
+            search: None,
+        };
+        Ui::new(settings, Mode::Chat, None, Catalog::default(), false)
+    }
+    pub(super) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| {
+            if ui.panel == Panel::None {
+                footer(f, ui)
+            } else {
+                panel(f, ui)
+            }
+        })
+        .unwrap();
+        t.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+    #[test]
+    fn panels_render_and_switch_at_small_sizes() {
+        let mut ui = ui();
+        ui.update("worker".into(), Update::Start("Review docs".into()));
+        ui.update(
+            "worker".into(),
+            Update::Text("thinking detail".into(), true),
+        );
+        ui.update("worker".into(), Update::Usage(Some(15), 0));
+        ui.open(Panel::Agents);
+        let text = render(&mut ui, 90, 22);
+        assert!(text.contains("Review docs"));
+        assert!(!text.contains("thinking detail"));
+        ui.key(KeyEvent::new(K::Char('t'), Mod::CONTROL));
+        assert!(render(&mut ui, 90, 22).contains("thinking detail"));
+        ui.key(KeyEvent::new(K::Tab, Mod::NONE));
+        assert!(render(&mut ui, 90, 22).contains("Swarm board"));
+        for p in [
+            Panel::None,
+            Panel::Help,
+            Panel::Board,
+            Panel::Agents,
+            Panel::Models,
+            Panel::Sandbox,
+            Panel::Todos,
+            Panel::History,
+            Panel::Sessions,
+        ] {
+            ui.open(p);
+            for (w, h) in [(16, 5), (40, 10), (90, 25)] {
+                render(&mut ui, w, h);
+            }
+        }
+    }
+    #[test]
+    fn approvals_and_user_questions_queue_separately() {
+        let mut u = ui();
+        let (tx, mut one) = tokio::sync::oneshot::channel();
+        let (tx2, mut two) = tokio::sync::oneshot::channel();
+        for (answer, permission) in [(tx, false), (tx2, true)] {
+            u.update(
+                "worker".into(),
+                Update::Input(Prompt {
+                    title: "Question".into(),
+                    options: vec!["Deny".into(), "Allow once".into()],
+                    permission,
+                    answer,
+                }),
+            );
+        }
+        u.key(KeyEvent::new(K::Char('y'), Mod::NONE));
+        u.key(KeyEvent::new(K::Enter, Mod::NONE));
+        assert_eq!(one.try_recv().unwrap().as_deref(), Some("y"));
+        assert!(render(&mut u, 80, 24).contains("allow once"));
+        u.key(KeyEvent::new(K::Enter, Mod::NONE));
+        assert_eq!(two.try_recv().unwrap().as_deref(), Some("Deny"));
+        assert!(u.panel == Panel::None)
+    }
+}
+#[cfg(test)]
+mod live_tests {
+    use super::tests::{render, ui};
+    use super::*;
+    #[test]
+    fn board_roster_filter_follow_and_zoom() {
+        let mut u = ui();
+        u.update("alpha".into(), Update::Start("Test".into()));
+        u.update("beta".into(), Update::Start("Docs".into()));
+        for name in ["alpha", "beta"] {
+            u.update(
+                name.into(),
+                Update::Post(Post {
+                    from: name.into(),
+                    to: Some("lead".into()),
+                    message: format!("{name} status"),
+                }),
+            );
+        }
+        u.open(Panel::Board);
+        for w in [40, 110] {
+            let text = render(&mut u, w, 24);
+            for s in ["Roster", "Posts", "Message", "beta status"] {
+                assert!(text.contains(s), "{s} absent")
+            }
+        }
+        for k in ['1', 'j', 'p'] {
+            u.key(KeyEvent::new(K::Char(k), Mod::NONE));
+        }
+        let text = render(&mut u, 90, 24);
+        assert!(text.contains("alpha status") && !text.contains("beta status"));
+        u.key(KeyEvent::new(K::Char('z'), Mod::NONE));
+        assert!(!render(&mut u, 40, 24).contains("Roster"));
+    }
+    #[tokio::test]
+    async fn live_commands_even_during_approval() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        let (tx, rx) = tokio::sync::watch::channel(Access::Ask);
+        u.commands.control = Some(tx);
+        let (answer, _wait) = tokio::sync::oneshot::channel();
+        u.update(
+            "alpha".into(),
+            Update::Input(Prompt {
+                title: "Review".into(),
+                options: vec![],
+                permission: true,
+                answer,
+            }),
+        );
+        for (cmd, mode) in [
+            ("/auto", Access::Write),
+            ("/yolo", Access::All),
+            ("/read", Access::Read),
+        ] {
+            for c in cmd.chars() {
+                u.key(KeyEvent::new(K::Char(c), Mod::NONE));
+            }
+            assert!(render(&mut u, 40, 18).contains(cmd));
+            u.key(KeyEvent::new(K::Enter, Mod::NONE));
+            assert_eq!(*rx.borrow(), mode);
+        }
+        u.cancel()
+    }
+    #[tokio::test]
+    async fn approval_preserves_board_and_pastes_require_enter() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.active = Mode::Swarm;
+        u.open(Panel::Board);
+        let (answer, mut wait) = tokio::sync::oneshot::channel();
+        u.update(
+            "alpha".into(),
+            Update::Input(Prompt {
+                title: "Edit file?".into(),
+                options: vec!["Deny".into(), "Allow once".into()],
+                permission: true,
+                answer,
+            }),
+        );
+        u.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
+        assert!(wait.try_recv().is_err());
+        u.paste_text("y");
+        assert!(wait.try_recv().is_err());
+        u.paste_text("/auto");
+        assert_eq!(u.settings.access, Access::Ask);
+        assert!(render(&mut u, 40, 18).contains("/auto"));
+        u.key(KeyEvent::new(K::Enter, Mod::NONE));
+        assert_eq!(u.settings.access, Access::Write);
+        drop(wait);
+        u.prune_prompts();
+        assert!(u.panel == Panel::Board);
+        u.meter.started = Some(Instant::now());
+        u.meter.tokens = 500;
+        u.update(
+            "alpha".into(),
+            Update::Plan(vec![Todo {
+                step: "test".into(),
+                status: Status::Completed,
+            }]),
+        );
+        for w in [28, 32, 40, 60] {
+            assert!(status(&u, w).width() <= usize::from(w));
+        }
+        u.cancel();
+    }
+}
