@@ -18,7 +18,7 @@ fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
         .collect::<String>();
     assert!(text.contains("inference unavailable") && !text.contains("✓ dev"));
     assert_eq!(u.last_error, "inference unavailable");
-    assert!(u.members["dev"].done);
+    assert!(u.members["dev"].done());
     u.open(Panel::Board);
     assert!(render(&mut u, 100, 20).contains("! dev  failed"));
     u.update("dev".into(), Update::Start("try again".into()));

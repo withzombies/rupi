@@ -45,7 +45,7 @@ impl Ui {
         };
         if let Some(name) = to {
             ensure!(
-                name == "lead" || self.members.get(name).is_some_and(|m| !m.done),
+                name == "lead" || self.members.get(name).is_some_and(|m| !m.done()),
                 "{name} is idle · try @lead"
             )
         }
@@ -56,7 +56,7 @@ impl Ui {
         user.map(|shell| ("you", shell))
             .into_iter()
             .chain(self.members.iter().filter_map(|(name, member)| {
-                let shell = member.shell.as_ref().filter(|s| s.active())?;
+                let shell = member.shell()?;
                 Some((name.as_str(), shell))
             }))
     }

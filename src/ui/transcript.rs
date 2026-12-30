@@ -102,11 +102,7 @@ impl Transcript {
 
 impl Member {
     pub(super) fn visible_lines(&self, show_thinking: bool) -> impl Iterator<Item = Line<'static>> {
-        let recent = self
-            .shell
-            .as_ref()
-            .filter(|s| s.active())
-            .map(|s| clean(&s.recent()));
+        let recent = self.shell().map(|s| clean(&s.recent()));
         let output = recent
             .as_deref()
             .unwrap_or_default()

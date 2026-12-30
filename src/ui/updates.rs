@@ -1,0 +1,234 @@
+//! Translate agent events into terminal state. The recorder and model run
+//! independently, including while the user is editing or inspecting a panel.
+use super::*;
+
+impl Member {
+    fn tool(&mut self, call: &Call, root: &std::path::Path) -> Line<'static> {
+        let action = activity::Action::begin(call, root);
+        let name = if call.name == "update_plan" {
+            "checklist"
+        } else {
+            &call.name
+        };
+        let detail = action.label.strip_prefix(&call.name).unwrap_or("").trim();
+        let line = Line::from(vec![
+            "  → ".fg(MUTED),
+            clean(name).fg(MINT).bold(),
+            format!("  {detail}").fg(MUTED),
+        ]);
+        self.phase = Phase::Working;
+        self.action = Some(action);
+        self.transcript.push(line.clone());
+        self.transcript.extend(
+            activity::details(call)
+                .into_iter()
+                .map(|s| Line::from(s).fg(MUTED)),
+        );
+        line
+    }
+
+    /// Full diagnostics stay in the member viewer. The main transcript
+    /// receives a compact failure or background handle.
+    fn tool_result(&mut self, result: &ToolResult, actor: Option<&str>) -> Option<Line<'static>> {
+        self.shell = None;
+        self.phase = Phase::Working;
+        let action = self.action.take();
+        let color = if result.error { Color::LightRed } else { MUTED };
+        self.transcript.extend(
+            activity::excerpt(&result.content)
+                .into_iter()
+                .map(|s| Line::from(s).fg(color)),
+        );
+        if result.error {
+            let label = action
+                .as_ref()
+                .filter(|_| result.name != "bash")
+                .map_or(&result.name, |a| &a.label);
+            let prefix = actor.map(|name| format!("{name} · ")).unwrap_or_default();
+            Some(
+                Line::from(format!(
+                    "  ! {prefix}{} · {}",
+                    clean(label),
+                    activity::failure(&result.content)
+                ))
+                .fg(color),
+            )
+        } else if result.name == "bash" && action.is_some_and(|a| a.background()) {
+            Some(Line::from(short(&result.content, 100)).fg(LILAC))
+        } else {
+            None
+        }
+    }
+}
+
+impl Ui {
+    pub(super) fn finish_partial(&mut self, who: &str) {
+        if let Some(m) = self.members.get_mut(who)
+            && let Some(line) = m.transcript.finish(self.thinking)
+            && who == "lead"
+        {
+            self.pending.push(line);
+        }
+    }
+
+    pub(super) fn update(&mut self, who: String, update: Update) {
+        if !matches!(update, Update::Text(..)) {
+            self.finish_partial(&who);
+        }
+        let mode = self.mode();
+        let lead = who == "lead";
+        let user = who == "you";
+        if !user {
+            self.keep_worker_selected(&who);
+        }
+        // User notices and board posts are never workers.
+        let member = self.members.entry(who.clone());
+        match update {
+            Update::Changes(diff) => self.changes = diff,
+            Update::Context(tokens, overhead) => {
+                self.context.tokens = tokens + overhead;
+                self.context.overhead = overhead;
+            }
+            Update::Lead(input) => {
+                if let Some(run) = &mut self.run {
+                    run.lead = Some(input);
+                }
+            }
+            Update::Swarm(input) => {
+                if let Some(run) = &mut self.run {
+                    run.swarm = Some(input);
+                }
+                self.note("  swarm · lead assigning work · ⌥B board", LILAC);
+            }
+            Update::Inference(started, retry) => {
+                let replaced = member
+                    .or_default()
+                    .start_request(&mut self.meter, started, retry);
+                if lead {
+                    if replaced {
+                        self.partial_answer.truncate(self.partial_start);
+                    }
+                    self.partial_start = self.partial_answer.len();
+                }
+            }
+            Update::Text(text, thinking) => {
+                if lead && !thinking {
+                    self.partial_answer.push_str(&text);
+                }
+                let m = member.or_default();
+                m.received(text.len());
+                m.phase = if thinking {
+                    Phase::Thinking
+                } else {
+                    Phase::Replying
+                };
+                let lines = m.transcript.write(&text, thinking, self.thinking);
+                if lead {
+                    self.pending.extend(lines);
+                }
+            }
+            Update::Preparing(name, bytes, added) => {
+                let m = member.or_default();
+                m.phase = Phase::Preparing(format!(
+                    "preparing {name} · {:.1} KiB",
+                    bytes as f64 / 1024.0
+                ));
+                m.received(added);
+            }
+            Update::Usage(tokens, bytes) => {
+                let m = member.or_default();
+                m.usage(&mut self.meter, tokens, bytes);
+                if who == "review" {
+                    m.finish(&mut self.meter, End::Reviewed);
+                }
+            }
+            Update::Shell(control) => member.or_default().shell = Some(control),
+            Update::Tool(call) => {
+                let line = member
+                    .or_default()
+                    .tool(&call, self.settings.workspace.root());
+                if lead {
+                    self.pending.push(line);
+                }
+            }
+            Update::Result(result) => {
+                let actor = (!lead || mode == Mode::Swarm).then_some(who.as_str());
+                if result.error {
+                    self.last_error = clean(&result.content);
+                }
+                self.pending
+                    .extend(member.or_default().tool_result(&result, actor));
+            }
+            Update::Start(task) => {
+                if mode == Mode::Swarm {
+                    self.board.assign(&who, &task);
+                }
+                let m = member.or_default();
+                m.phase = Phase::Working;
+                m.transcript.push(Line::from(task.clone()).fg(MINT));
+                self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
+            }
+            Update::WorkerFailed(reason) => {
+                let m = member.or_default();
+                m.finish(&mut self.meter, End::Failed);
+                m.transcript
+                    .push(Line::from(reason.clone()).fg(Color::LightRed));
+                self.note(
+                    format!("  ! {who} failed · {}", short(&reason, 144)),
+                    Color::LightRed,
+                );
+                self.last_error = reason;
+            }
+            Update::Done => {
+                let m = member.or_default();
+                m.finish(&mut self.meter, End::Done);
+                if !m.failed() {
+                    self.note(format!("  ✓ {who}"), MINT);
+                }
+            }
+            Update::Post(post) => {
+                if user {
+                    self.hint = "Posted".into();
+                } else {
+                    let m = member.or_default();
+                    if m.failed() {
+                        // The worker failure is already visible in scrollback.
+                        self.board.push(post);
+                        return;
+                    }
+                    m.transcript.push(
+                        Line::from(format!(
+                            "  {}  {}",
+                            clean(&post.heading()),
+                            clean(&post.message)
+                        ))
+                        .fg(LILAC),
+                    );
+                }
+                self.note(format!("  {}", activity::post_preview(&post)), LILAC);
+                self.board.push(post);
+            }
+            Update::Plan(t) => self.session.todos = t,
+            Update::Review => member.or_default().phase = Phase::Reviewing,
+            Update::Note(text) => {
+                if user {
+                    self.hint = text.clone();
+                } else {
+                    let m = member.or_default();
+                    if matches!(m.phase, Phase::Reviewing) {
+                        m.phase = Phase::Working;
+                    }
+                }
+                self.note(text, GOLD);
+            }
+            Update::Input(prompt) => {
+                member.or_default().phase = Phase::Waiting;
+                self.request_input(prompt);
+            }
+            Update::Finished(session, result) => self.finish_turn(session, result),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

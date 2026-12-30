@@ -133,7 +133,11 @@ impl Ui {
                 self.note(text, GOLD);
             }
         }
-        self.close_turn(if result.is_ok() { "done" } else { "stopped" });
+        self.close_turn(if result.is_ok() {
+            End::Done
+        } else {
+            End::Stopped
+        });
         match result {
             Ok(s) if purpose.mode() == Mode::Goal => self.note(s, MINT),
             Err(e) => {
@@ -155,15 +159,10 @@ impl Ui {
         }
     }
 
-    fn close_turn(&mut self, state: &str) {
+    fn close_turn(&mut self, end: End) {
         self.meter.finish();
         for member in self.members.values_mut() {
-            member.shell = None;
-            member.retry = None;
-            if !member.done {
-                member.state = state.into();
-                member.done = true;
-            }
+            member.finish(&mut self.meter, end);
         }
     }
 
@@ -176,7 +175,7 @@ impl Ui {
         self.commands.set_live("");
         self.inputs.clear();
         self.finish_partial("lead");
-        self.close_turn("cancelled");
+        self.close_turn(End::Cancelled);
         self.open(Panel::None);
         self.note("  cancelled · completed edits remain", GOLD)
     }
@@ -250,13 +249,7 @@ impl Ui {
         let mut session = self.session.clone();
         let context = std::mem::take(&mut turn.staged);
         self.clear_members();
-        self.members.insert(
-            "lead".into(),
-            Member {
-                state: "working".into(),
-                ..Default::default()
-            },
-        );
+        self.members.insert("lead".into(), Member::default());
         if mode == Mode::Swarm {
             self.board = Default::default();
             self.board.assign("lead", task);

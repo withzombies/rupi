@@ -142,9 +142,9 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             continue;
         }
         total += 1;
-        if worker.failed {
+        if worker.failed() {
             failed += 1;
-        } else if !worker.done {
+        } else if !worker.done() {
             active += 1;
         }
     }
@@ -180,7 +180,7 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
     }
     let time = ui.meter.time().as_secs_f64();
     if time > 0.0 && (!narrow || ui.busy()) {
-        let pending: usize = ui.members.values().map(|m| m.estimate).sum();
+        let pending: usize = ui.members.values().map(Member::pending_bytes).sum();
         let tokens = ui.meter.tokens + pending.div_ceil(4) as u64;
         let mark = if ui.meter.estimated || pending > 0 {
             "~"
@@ -303,27 +303,22 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     let slowest = ui
         .members
         .iter()
-        .filter_map(|(name, m)| Some((name, m.request?, m.slow_request()?)))
+        .filter_map(|(name, m)| m.slow_request().map(|(time, text)| (name, time, text)))
         .min_by_key(|(_, started, _)| *started);
     if (ui.busy() || ui.user_shell.is_some()) && ui.edit.is_empty() {
         let [top, bottom] = Layout::vertical([Length(1), Min(0)]).areas(area);
         let elapsed = running.map_or_else(|| ui.meter.time(), |(_, shell)| shell.elapsed());
         let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
         let lead = ui.members.get("lead");
-        let mut state = lead.map(|m| m.state.as_str()).unwrap_or("working");
-        if ui.mode() == Mode::Swarm
-            && matches!(
-                state.split_whitespace().next(),
-                Some("working" | "thinking" | "replying" | "board" | "subagent")
-            )
-        {
+        let mut state = lead.map(Member::state).unwrap_or("working");
+        if ui.mode() == Mode::Swarm && lead.is_none_or(Member::coordinating) {
             let mut workers = ui
                 .members
                 .iter()
                 .filter(|(name, _)| name.as_str() != "lead");
             state = if ui.members.len() <= 1 {
                 "lead assigning"
-            } else if workers.any(|(_, m)| !m.done) {
+            } else if workers.any(|(_, m)| !m.done()) {
                 "lead coordinating"
             } else {
                 "lead integrating"
@@ -363,7 +358,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         }
         for (name, m) in ui.members.iter().filter(|(name, m)| {
             name.as_str() != "lead"
-                && !m.done
+                && !m.done()
                 && running.is_none_or(|(owner, _)| owner != name.as_str())
                 && (running.is_some() || slowest.as_ref().is_none_or(|(owner, ..)| owner != name))
         }) {
@@ -376,7 +371,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 .unwrap_or_else(|| {
                     ui.members.get(name).map_or_else(
                         || "Waiting for output".to_owned(),
-                        |member| member.state.clone(),
+                        |member| member.state().to_owned(),
                     )
                 });
             f.render_widget(Line::from(format!(" {latest}")).fg(MUTED), bottom);
@@ -747,7 +742,7 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
                     status,
                 );
                 let mut lines: Vec<_> = m.visible_lines(ui.thinking).collect();
-                if let Some(shell) = m.shell.as_ref().filter(|s| s.active()) {
+                if let Some(shell) = m.shell() {
                     lines.push(
                         Line::from(format!(
                             "{}s left · /kill {name} · /timeout {name} N",

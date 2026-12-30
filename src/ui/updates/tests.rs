@@ -1,0 +1,140 @@
+use super::*;
+use serde_json::json;
+use testing::{key, render, ui};
+use tokio::sync::oneshot;
+
+fn infer(u: &mut Ui, name: &str) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    u.update(
+        name.into(),
+        Update::Inference(tokio::time::Instant::now(), tx),
+    );
+    rx
+}
+
+#[tokio::test(start_paused = true)]
+async fn worker_reassignment_never_inherits_a_failed_requests_timer_or_retry_handle() {
+    let mut u = ui();
+    u.update("dev".into(), Update::Start("change".into()));
+    let mut retry = infer(&mut u, "dev");
+    u.update("dev".into(), Update::Preparing("write".into(), 8192, 8192));
+    tokio::time::advance(Duration::from_secs(18)).await;
+    assert_eq!(
+        u.members["dev"].activity(),
+        "preparing write · 8.0 KiB · 18s"
+    );
+    u.update("dev".into(), Update::WorkerFailed("connection lost".into()));
+    u.update(
+        "dev".into(),
+        Update::Post(Post {
+            from: "dev".into(),
+            to: Some("lead".into()),
+            message: "FAILED: connection lost".into(),
+        }),
+    );
+    u.update("dev".into(), Update::Done);
+    assert_eq!(
+        u.pending
+            .iter()
+            .filter(|l| l.to_string().contains("connection lost"))
+            .count(),
+        1
+    );
+    u.update("dev".into(), Update::Start("new assignment".into()));
+    assert_eq!(u.members["dev"].activity(), "working");
+    assert!(u.retry_model("dev").is_err());
+    assert!(matches!(
+        retry.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert_eq!(u.meter.tokens, 2048);
+    assert!(u.meter.estimated);
+    let _next = infer(&mut u, "dev");
+    u.update("dev".into(), Update::Usage(Some(10), 80));
+    assert_eq!(u.meter.tokens, 2058);
+}
+
+#[test]
+fn only_the_current_attempt_contributes_to_the_copyable_reply() -> Result<()> {
+    let mut u = ui();
+    let _first = infer(&mut u, "lead");
+    u.update("lead".into(), Update::Text("first".into(), false));
+    u.update("lead".into(), Update::Usage(Some(1), 5));
+    let _old = infer(&mut u, "lead");
+    u.update("lead".into(), Update::Text("DROP".into(), false));
+    let _retry = infer(&mut u, "lead");
+    u.update("lead".into(), Update::Text(" second".into(), false));
+    u.copy("")?;
+    assert_eq!(testing::copied(&mut u), "first second");
+    assert_eq!(u.meter.tokens, 2);
+    Ok(())
+}
+
+#[test]
+fn only_background_launches_show_success_details_and_failure_labels_follow_the_mode() {
+    let mut u = ui();
+    for (name, mode, background, want) in [
+        ("lead", Mode::Chat, true, Some("bash-1 started")),
+        ("lead", Mode::Chat, false, None),
+        (
+            "lead",
+            Mode::Chat,
+            false,
+            Some("  ! bash · exit 2 · error: bad"),
+        ),
+        (
+            "lead",
+            Mode::Swarm,
+            false,
+            Some("  ! lead · bash · exit 2 · error: bad"),
+        ),
+        (
+            "docs",
+            Mode::Chat,
+            false,
+            Some("  ! docs · bash · exit 2 · error: bad"),
+        ),
+    ] {
+        u.default_mode = mode;
+        let call = Call {
+            id: "1".into(),
+            name: "bash".into(),
+            args: json!({"command":"build", "background":background}),
+        };
+        u.update(name.into(), Update::Tool(call.clone()));
+        u.pending.clear();
+        let result = if !background && want.is_some() {
+            Err(anyhow::anyhow!("exit status: 2\nerror: bad"))
+        } else {
+            Ok("bash-1 started".into())
+        };
+        u.update(
+            name.into(),
+            Update::Result(ToolResult::from_call(&call, result)),
+        );
+        assert_eq!(
+            u.pending
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            want.into_iter().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn review_activity_and_user_notifications_have_independent_lifetimes() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::Persistent);
+    u.update("lead".into(), Update::Review);
+    assert!(render(&mut u, 98, 6).contains("reviewing"));
+    let _review = infer(&mut u, "review");
+    u.update("review".into(), Update::Usage(Some(9), 50));
+    assert_eq!(u.members["review"].activity(), "reviewed");
+    u.update("lead".into(), Update::Note("next fix".into()));
+    assert_eq!(u.members["lead"].activity(), "working");
+    u.update("you".into(), Update::Note("worker ended".into()));
+    assert!(!u.members.contains_key("you"));
+    assert!(render(&mut u, 98, 6).contains("worker ended"));
+    key(&mut u, K::Esc, Mod::NONE);
+}

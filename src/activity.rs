@@ -26,16 +26,34 @@ pub(crate) fn latest(output: &str, width: usize) -> Option<String> {
 /// A journal stores short effects, without the contents of an edit or the
 /// full output of a command. Starting a job says nothing about its exit code.
 pub(crate) struct Action {
-    label: String,
-    background: bool,
+    pub label: String,
+    kind: Kind,
+}
+
+enum Kind {
+    Background,
+    Coordination,
+    Other,
 }
 
 impl Action {
     pub fn begin(call: &Call, root: &Path) -> Self {
         Self {
             label: summary(call, root),
-            background: call.is_background_shell(),
+            kind: match call.name.as_str() {
+                "board" | "subagent" => Kind::Coordination,
+                _ if call.is_background_shell() => Kind::Background,
+                _ => Kind::Other,
+            },
         }
+    }
+
+    pub fn background(&self) -> bool {
+        matches!(self.kind, Kind::Background)
+    }
+
+    pub fn coordinating(&self) -> bool {
+        matches!(self.kind, Kind::Coordination)
     }
 
     pub fn finish(self, who: &str, result: &ToolResult) -> Option<String> {
@@ -43,7 +61,7 @@ impl Action {
             failure(&result.content)
         } else {
             match result.name.as_str() {
-                "bash" if self.background => short(&result.content, 144),
+                "bash" if self.background() => short(&result.content, 144),
                 "bash" => "exit 0".into(),
                 "write" | "edit" => clean(result.content.lines().next().unwrap_or_default()),
                 _ => return None,

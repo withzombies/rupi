@@ -223,7 +223,7 @@ impl Ui {
         let active = self
             .members
             .iter()
-            .filter(|(_, m)| m.retry.as_ref().is_some_and(|tx| !tx.is_closed()))
+            .filter(|(_, m)| m.retryable())
             .map(|(n, _)| n.clone())
             .collect::<Vec<_>>();
         let target = if name.is_empty() {
@@ -236,7 +236,7 @@ impl Ui {
         let tx = self
             .members
             .get_mut(target)
-            .and_then(|m| m.retry.take())
+            .and_then(Member::take_retry)
             .with_context(|| format!("No model request for {target}"))?;
         ensure!(tx.send(()).is_ok(), "{target}'s request already finished");
         Ok(format!("Retrying {target}"))

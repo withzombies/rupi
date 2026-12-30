@@ -11,6 +11,8 @@ pub(super) use driver::run;
 mod fork;
 mod inline;
 mod input;
+mod member;
+use member::{End, Member, Meter, Phase};
 mod model;
 mod navigation;
 use navigation::{Bookmark, Panel, Scroll};
@@ -30,6 +32,7 @@ mod testing;
 mod transcript;
 mod turn;
 use turn::Turn;
+mod updates;
 mod view;
 use super::*;
 use bridge::{Bridge, Update};
@@ -48,67 +51,7 @@ use std::{
 use tokio::sync::mpsc;
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
-use crate::activity::{short, summary};
-#[derive(Default)]
-struct Member {
-    transcript: transcript::Transcript,
-    request: Option<tokio::time::Instant>,
-    retry: Option<tokio::sync::oneshot::Sender<()>>,
-    last_tool: String,
-    background: bool,
-    shell: Option<tools::ShellControl>,
-    state: String,
-    done: bool,
-    failed: bool,
-    estimate: usize,
-}
-impl Member {
-    fn slow_request(&self) -> Option<String> {
-        let seconds = self.request?.elapsed().as_secs();
-        if seconds < 10 || self.done {
-            return None;
-        }
-        Some(if self.estimate == 0 {
-            format!("model {seconds}s · waiting")
-        } else if self.state.starts_with("preparing ") {
-            format!("{} · {seconds}s", self.state)
-        } else {
-            format!(
-                "{} {seconds}s · {:.1} KiB",
-                self.state,
-                self.estimate as f64 / 1024.
-            )
-        })
-    }
-    fn activity(&self) -> String {
-        self.slow_request().unwrap_or_else(|| self.state.clone())
-    }
-    fn icon(&self) -> &'static str {
-        if self.failed {
-            "!"
-        } else if self.done {
-            "·"
-        } else {
-            "●"
-        }
-    }
-}
-#[derive(Default)]
-struct Meter {
-    started: Option<Instant>,
-    elapsed: Duration,
-    tokens: u64,
-    estimated: bool,
-}
-impl Meter {
-    fn time(&self) -> Duration {
-        self.started.map(|t| t.elapsed()).unwrap_or(self.elapsed)
-    }
-    fn finish(&mut self) {
-        self.elapsed = self.time();
-        self.started = None
-    }
-}
+use crate::activity::short;
 type ModelFactory = Arc<dyn Fn(&Choice) -> Arc<dyn Model> + Send + Sync>;
 
 struct Ui {
@@ -230,223 +173,7 @@ impl Ui {
                 .map(|s| Line::from(s.to_owned()).fg(color)),
         )
     }
-    fn finish_partial(&mut self, who: &str) {
-        if let Some(m) = self.members.get_mut(who)
-            && let Some(line) = m.transcript.finish(self.thinking)
-            && who == "lead"
-        {
-            self.pending.push(line);
-        }
-    }
-    fn update(&mut self, who: String, u: Update) {
-        let lead = who == "lead";
-        if who == "you" {
-            match u {
-                Update::Post(post) => {
-                    self.note(format!("  {}", activity::post_preview(&post)), LILAC);
-                    self.board.push(post);
-                    self.hint = "Posted".into();
-                }
-                Update::Note(s) => {
-                    self.note(&s, GOLD);
-                    self.hint = s;
-                }
-                _ => (),
-            }
-            return;
-        }
-        self.keep_worker_selected(&who);
-        if let Update::Text(s, thinking) = u {
-            if lead && !thinking {
-                self.partial_answer.push_str(&s);
-            }
-            let m = self.members.entry(who).or_default();
-            m.estimate += s.len();
-            m.state = if thinking { "thinking" } else { "replying" }.into();
-            let lines = m.transcript.write(&s, thinking, self.thinking);
-            if lead {
-                self.pending.extend(lines);
-            }
-            return;
-        }
-        self.finish_partial(&who);
-        let mode = self.mode();
-        let m = self.members.entry(who.clone()).or_default();
-        match u {
-            Update::Changes(diff) => self.changes = diff,
-            Update::Context(tokens, overhead) => {
-                self.context.tokens = tokens + overhead;
-                self.context.overhead = overhead;
-            }
-            Update::Inference(started, retry) => {
-                // A discarded reply can stream data without a final usage event.
-                if lead {
-                    if m.request.is_some() {
-                        self.partial_answer.truncate(self.partial_start);
-                    }
-                    self.partial_start = self.partial_answer.len();
-                }
-                if m.estimate > 0 {
-                    self.meter.tokens += m.estimate.div_ceil(4) as u64;
-                    self.meter.estimated = true;
-                    m.estimate = 0;
-                }
-                m.request = Some(started);
-                m.retry = Some(retry);
-                m.state = "working".into();
-                m.done = false;
-            }
-            Update::Shell(control) => m.shell = Some(control),
-            Update::Lead(input) => {
-                if let Some(run) = &mut self.run {
-                    run.lead = Some(input)
-                }
-            }
-            Update::Swarm(input) => {
-                if let Some(run) = &mut self.run {
-                    run.swarm = Some(input)
-                }
-                self.note("  swarm · lead assigning work · ⌥B board", LILAC);
-            }
-            Update::Text(..) => unreachable!(),
-            Update::Start(task) => {
-                if mode == Mode::Swarm {
-                    self.board.assign(&who, &task)
-                }
-                m.done = false;
-                m.failed = false;
-                m.state = "working".into();
-                m.transcript.push(Line::from(task.clone()).fg(MINT));
-                self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
-            }
-            Update::WorkerFailed(reason) => {
-                m.state = "failed".into();
-                m.failed = true;
-                m.transcript
-                    .push(Line::from(reason.clone()).fg(Color::LightRed));
-                self.last_error = reason.clone();
-                self.note(
-                    format!("  ! {who} failed · {}", short(&reason, 144)),
-                    Color::LightRed,
-                );
-            }
-            Update::Done => {
-                m.done = true;
-                if !m.failed {
-                    m.state = "done".into();
-                    self.note(format!("  ✓ {who}"), MINT)
-                }
-            }
-            Update::Preparing(name, bytes, added) => {
-                m.state = format!("preparing {name} · {:.1} KiB", bytes as f64 / 1024.0);
-                m.estimate += added;
-            }
-            Update::Tool(call) => {
-                m.state = summary(&call, self.settings.workspace.root());
-                m.last_tool = m.state.clone();
-                m.background = call.is_background_shell();
-                let line = Line::from(vec![
-                    "  → ".fg(MUTED),
-                    clean(if call.name == "update_plan" {
-                        "checklist"
-                    } else {
-                        &call.name
-                    })
-                    .fg(MINT)
-                    .bold(),
-                    format!(
-                        "  {}",
-                        m.state.strip_prefix(&call.name).unwrap_or("").trim()
-                    )
-                    .fg(MUTED),
-                ]);
-                if lead {
-                    self.pending.push(line.clone())
-                }
-                m.transcript.push(line);
-                m.transcript.extend(
-                    activity::details(&call)
-                        .into_iter()
-                        .map(|s| Line::from(s).fg(MUTED)),
-                );
-            }
-            Update::Result(result) => {
-                m.shell = None;
-                m.state = "working".into();
-                let color = if result.error { Color::LightRed } else { MUTED };
-                if !result.error && result.name == "bash" && m.background {
-                    self.pending
-                        .push(Line::from(short(&result.content, 100)).fg(LILAC));
-                }
-                if result.error {
-                    self.last_error = clean(&result.content);
-                    let action = if result.name == "bash" || m.last_tool.is_empty() {
-                        &result.name
-                    } else {
-                        &m.last_tool
-                    };
-                    let actor = if lead && mode != Mode::Swarm {
-                        String::new()
-                    } else {
-                        format!("{who} · ")
-                    };
-                    self.pending.push(
-                        Line::from(format!(
-                            "  ! {actor}{} · {}",
-                            clean(action),
-                            activity::failure(&result.content)
-                        ))
-                        .fg(color),
-                    )
-                }
-                m.transcript.extend(
-                    activity::excerpt(&result.content)
-                        .into_iter()
-                        .map(|s| Line::from(s).fg(color)),
-                );
-            }
-            Update::Plan(t) => self.session.todos = t,
-            Update::Review => m.state = "reviewing".into(),
-            Update::Note(s) => {
-                if m.state == "reviewing" {
-                    m.state = "working".into()
-                }
-                self.note(s, GOLD)
-            }
-            Update::Post(p) => {
-                if m.failed {
-                    // The worker failure is already visible in scrollback.
-                    self.board.push(p);
-                    return;
-                }
-                let line = Line::from(format!("  {}  {}", clean(&p.heading()), clean(&p.message)))
-                    .fg(LILAC);
-                self.pending
-                    .push(Line::from(format!("  {}", activity::post_preview(&p))).fg(LILAC));
-                self.board.push(p);
-                m.transcript.push(line);
-            }
-            Update::Usage(tokens, bytes) => {
-                m.request = None;
-                m.retry = None;
-                self.meter.estimated |= tokens.is_none();
-                self.meter.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
-                m.estimate = 0;
-                if who == "review" {
-                    m.done = true;
-                    m.state = "reviewed".into();
-                }
-            }
-            Update::Input(p) => {
-                m.state = "waiting for you".into();
-                self.request_input(p);
-            }
-            Update::Finished(session, result) => self.finish_turn(session, result),
-        }
-    }
-}
 
-impl Ui {
     fn clear(&mut self) {
         if let Some(log) = &mut self.journal {
             log.reset();
