@@ -52,7 +52,7 @@ In persistent mode, watch for **reviewing** after an answer. The reviewer sees t
 
 If review still fails, the lead's answer is marked **unreviewed**. The CLI prints the answer and exits with an error. With logging enabled, `-c` can pick up from the finished work. For example, run `rupi --provider superalloy -c --persistent -p "Review the previous answer and address any remaining gaps."`
 
-Persistent mode reserves a final step for reporting. If there isn't time for both a new action and a report, Rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`. For longer tasks, raise `--max-steps` from its default of 48.
+The default budget is 48 model steps per agent. Set `--max-steps` for longer tasks. Plan, goal, swarm and persistent modes reserve a final step for reporting. A goal must end with evidence or an explanation of what's blocked. If persistent mode runs out of room for both an action and a report, rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`.
 
 ### Drive the swarm
 
@@ -69,7 +69,9 @@ Start with two or three independent deliverables. Give each file one owner. A wo
 | `/auto` | Allow file changes automatically. Bash is unavailable. |
 | `/yolo` | Also allow Bash within the sandbox. |
 
-These changes reach active workers and pending approvals. Plan stays read-only for the active turn. Use `--access read|ask|auto|yolo` at startup. `/sandbox` shows the current grants. The shell runs with a temporary home and limited network access. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
+These changes reach active workers and pending approvals. For example, switching to `/auto` approves queued edits and denies queued shell commands. It leaves a swarm, goal or persistent run in its current mode. An active plan stays read-only and ignores permission changes. Once idle, choosing a permission takes you out of sticky plan mode.
+
+Use `--access read|ask|auto|yolo` at startup. `/sandbox` shows the current grants. The shell runs with a temporary home and limited network access. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
 
 **A build taking too long?** The footer shows the latest output and remaining time. `/timeout` lists running commands. `/timeout lead 300` gives the lead's current command five more minutes from now. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
 

@@ -149,6 +149,63 @@ async fn goal_requires_explicit_completion() {
             .contains("verified")
     );
 }
+#[tokio::test]
+async fn plan_and_goal_have_one_last_step_to_report_what_they_actually_checked() -> Result<()> {
+    struct AtLimit(Mode);
+    #[async_trait::async_trait]
+    impl Model for AtLimit {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.messages.len() == 1 {
+                return Ok(call("read", json!({"path":"contract"})));
+            }
+            assert!(
+                r.messages.iter().any(
+                    |m| matches!(m, Message::Results(rs) if rs[0].content=="pending migration")
+                )
+            );
+            if self.0 == Mode::Plan {
+                assert!(r.tools.is_empty());
+                assert!(r.system.contains("Plan only"));
+                assert!(!r.options.require_tool);
+                return Ok(say("Plan the migration"));
+            }
+            if r.tools.iter().any(|t| t.name == "write") {
+                return Ok(call(
+                    "write",
+                    json!({"path":"too-late","content":"unverified"}),
+                ));
+            }
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "finish_goal");
+            assert!(r.options.require_tool);
+            assert!(r.system.contains("blocked"));
+            Ok(call(
+                "finish_goal",
+                json!({"status":"blocked","summary":"Migration pending","evidence":"Only contract was read"}),
+            ))
+        }
+    }
+    for mode in [Mode::Goal, Mode::Plan] {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("contract"), "pending migration")?;
+        let mut a = agent(&d);
+        a.model = Arc::new(AtLimit(mode));
+        a.access = Access::All;
+        a.max_steps = 2;
+        let result = a.run(&mut Session::default(), "migrate", mode).await;
+        assert!(!d.path().join("too-late").exists());
+        assert_eq!(
+            result?,
+            if mode == Mode::Plan {
+                "Plan the migration"
+            } else {
+                "blocked: Migration pending\nOnly contract was read"
+            }
+        );
+    }
+    Ok(())
+}
+
 struct Recommend;
 #[async_trait::async_trait]
 impl Model for Recommend {

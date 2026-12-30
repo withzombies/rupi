@@ -458,7 +458,12 @@ impl Agent {
                 // Existing projects get one inspection, then delegation. The
                 // lead regains its own coding tools as soon as the team starts.
                 let inspect = inspecting && remaining >= 3;
-                if remaining == 1 && (!run.lead() || run.mode == Mode::Persistent) {
+                let final_goal = remaining == 1 && run.lead() && run.mode == Mode::Goal;
+                if final_goal {
+                    tools.retain(|tool| tool.name == "finish_goal");
+                } else if remaining == 1
+                    && (!run.lead() || matches!(run.mode, Mode::Plan | Mode::Persistent))
+                {
                     // A last tool call would leave no opportunity to report
                     // its result to the lead or to the user.
                     tools.clear();
@@ -489,7 +494,7 @@ impl Agent {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let system = self.prompt(&run, &tools, launching, access);
-                let options = if launching {
+                let options = if launching || final_goal {
                     StepOptions {
                         require_tool: true,
                         max_tokens: if retried_length {
