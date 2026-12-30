@@ -68,12 +68,27 @@ impl Ui {
 
     pub(super) fn return_to(&mut self, saved: Bookmark) {
         self.panel = saved.panel;
-        self.index = saved
-            .worker
-            .and_then(|name| self.members.keys().position(|s| *s == name))
-            .unwrap_or(saved.index);
+        self.index = saved.index;
         self.scroll = saved.scroll;
         self.query = saved.query;
+        if self.panel == Panel::Agents {
+            if let Some(index) = saved
+                .worker
+                .and_then(|name| self.members.keys().position(|s| *s == name))
+            {
+                self.index = index;
+            } else {
+                self.open(Panel::Agents);
+            }
+        }
+    }
+
+    /// A queued turn can replace the entire roster while the viewer is open.
+    pub(super) fn clear_members(&mut self) {
+        self.members.clear();
+        if self.panel == Panel::Agents {
+            self.open(Panel::Agents);
+        }
     }
 
     pub(super) fn keep_worker_selected(&mut self, who: &str) {
@@ -224,3 +239,6 @@ impl Ui {
         None
     }
 }
+
+#[cfg(test)]
+mod tests;

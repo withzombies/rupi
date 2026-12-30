@@ -241,7 +241,7 @@ impl Ui {
         let prompt = task.to_owned();
         let mut session = self.session.clone();
         let context = std::mem::take(&mut turn.staged);
-        self.members.clear();
+        self.clear_members();
         self.members.insert(
             "lead".into(),
             Member {
