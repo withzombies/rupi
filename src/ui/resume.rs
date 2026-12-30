@@ -40,6 +40,7 @@ impl Ui {
         self.clear();
         self.open(Panel::None);
         self.history = History::default();
+        self.history_loaded = false;
         self.edit = editor("");
         let len = saved.turns.len();
         self.note(
@@ -58,6 +59,11 @@ impl Ui {
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);
+                if t.answer.is_none() {
+                    for action in &t.actions {
+                        self.note(format!("  · {action}"), GOLD)
+                    }
+                }
                 self.note(t.answer.as_deref().unwrap_or("[interrupted]"), MUTED);
             }
         }

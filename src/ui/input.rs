@@ -18,6 +18,17 @@ pub(super) struct History {
     draft: String,
 }
 impl History {
+    pub fn older(&mut self, newest_first: Vec<String>) {
+        let mut seen = std::collections::HashSet::new();
+        let mut all = std::mem::take(&mut self.items)
+            .into_iter()
+            .rev()
+            .chain(newest_first)
+            .filter(|s| seen.insert(s.clone()))
+            .collect::<Vec<_>>();
+        all.reverse();
+        self.items = all;
+    }
     pub fn push(&mut self, s: &str) {
         if !s.is_empty() && self.items.last().is_none_or(|last| last != s) {
             self.items.push(s.into())
@@ -67,4 +78,19 @@ fn up_down_and_reverse_search() {
     assert_eq!(h.recall(false, "test".into()), "read more");
     assert_eq!(h.recall(false, "read more".into()), "draft");
     assert_eq!(h.search("READ"), ["read more", "read file"]);
+}
+
+#[test]
+fn older_prompts_are_deduplicated_and_never_displace_the_draft() {
+    let mut h = History::default();
+    h.push("recent");
+    h.older(vec![
+        "recent".into(),
+        "prior".into(),
+        "prior".into(),
+        "old".into(),
+    ]);
+    assert_eq!(h.search(""), ["recent", "prior", "old"]);
+    assert_eq!(h.recall(true, "unfinished".into()), "recent");
+    assert_eq!(h.recall(false, "".into()), "unfinished");
 }

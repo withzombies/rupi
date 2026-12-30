@@ -489,3 +489,86 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         "subsequent user edit"
     );
 }
+
+#[test]
+fn exa_key_is_used_only_for_exa_and_never_enters_prompts_or_logs() {
+    for explicit in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let secret = "dummy-exa-value-for-tests";
+        let (base, h) = server(vec![
+            json!({"data":[{"id":"mock"}]}).to_string(),
+            json!({"choices":[{"message":{"content":"ok"}}]}).to_string(),
+        ]);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cmd.current_dir(d.path()).env_remove("EXA_API_KEY").args([
+            "--session-dir",
+            "logs",
+            "--base-url",
+            &base,
+            "--web",
+        ]);
+        if explicit {
+            cmd.arg(secret);
+        } else {
+            cmd.env("EXA_API_KEY", secret);
+        }
+        let output = cmd.args(["-p", "hello"]).output().unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Exa key:"));
+        let req = h.join().unwrap();
+        assert!(req[1].1["tools"].to_string().contains("web_search"));
+        assert!(!format!("{req:?}").contains(secret));
+        let f = std::fs::read_dir(d.path().join("logs"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(!std::fs::read_to_string(f).unwrap().contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let d = tempfile::tempdir().unwrap();
+        let (truncated, complete) = if api == Api::OpenAi {
+            (
+                json!({"choices":[{"message":{"tool_calls":[{"id":"id","function":{"name":"write","arguments":{"path":"cut","content":"partial"}}}]},"finish_reason":"length"}]}),
+                json!({"choices":[{"message":{"content":"recovered"}}]}),
+            )
+        } else {
+            (
+                json!({"content":[{"type":"tool_use","id":"id","name":"write","input":{"path":"cut","content":"partial"}}],"stop_reason":"max_tokens"}),
+                json!({"content":[{"type":"text","text":"recovered"}]}),
+            )
+        };
+        for success in [true, false] {
+            let (url, h) = server(vec![
+                truncated.to_string(),
+                if success {
+                    complete.to_string()
+                } else {
+                    truncated.to_string()
+                },
+            ]);
+            let mut ep = Endpoint::new(api, url, None).unwrap();
+            ep.max_tokens = 128;
+            let mut agent = Agent::new(
+                Arc::new(ep.model("test")),
+                tools::Workspace::new(d.path()).unwrap(),
+            );
+            agent.access = Access::All;
+            let result = agent.run(&mut Session::default(), "code", Mode::Chat).await;
+            if success {
+                assert_eq!(result.unwrap(), "recovered")
+            } else {
+                assert!(result.unwrap_err().to_string().contains("128"))
+            }
+            let req = h.join().unwrap();
+            assert_eq!(req[1].1["max_tokens"], 128);
+            assert!(!req[1].1.to_string().contains("partial"));
+            assert!(!d.path().join("cut").exists());
+        }
+    }
+}

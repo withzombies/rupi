@@ -22,7 +22,7 @@ pub(super) struct Prompt {
     pub answer: oneshot::Sender<Option<String>>,
 }
 pub(super) type Channel = UnboundedSender<(String, Update)>;
-pub(super) struct Bridge(pub Channel, pub PathBuf);
+pub(super) struct Bridge(pub Channel, pub PathBuf, pub sessions::Recorder);
 impl Bridge {
     async fn input(
         &self,
@@ -45,6 +45,12 @@ impl Bridge {
 #[async_trait::async_trait]
 impl Observer for Bridge {
     fn event(&self, who: &str, event: Event<'_>) {
+        if let Err(e) = self.2.observe(who, &event) {
+            let _ = self.0.send((
+                who.into(),
+                Update::Note(format!("Session write failed: {e:#}")),
+            ));
+        }
         let u = match event {
             Event::Swarm(input) => Update::Swarm(input),
             Event::Delta(s) => Update::Text(clean(s), false),

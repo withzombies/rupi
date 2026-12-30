@@ -58,7 +58,7 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
 
 /// Prefer a useful compiler/runtime diagnostic to setup chatter or a generic
 /// build wrapper's exit code. The browser still carries the unfiltered output.
-pub(super) fn failure(content: &str) -> String {
+pub(crate) fn failure(content: &str) -> String {
     let content = content.strip_prefix("Error: ").unwrap_or(content);
     let Some((status, body)) = content
         .strip_prefix("exit status: ")

@@ -70,6 +70,7 @@ impl Ui {
     }
     pub(super) fn paste_text(&mut self, s: &str) {
         let s = clipboard::normalize(s);
+        self.pasted_during_run = false;
         if !self.commands.live.is_empty() {
             self.commands.live.push_str(&s.replace('\n', " "));
             self.commands.selected = 0;
@@ -77,6 +78,7 @@ impl Ui {
         }
         if self.busy()
             && s.starts_with('/')
+            && (s.starts_with("/post ") || !s[1..].contains('/'))
             && !s.contains('\n')
             && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
         {
@@ -93,7 +95,12 @@ impl Ui {
             Panel::Question if !self.inputs[0].permission => {
                 self.answer.insert_str(s);
             }
-            Panel::None if !self.busy() => {
+            _ if self.busy() => {
+                self.edit.insert_str(s);
+                self.pasted_during_run = true;
+                self.hint = "Paste saved for your next prompt".into();
+            }
+            Panel::None => {
                 let (paths, rest) = clipboard::uploads(&s);
                 // Keep independently pasted paths separate from the following composer text.
                 if !paths.is_empty()
@@ -131,6 +138,11 @@ impl Ui {
         Ok(())
     }
     pub(super) fn copy(&mut self, what: &str) -> Result<()> {
+        let answer = if self.partial_answer.is_empty() {
+            &self.last_answer
+        } else {
+            &self.partial_answer
+        };
         let text = match what {
             "selection" => {
                 let editor = if self.panel == Panel::Question {
@@ -142,23 +154,19 @@ impl Ui {
                 editor.yank_text()
             }
             "draft" => self.edit.lines().join("\n"),
-            "code" => clipboard::code_block(&self.last_answer)
+            "error" => self.last_error.clone(),
+            "prompt" => self.last_prompt.clone(),
+            "code" => clipboard::code_block(answer)
                 .context("no fenced block")?
                 .to_owned(),
-            "" => self.last_answer.clone(),
-            _ => bail!("Use /copy or /copy code"),
+            "" => answer.clone(),
+            _ => bail!("Use /copy, /copy code, /copy error or /copy prompt"),
         };
         self.hint = self.clipboard.copy(&text)?.to_owned();
         Ok(())
     }
     pub(super) fn clipboard_key(&mut self, k: KeyEvent) -> bool {
-        if self.busy() && self.panel != Panel::Question {
-            return false;
-        }
         if !matches!(self.panel, Panel::None | Panel::Question | Panel::History) {
-            return false;
-        }
-        if self.panel == Panel::Question && self.inputs[0].permission {
             return false;
         }
         let ctrl = k.modifiers.contains(Mod::CONTROL);

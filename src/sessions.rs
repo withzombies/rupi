@@ -1,13 +1,15 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
 use anyhow::{Context, Result, ensure};
-use rupi::{Message, Mode, Post, Session, Todo, discovery::Choice};
+use rupi::{Event, Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
+    sync::{Arc, Mutex, Weak},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -53,6 +55,9 @@ enum Record {
         mode: String,
         images: usize,
     },
+    Action {
+        summary: String,
+    },
     Complete {
         messages: Vec<Message>,
         todos: Vec<Todo>,
@@ -82,6 +87,7 @@ pub struct Turn {
     pub prompt: String,
     pub images: usize,
     pub answer: Option<String>,
+    pub actions: Vec<String>,
 }
 pub struct Saved {
     pub target: Target,
@@ -94,8 +100,65 @@ struct Cursor {
     len: u64,
     complete: u64,
 }
-struct Pending {
+struct Progress {
     file: File,
+    workspace: PathBuf,
+    calls: HashMap<String, String>,
+    written: u64,
+    failed: bool,
+}
+/// Observers can journal effects immediately without holding the session lock
+/// past cancellation or writing into the following turn.
+#[derive(Default)]
+pub struct Recorder(Weak<Mutex<Progress>>);
+impl Recorder {
+    pub fn observe(&self, who: &str, event: &Event<'_>) -> Result<()> {
+        if !matches!(event, Event::Tool(_) | Event::Result(_)) {
+            return Ok(());
+        }
+        let Some(log) = self.0.upgrade() else {
+            return Ok(());
+        };
+        let mut log = log.lock().unwrap();
+        if log.failed {
+            return Ok(());
+        }
+        match event {
+            Event::Tool(c) => {
+                let action = crate::ui::summary(c, &log.workspace);
+                log.calls.insert(who.into(), action);
+            }
+            Event::Result(r) => {
+                let Some(action) = log.calls.remove(who) else {
+                    return Ok(());
+                };
+                if r.error || matches!(r.name.as_str(), "bash" | "edit" | "write") {
+                    let outcome = if r.error {
+                        crate::ui::activity::failure(&r.content)
+                    } else if r.name == "bash" {
+                        "exit 0".into()
+                    } else {
+                        crate::clean(&r.content)
+                    };
+                    let record = Record::Action {
+                        summary: format!("{who} · {action} · {outcome}"),
+                    };
+                    match append(&mut log.file, &record) {
+                        Ok(len) => log.written = len,
+                        Err(err) => {
+                            log.failed = true;
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+struct Pending {
+    log: Arc<Mutex<Progress>>,
     start: usize,
     swarm: bool,
 }
@@ -120,6 +183,12 @@ impl Journal {
             cursor: None,
             pending: None,
         }
+    }
+    pub fn recorder(&self) -> Recorder {
+        self.pending
+            .as_ref()
+            .map(|p| Recorder(Arc::downgrade(&p.log)))
+            .unwrap_or_default()
     }
     pub fn id(&self) -> Option<&str> {
         self.cursor.as_ref().map(|c| c.id.as_str())
@@ -183,6 +252,39 @@ impl Journal {
         entries.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.id.cmp(&a.id)));
         Ok(entries)
     }
+    /// Prompt recall is lazy and never deserializes tool responses or images.
+    pub fn prompts(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Line {
+            prompt: Option<String>,
+        }
+        let mut prompts = vec![];
+        for entry in self.list()?.into_iter().take(32) {
+            let mut recent = vec![];
+            let mut reader = BufReader::new(self.open(&entry.id, false)?);
+            self.header(&mut reader)?;
+            let mut line = vec![];
+            while reader.read_until(b'\n', &mut line)? != 0 {
+                if !line.ends_with(b"\n") {
+                    break;
+                }
+                if line.len() <= 65536
+                    && let Ok(Line {
+                        prompt: Some(prompt),
+                    }) = serde_json::from_slice(&line)
+                {
+                    recent.push(crate::clean(&prompt));
+                }
+                line.clear();
+            }
+            prompts.extend(recent.into_iter().rev());
+            if prompts.len() >= 500 {
+                break;
+            }
+        }
+        prompts.truncate(500);
+        Ok(prompts)
+    }
     pub fn load(&self, id: &str) -> Result<Saved> {
         let id = if id == "latest" {
             self.list()?
@@ -210,7 +312,13 @@ impl Journal {
                     prompt,
                     images,
                     answer: None,
+                    actions: vec![],
                 }),
+                Record::Action { summary } => turns
+                    .last_mut()
+                    .context("missing session prompt")?
+                    .actions
+                    .push(summary),
                 Record::Complete {
                     messages,
                     todos,
@@ -320,21 +428,38 @@ impl Journal {
         cursor.len = len;
         cursor.complete = len;
         self.pending = Some(Pending {
-            file,
+            log: Arc::new(Mutex::new(Progress {
+                file,
+                workspace: self.workspace.clone(),
+                calls: HashMap::new(),
+                written: len,
+                failed: false,
+            })),
             start: state.messages.len(),
             swarm: mode == Mode::Swarm,
         });
         Ok(())
     }
     pub fn interrupt(&mut self) {
-        self.pending = None;
+        if let Some(pending) = self.pending.take()
+            && let Some(cursor) = &mut self.cursor
+        {
+            let progress = pending.log.lock().unwrap();
+            cursor.len = progress.written;
+            cursor.complete = progress.written;
+        }
     }
     pub fn finish(&mut self, state: &Session, answer: &str) -> Result<()> {
-        let Some(mut pending) = self.pending.take() else {
+        let Some(pending) = self.pending.take() else {
             return Ok(());
         };
+        let mut progress = pending.log.lock().unwrap();
+        ensure!(
+            !progress.failed,
+            "session checkpoint failed · /restart to recover"
+        );
         let len = append(
-            &mut pending.file,
+            &mut progress.file,
             &Record::Complete {
                 messages: state.messages[pending.start..].to_vec(),
                 todos: state.todos.clone(),
@@ -430,6 +555,7 @@ mod tests {
         assert_eq!(saved.state.messages.len(), 6);
         assert_eq!(saved.state.posts.len(), 1);
         assert_eq!(saved.turns.len(), 2);
+        assert_eq!(log.prompts()?, ["again", "review"]);
         assert_eq!(log.list()?.len(), 1);
         assert!(log.load("../forbidden").is_err());
         let other_project = Journal::new(temp.path().join("logs"), temp.path().join("other"));

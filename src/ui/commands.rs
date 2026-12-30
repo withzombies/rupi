@@ -20,6 +20,7 @@ const ALWAYS: &[Entry] = &[
     ("/todo", "Task progress"),
     ("/thinking", "Toggle thoughts"),
     ("/copy", "Copy last answer"),
+    ("/select", "Select output to copy"),
     ("/help", "Commands and keys"),
 ];
 const IDLE: &[Entry] = &[
@@ -35,6 +36,8 @@ const IDLE: &[Entry] = &[
     ("/detach", "Remove image"),
     ("/vision", "Image support"),
     ("/effort", "Model reasoning level"),
+    ("/limits", "See token limits"),
+    ("/tokens", "Set output token cap"),
     ("/history", "Search prompts"),
     ("/paste", "Paste locally"),
     ("/suggest", "Next prompt on/off"),
@@ -182,12 +185,13 @@ impl Ui {
                     self.hint = e.to_string()
                 }
             }
-            "/copy" => {
-                if let Err(e) = self.copy("") {
+            s if s == "/copy" || s.starts_with("/copy ") => {
+                if let Err(e) = self.copy(s[5..].trim()) {
                     self.hint = e.to_string()
                 }
             }
             _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
+            "/select" => self.select_output(),
             "/agents" => self.open(Panel::Agents),
             "/board" | "/swarm board" => self.open(Panel::Board),
             "/todo" => self.open(Panel::Todos),

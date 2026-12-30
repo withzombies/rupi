@@ -99,9 +99,9 @@ struct Cli {
     /// Review and automatically act on useful follow-ups
     #[arg(long)]
     persistent: bool,
-    /// Enable Exa web search and prompt privately for its key
-    #[arg(long)]
-    web: bool,
+    /// Enable Exa search. Prefer EXA_API_KEY or the private prompt
+    #[arg(long, value_name="EXA_KEY",num_args=0..=1)]
+    web: Option<Option<String>>,
     /// Maximum concurrently active workers
     #[arg(long, default_value_t = 8)]
     workers: usize,
@@ -195,7 +195,7 @@ impl Cli {
             ep.effort = self.effort;
             if let Some(n) = self.max_tokens {
                 ensure!(n > 0, "max tokens must be positive");
-                ep.max_tokens = n
+                ep.set_max_tokens(n)
             }
         }
         Ok(c)
@@ -209,7 +209,7 @@ fn clean(s: &str) -> String {
 fn show(list: &Catalog) {
     for (i, m) in list.models.iter().enumerate() {
         let status = if m.loaded { "  (loaded)" } else { "" };
-        let context = m.context.map(|n| format!("  {n} ctx")).unwrap_or_default();
+        let context = format!("  {}", m.limits());
         let vision = if m.vision == Some(true) {
             "  vision"
         } else {
@@ -232,12 +232,16 @@ fn show(list: &Catalog) {
     }
 }
 struct Print {
+    recorder: sessions::Recorder,
     root: PathBuf,
     verbose: bool,
     thinking: bool,
 }
 impl Observer for Print {
     fn event(&self, who: &str, event: Event<'_>) {
+        if let Err(e) = self.recorder.observe(who, &event) {
+            eprintln!("Session write failed: {e:#}")
+        }
         match event {
             Event::Thinking(text) if self.thinking => eprint!("{}", clean(text)),
             Event::Usage { .. } if self.thinking => eprintln!(),
@@ -279,7 +283,7 @@ impl Settings {
 }
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     ensure!(
         cli.max_steps > 0 && cli.workers > 0,
         "worker and step limits must be positive"
@@ -334,6 +338,11 @@ async fn main() -> Result<()> {
             if t.images > 0 {
                 println!("[{} image(s) omitted]", t.images);
             }
+            if t.answer.is_none() || cli.verbose {
+                for action in t.actions {
+                    println!("  · {}", clean(&action));
+                }
+            }
             println!(
                 "{}\n",
                 clean(t.answer.as_deref().unwrap_or("[interrupted]"))
@@ -360,11 +369,22 @@ async fn main() -> Result<()> {
         interactive || access != Access::Ask,
         "ask requires a terminal"
     );
-    let search = if cli.web {
-        Some(Arc::new(search::Exa::new(
-            rpassword::prompt_password("Exa key: ")?,
-            "https://api.exa.ai",
-        )?) as Arc<dyn search::Search>)
+    let search = if let Some(value) = cli.web.take() {
+        // Web access is opt-in. Only use this variable for Exa, never for
+        // inference discovery, agent messages, session records or shells.
+        let key = match value.or_else(|| {
+            env::var("EXA_API_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        }) {
+            Some(key) => key,
+            None => rpassword::prompt_password("Exa key: ")?,
+        };
+        ensure!(
+            !key.chars().any(char::is_whitespace),
+            "expected one Exa key after --web · use --web -- PROMPT or --web -p PROMPT"
+        );
+        Some(Arc::new(search::Exa::new(key, "https://api.exa.ai")?) as Arc<dyn search::Search>)
     } else {
         None
     };
@@ -396,7 +416,7 @@ async fn main() -> Result<()> {
     }
     let mut images = vec![];
     if let Some(c) = &mut selected {
-        if interactive || !cli.image.is_empty() {
+        if interactive || !cli.image.is_empty() || c.provider == "ollama" {
             c.check_vision().await;
         }
         if c.vision.is_none() && cli.vision {
@@ -455,14 +475,6 @@ async fn main() -> Result<()> {
         show(&list);
         bail!("no model advertised; start a server or check --base-url")
     };
-    let agent = settings.agent(
-        &choice,
-        Arc::new(Print {
-            root: settings.workspace.root().to_path_buf(),
-            verbose: cli.verbose,
-            thinking: cli.thinking,
-        }),
-    );
     let mut session = match saved {
         Some(saved) => journal.as_mut().unwrap().resume(saved),
         None => Session::default(),
@@ -476,6 +488,18 @@ async fn main() -> Result<()> {
             &session,
         )?;
     }
+    let agent = settings.agent(
+        &choice,
+        Arc::new(Print {
+            recorder: journal
+                .as_ref()
+                .map(|log| log.recorder())
+                .unwrap_or_default(),
+            root: settings.workspace.root().to_path_buf(),
+            verbose: cli.verbose,
+            thinking: cli.thinking,
+        }),
+    );
     let answer = tokio::select! {
         result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result?,
         _=tokio::signal::ctrl_c()=>bail!("cancelled")
@@ -485,4 +509,19 @@ async fn main() -> Result<()> {
     }
     println!("{}", clean(&answer));
     Ok(())
+}
+
+#[test]
+fn web_key_is_never_parsed_as_the_prompt() {
+    let cli = Cli::try_parse_from([
+        "rupi",
+        "--base-url",
+        "http://127.0.0.1:8080/v1",
+        "--web",
+        "test-exa-key",
+    ])
+    .unwrap();
+    assert!(cli.prompt.is_empty());
+    let cli = Cli::try_parse_from(["rupi", "--web", "--", "look up this topic"]).unwrap();
+    assert_eq!(cli.prompt, ["look up this topic"]);
 }

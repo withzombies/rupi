@@ -1,7 +1,7 @@
 use super::*;
 use crossterm::{
     cursor::Show,
-    event::{DisableBracketedPaste, EnableBracketedPaste},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste},
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -37,7 +37,7 @@ impl Screen {
     pub fn new() -> Result<Self> {
         terminal::enable_raw_mode()?;
         let guard = Guard;
-        execute!(stdout(), EnableBracketedPaste)?;
+        execute!(stdout(), DisableMouseCapture, EnableBracketedPaste)?;
         let main = Terminal::with_options(
             CrosstermBackend::new(stdout()),
             TerminalOptions {
@@ -72,6 +72,7 @@ impl Screen {
         if !ui.pending.is_empty() {
             let width = self.main.size()?.width.max(1);
             let lines = std::mem::take(&mut ui.pending);
+            ui.scrollback.push(&lines);
             for chunk in lines.chunks(100) {
                 let text = Paragraph::new(chunk.to_vec()).wrap(Wrap { trim: false });
                 let n = text.line_count(width).clamp(1, u16::MAX as usize) as u16;
@@ -106,6 +107,9 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         " rupi ".fg(MINT).bold(),
         format!(" {label} ").fg(INK).bg(color).bold(),
     ];
+    if ui.settings.search.is_some() && !narrow {
+        spans.push("  web".fg(MINT));
+    }
     if !ui.images.is_empty() {
         spans.push(format!("  {} img", ui.images.len()).fg(LILAC))
     }
@@ -151,7 +155,7 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             if narrow {
                 format!("  {workers}w")
             } else {
-                format!("  {workers} workers")
+                format!("  {workers} worker{}", if workers == 1 { "" } else { "s" })
             }
             .fg(LILAC),
         )
@@ -218,7 +222,25 @@ fn footer(f: &mut Frame, ui: &Ui) {
         let elapsed = ui.meter.time();
         let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
         let lead = ui.members.get("lead");
-        let state = lead.map(|m| m.state.as_str()).unwrap_or("working");
+        let mut state = lead.map(|m| m.state.as_str()).unwrap_or("working");
+        if ui.active == Mode::Swarm
+            && matches!(
+                state,
+                "working" | "thinking" | "replying" | "board" | "subagent"
+            )
+        {
+            let mut workers = ui
+                .members
+                .iter()
+                .filter(|(name, _)| name.as_str() != "lead");
+            state = if ui.members.len() <= 1 {
+                "lead assigning"
+            } else if workers.any(|(_, m)| !m.done) {
+                "lead coordinating"
+            } else {
+                "lead integrating"
+            }
+        }
         let mut text = vec![
             format!(" {spin}  ").fg(MINT),
             format!("{state}  ").bold(),
@@ -331,6 +353,14 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("a / b / t", "During work, open agents, board or tasks."),
     (
+        "/select · s",
+        "Freeze output and select text. In /agents use c.",
+    ),
+    (
+        "/copy error",
+        "Copy the latest failure. /copy prompt copies your last task.",
+    ),
+    (
         "/post [@name] text",
         "Message the running swarm. On the board press m.",
     ),
@@ -377,6 +407,10 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("/sandbox", "Show grants · add PATH or reset extra grants"),
     ("/model /models", "Pick an HTTP model / refresh discovery"),
+    (
+        "/limits /tokens N",
+        "Show model limits or set the request budget",
+    ),
     ("/thinking on|off", "Control display of thinking blocks"),
     ("/sessions", "Choose a conversation from this workspace"),
     ("/resume ID", "Open a saved conversation by ID"),
@@ -387,6 +421,9 @@ const HELP: &[(&str, &str)] = &[
     ("", "Rates combine all agents. ~ means estimated tokens."),
 ];
 fn panel(f: &mut Frame, ui: &mut Ui) {
+    if ui.panel == Panel::Select {
+        return selection::draw(f, ui);
+    }
     let narrow = f.area().width < 64 || f.area().height < 16;
     let area = if narrow {
         f.area()
@@ -430,7 +467,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         Panel::Help => ("Keyboard & commands", "↑ ↓ scroll"),
         Panel::Agents => (
             "Agents",
-            "↑ ↓ select   PgUp PgDn scroll   End follow   Tab board",
+            "↑ ↓ select   PgUp PgDn scroll   End follow   c copy text",
         ),
         Panel::Board => ("Swarm board", "PgUp PgDn scroll   Tab tasks"),
         Panel::Todos => ("Tasks", "PgUp PgDn scroll   Tab agents"),
@@ -444,6 +481,12 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         ),
         _ => return,
     };
+    let pending = if ui.panel == Panel::Question && ui.inputs.len() > 1 {
+        format!(" · +{} waiting", ui.inputs.len() - 1)
+    } else {
+        String::new()
+    };
+    let name = format!("{name}{pending}");
     if narrow {
         f.render_widget(
             Line::from(format!(" {name}  {}", ui.query)).fg(MINT).bold(),
@@ -457,7 +500,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 " j/k scroll · Enter choose · Esc"
             }
             Panel::Question => " ↑↓ choose · Enter · Esc",
-            Panel::Agents => " j/k agent · space/u scroll · q",
+            Panel::Agents => " j/k agent · c select · q",
             _ => " j/k scroll · a/b/t views · q",
         };
         f.render_widget(hint.fg(MUTED), keys)
@@ -564,9 +607,21 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                     ))
                 })
                 .collect();
-            let [models, errors] =
-                Layout::vertical([Min(1), Length(ui.list.errors.len().min(4) as u16)]).areas(body);
+            let [models, limits, errors] = Layout::vertical([
+                Min(1),
+                Length(if narrow { 3 } else { 1 }),
+                Length(ui.list.errors.len().min(4) as u16),
+            ])
+            .areas(body);
             choices(f, models, options, ui.index);
+            if let Some(c) = ui.list.models.get(ui.index) {
+                f.render_widget(
+                    Paragraph::new(c.limits())
+                        .wrap(Wrap { trim: true })
+                        .fg(MINT),
+                    limits,
+                );
+            }
             f.render_widget(
                 Paragraph::new(clean(&ui.list.errors.join("\n"))).fg(GOLD),
                 errors,
@@ -619,7 +674,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 detail(f, right, lines, &mut ui.scroll)
             }
         }
-        Panel::Board => unreachable!(),
+        Panel::Select | Panel::Board => unreachable!(),
         Panel::Todos => {
             let lines = ui
                 .session
@@ -676,7 +731,17 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
             choices(
                 f,
                 options,
-                p.options.iter().cloned().map(Line::from).collect(),
+                p.options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        Line::from(if p.permission {
+                            o.clone()
+                        } else {
+                            format!("{}  {o}", i + 1)
+                        })
+                    })
+                    .collect(),
                 ui.index,
             );
             if p.permission {
@@ -690,10 +755,10 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
-    pub(super) fn ui() -> Ui {
+    pub(in crate::ui) fn ui() -> Ui {
         let settings = Settings {
             workspace: Workspace::new(".").unwrap(),
             access: Access::Ask,
@@ -703,7 +768,7 @@ mod tests {
         };
         Ui::new(settings, Mode::Chat, None, Catalog::default(), false)
     }
-    pub(super) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
+    pub(in crate::ui) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| {
             if ui.panel == Panel::None {
@@ -884,5 +949,20 @@ mod live_tests {
             assert!(status(&u, w).width() <= usize::from(w));
         }
         u.cancel();
+    }
+    #[tokio::test]
+    async fn control_commands_are_not_prompts_and_busy_paste_stays_a_draft() {
+        let mut u = ui();
+        u.history.push("last coding prompt");
+        for cmd in ["/auto", "/thinking", "/yolo", "/clear", "/quit"] {
+            u.submit(cmd);
+        }
+        u.key(KeyEvent::new(K::Up, Mod::NONE));
+        assert_eq!(u.edit.lines(), ["last coding prompt"]);
+        u.edit = editor("");
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.paste_text("please review\nthis code");
+        u.cancel();
+        assert_eq!(u.edit.lines(), ["please review", "this code"]);
     }
 }

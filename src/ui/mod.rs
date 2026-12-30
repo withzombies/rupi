@@ -1,4 +1,4 @@
-mod activity;
+pub(super) mod activity;
 mod board;
 mod bridge;
 pub(super) mod clipboard;
@@ -6,6 +6,7 @@ mod commands;
 mod compose;
 mod input;
 mod resume;
+mod selection;
 mod view;
 use super::*;
 use bridge::{Bridge, Prompt, Update};
@@ -43,6 +44,7 @@ enum Panel {
     Todos,
     History,
     Sessions,
+    Select,
     Models,
     Question,
     Sandbox,
@@ -81,6 +83,10 @@ struct Ui {
     import: Option<compose::Import>,
     clipboard: clipboard::Clipboard,
     last_answer: String,
+    partial_answer: String,
+    last_error: String,
+    selection: Option<selection::Selection>,
+    scrollback: selection::Scrollback,
     check_model: bool,
     settings: Settings,
     mode: Mode,
@@ -92,6 +98,8 @@ struct Ui {
     saved_sessions: Vec<sessions::Entry>,
     edit: TextArea<'static>,
     history: History,
+    history_loaded: bool,
+    pasted_during_run: bool,
     panel: Panel,
     index: usize,
     scroll: usize,
@@ -123,6 +131,10 @@ impl Ui {
             import: None,
             clipboard: Default::default(),
             last_answer: String::new(),
+            partial_answer: String::new(),
+            last_error: String::new(),
+            selection: None,
+            scrollback: Default::default(),
             check_model: false,
             settings,
             mode,
@@ -134,6 +146,8 @@ impl Ui {
             saved_sessions: vec![],
             edit: editor(""),
             history: History::default(),
+            history_loaded: false,
+            pasted_during_run: false,
             panel: Panel::None,
             index: 0,
             scroll: 0,
@@ -154,7 +168,20 @@ impl Ui {
     fn busy(&self) -> bool {
         self.job.is_some()
     }
+    fn load_history(&mut self) {
+        if !self.history_loaded {
+            self.history_loaded = true;
+            if let Some(log) = &self.journal
+                && let Ok(prompts) = log.prompts()
+            {
+                self.history.older(prompts);
+            }
+        }
+    }
     fn open(&mut self, p: Panel) {
+        if p == Panel::History {
+            self.load_history()
+        }
         self.panel = p;
         self.scroll = 0;
         self.index = 0;
@@ -223,6 +250,9 @@ impl Ui {
             return;
         }
         if let Update::Text(s, thinking) = u {
+            if lead && !thinking {
+                self.partial_answer.push_str(&s);
+            }
             if self
                 .members
                 .get(&who)
@@ -254,7 +284,10 @@ impl Ui {
         self.finish_partial(&who);
         let m = self.members.entry(who.clone()).or_default();
         match u {
-            Update::Swarm(input) => self.commands.swarm = Some(input),
+            Update::Swarm(input) => {
+                self.commands.swarm = Some(input);
+                self.note("  swarm · lead assigning work · b board", LILAC);
+            }
             Update::Text(..) => unreachable!(),
             Update::Start(task) => {
                 if self.active == Mode::Swarm {
@@ -296,6 +329,7 @@ impl Ui {
                 m.state = "working".into();
                 let color = if result.error { Color::LightRed } else { MUTED };
                 if result.error {
+                    self.last_error = clean(&result.content);
                     let action = if result.name == "bash" || m.last_tool.is_empty() {
                         &result.name
                     } else {
@@ -355,6 +389,7 @@ impl Ui {
                 self.log_finish(&result);
                 if let Ok(text) = &result {
                     self.last_answer = clean(text);
+                    self.partial_answer.clear();
                     self.suggest()
                 }
                 self.job = None;
@@ -369,7 +404,10 @@ impl Ui {
                 }
                 match result {
                     Ok(s) if self.active == Mode::Goal => self.note(s, MINT),
-                    Err(e) => self.note(format!("  ! {e:#}"), Color::LightRed),
+                    Err(e) => {
+                        self.last_error = clean(&format!("{e:#}"));
+                        self.note(format!("  ! {e:#}"), Color::LightRed);
+                    }
                     _ => (),
                 }
                 self.pending.push(Line::default());
@@ -415,10 +453,15 @@ impl Ui {
             Arc::new(Bridge(
                 tx.clone(),
                 self.settings.workspace.root().to_path_buf(),
+                self.journal
+                    .as_ref()
+                    .map(|log| log.recorder())
+                    .unwrap_or_default(),
             )),
         );
         self.commands.control = Some(agent.access_channel());
         self.commands.clear_next();
+        self.partial_answer.clear();
         self.history.push(task);
         self.last_prompt = task.into();
         let images = std::mem::take(&mut self.images);
@@ -479,6 +522,9 @@ impl Ui {
         self.images.clear();
         self.commands.clear_next();
         self.last_answer.clear();
+        self.partial_answer.clear();
+        self.last_error.clear();
+        self.scrollback = Default::default();
         self.session = Session::default();
         self.members.clear();
         self.board = Default::default();
@@ -509,6 +555,7 @@ impl Ui {
             return false;
         }
         match cmd {
+            "/select" => self.select_output(),
             "/copy" => {
                 if let Err(e) = self.copy(arg) {
                     self.note(e.to_string(), GOLD)
@@ -517,6 +564,27 @@ impl Ui {
             "/paste" => {
                 if let Err(e) = self.paste() {
                     self.note(e.to_string(), GOLD)
+                }
+            }
+            "/limits" | "/tokens" => {
+                if let Some(c) = &mut self.choice {
+                    if cmd == "/tokens" && !arg.is_empty() {
+                        let Some(n) = arg.parse::<u32>().ok().filter(|&n| n > 0) else {
+                            self.note("Use /tokens followed by a positive number", GOLD);
+                            return false;
+                        };
+                        c.endpoint.set_max_tokens(n);
+                        c.cap_output();
+                        if let Some(entry) =
+                            self.list.models.iter_mut().find(|m| m.label() == c.label())
+                        {
+                            *entry = c.clone();
+                        }
+                    }
+                    let limits = c.limits();
+                    self.note(limits, MINT)
+                } else {
+                    self.note("No model selected", GOLD)
                 }
             }
             "/effort" => {
@@ -683,7 +751,12 @@ impl Ui {
         let value = if cancel {
             None
         } else if !p.permission && !custom.trim().is_empty() {
-            Some(custom)
+            let option = custom
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| p.options.get(i));
+            Some(option.cloned().unwrap_or(custom))
         } else {
             p.options.get(self.index).cloned()
         };
@@ -707,6 +780,14 @@ impl Ui {
     }
     fn key(&mut self, k: KeyEvent) -> Option<String> {
         self.hint.clear();
+        if self.panel == Panel::Select {
+            self.select_key(k);
+            return None;
+        }
+        if std::mem::take(&mut self.pasted_during_run) && k.code == K::Enter {
+            self.hint = "Paste kept as a draft".into();
+            return None;
+        }
         if self.panel == Panel::Import {
             match k.code {
                 K::Enter | K::Char('y') => self.finish_import(true),
@@ -829,6 +910,7 @@ impl Ui {
                 K::Char('t') => self.open(Panel::Todos),
                 K::Char(' ') => self.scroll = self.scroll.saturating_add(5),
                 K::Char('u') => self.scroll = self.scroll.saturating_sub(5),
+                K::Char('c') if self.panel == Panel::Agents => self.select_output(),
                 K::Enter if self.panel == Panel::Models => self.choose(self.index),
                 K::Enter if self.panel == Panel::Sessions => {
                     if let Some(entry) = self.saved_sessions.get(self.index) {
@@ -867,6 +949,7 @@ impl Ui {
                 K::Char('b') => self.open(Panel::Board),
                 K::Char('t') => self.open(Panel::Todos),
                 K::Char('?') => self.open(Panel::Help),
+                K::Char('s') => self.select_output(),
                 _ => (),
             }
             return None;
@@ -903,6 +986,7 @@ impl Ui {
                 return Some(s);
             }
             K::Up if self.edit.cursor().0 == 0 => {
+                self.load_history();
                 self.edit = editor(&self.history.recall(true, self.edit.lines().join("\n")))
             }
             K::Down if self.edit.cursor().0 + 1 == self.edit.lines().len() => {
@@ -1015,6 +1099,7 @@ pub(super) async fn run(
     ui.images = images;
     ui.commands.suggest = suggest;
     let mut submitted = (!first.is_empty()).then_some(first);
+    let mut input_changed = true;
     loop {
         if let Some(s) = submitted.take() {
             if matches!(s.trim(), "/models" | "/model") {
@@ -1026,6 +1111,8 @@ pub(super) async fn run(
                     if let Some(entry) = ui.list.models.iter_mut().find(|m| m.label() == c.label())
                     {
                         entry.endpoint.effort = c.endpoint.effort.or(entry.endpoint.effort);
+                        entry.endpoint.set_max_tokens(c.endpoint.max_tokens);
+                        entry.cap_output();
                     }
                     ui.choice = ui
                         .list
@@ -1048,6 +1135,9 @@ pub(super) async fn run(
             && let Some(c) = &mut ui.choice
         {
             c.check_vision().await;
+            if let Some(entry) = ui.list.models.iter_mut().find(|m| m.label() == c.label()) {
+                *entry = c.clone();
+            }
         }
         while let Ok((who, u)) = ui.rx.try_recv() {
             ui.update(who, u)
@@ -1074,10 +1164,18 @@ pub(super) async fn run(
             } else {
                 format!("Tab › {}", ui.commands.next)
             });
-        screen.draw(&mut ui)?;
-        if !event::poll(Duration::from_millis(if ui.busy() { 50 } else { 500 }))? {
+        // No idle refreshes. Some terminal clients abandon the user's drag
+        // selection on any output, including an unchanged cursor reset.
+        if ui.panel != Panel::Select || input_changed {
+            screen.draw(&mut ui)?;
+        }
+        if (ui.busy() || ui.commands.task.is_some())
+            && !event::poll(Duration::from_millis(if ui.busy() { 50 } else { 200 }))?
+        {
+            input_changed = false;
             continue;
         }
+        input_changed = true;
         match event::read()? {
             event::Event::Key(k) if k.kind != event::KeyEventKind::Release => submitted = ui.key(k),
             event::Event::Paste(s) => ui.paste_text(&s),
