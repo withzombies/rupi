@@ -39,7 +39,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         });
         tools.push(Tool::new(
             "bash",
-            &format!("Run commands, builds and checks in the workspace. Timeout in seconds (default {default}, max {max})."),
+            &format!("Run commands in the workspace. Timeout in seconds (default {default}, max {max}). For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch."),
             json!({"command":string,"timeout":number}),
             &["command"],
         ));

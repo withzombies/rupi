@@ -149,3 +149,38 @@ async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail() -> Result<()> {
+    struct Checks;
+    #[async_trait::async_trait]
+    impl Model for Checks {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            let bash = request
+                .tools
+                .iter()
+                .find(|tool| tool.name == "bash")
+                .unwrap();
+            let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
+            for expected in [
+                "wait for dependencies",
+                "http status",
+                "body",
+                "exit nonzero",
+            ] {
+                assert!(
+                    guidance.contains(expected),
+                    "missing {expected:?} in {guidance}"
+                );
+            }
+            Ok(say("ready"))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.model = Arc::new(Checks);
+    a.access = Access::All;
+    a.run(&mut Session::default(), "test the proxy", Mode::Chat)
+        .await?;
+    Ok(())
+}
