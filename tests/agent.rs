@@ -1343,6 +1343,109 @@ async fn sixteen_workers_exchange_direct_posts_share_code_and_isolate_scratch() 
     }
 }
 
+struct WorkerBudget;
+#[async_trait::async_trait]
+impl Model for WorkerBudget {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "lead" {
+            return Ok(if r.messages.len() == 1 {
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"slow","task":"probe"}]}),
+                )
+            } else if format!("{:?}", r.messages).contains("checks pending") {
+                say("received partial report")
+            } else {
+                call("board", json!({"wait":5}))
+            });
+        }
+        let steps = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        if steps < 3 {
+            return Ok(call("ls", json!({})));
+        }
+        assert!(r.tools.is_empty(), "save the final step for reporting");
+        assert!(r.system.contains("last step"));
+        Ok(say("checks pending"))
+    }
+}
+#[tokio::test]
+async fn a_worker_can_report_partial_progress_before_its_step_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = agent(&dir);
+    a.model = Arc::new(WorkerBudget);
+    a.workers = 1;
+    a.max_steps = 4;
+    let answer = a
+        .run(&mut Session::default(), "probe", Mode::Swarm)
+        .await
+        .unwrap();
+    assert_eq!(answer, "received partial report");
+}
+
+#[derive(Default)]
+struct RetryWorker(std::sync::Mutex<Vec<&'static str>>);
+impl Observer for RetryWorker {
+    fn event(&self, who: &str, event: Event<'_>) {
+        if who == "dev" {
+            let status = match event {
+                Event::Start(_) => "started",
+                Event::WorkerFailed(reason) => {
+                    assert!(reason.contains("offline"));
+                    "failed"
+                }
+                Event::Done => "idle",
+                _ => return,
+            };
+            self.0.lock().unwrap().push(status);
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for RetryWorker {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent == "dev" {
+            if history.contains("first try") {
+                anyhow::bail!("offline");
+            }
+            assert!(history.contains("second try"));
+            return Ok(say("recovered"));
+        }
+        let assign = |task: &str| call("subagent", json!({"tasks":[{"name":"dev","task":task}]}));
+        Ok(if r.messages.len() == 1 {
+            assign("first try")
+        } else if history.contains("Report: recovered") {
+            say("integrated")
+        } else if history.contains("FAILED: offline") && !history.contains("second try") {
+            assign("second try")
+        } else {
+            call("board", json!({"wait":5}))
+        })
+    }
+}
+#[tokio::test]
+async fn lead_recovers_an_idle_worker_after_a_failed_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let team = Arc::new(RetryWorker::default());
+    let mut a = agent(&dir);
+    a.model = team.clone();
+    a.observer = team.clone();
+    a.workers = 1;
+    let answer = a
+        .run(&mut Session::default(), "recover", Mode::Swarm)
+        .await
+        .unwrap();
+    assert_eq!(answer, "integrated");
+    assert_eq!(
+        *team.0.lock().unwrap(),
+        ["started", "failed", "idle", "started", "idle"]
+    );
+}
+
 struct FinalChecks;
 #[async_trait::async_trait]
 impl Model for FinalChecks {

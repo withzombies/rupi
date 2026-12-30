@@ -425,7 +425,11 @@ impl Agent {
                 // Existing projects get one inspection, then delegation. The
                 // lead regains its own coding tools as soon as the team starts.
                 let inspect = inspecting;
-                if inspect {
+                if !run.lead() && remaining == 1 {
+                    // Return useful evidence to the lead even when a worker
+                    // has used its entire implementation budget.
+                    tools.clear();
+                } else if inspect {
                     tools.retain(|tool| {
                         matches!(tool.name.as_str(), "ls" | "read" | "grep" | "find")
                     });
@@ -784,6 +788,11 @@ impl Agent {
             }
         }
     }
+    fn worker_failure(&self, who: &str, error: anyhow::Error) -> String {
+        let reason = format!("{error:#}");
+        self.observer.event(who, Event::WorkerFailed(&reason));
+        format!("FAILED: {reason}")
+    }
     async fn batch(&self, run: &Run<'_>, jobs: Vec<Job>) -> Result<String> {
         ensure!(
             !jobs.is_empty() && jobs.len() <= self.workers,
@@ -829,7 +838,7 @@ impl Agent {
                 let result = self
                     .turn(child, &mut history)
                     .await
-                    .unwrap_or_else(|e| format!("FAILED: {e:#}"));
+                    .unwrap_or_else(|e| self.worker_failure(who, e));
                 self.observer.event(who, Event::Done);
                 let report = format!("[{who}] {result}");
                 let room = budget.saturating_sub(1);

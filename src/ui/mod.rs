@@ -61,7 +61,19 @@ struct Member {
     thinking: bool,
     state: String,
     done: bool,
+    failed: bool,
     estimate: usize,
+}
+impl Member {
+    fn icon(&self) -> &'static str {
+        if self.failed {
+            "!"
+        } else if self.done {
+            "·"
+        } else {
+            "●"
+        }
+    }
 }
 #[derive(Default)]
 struct Meter {
@@ -302,14 +314,27 @@ impl Ui {
                     self.board.assign(&who, &task)
                 }
                 m.done = false;
+                m.failed = false;
                 m.state = "working".into();
                 m.lines.push(Line::from(task.clone()).fg(MINT));
                 self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
             }
+            Update::WorkerFailed(reason) => {
+                m.state = "failed".into();
+                m.failed = true;
+                m.lines.push(Line::from(reason.clone()).fg(Color::LightRed));
+                self.last_error = reason.clone();
+                self.note(
+                    format!("  ! {who} failed · {}", short(&reason, 144)),
+                    Color::LightRed,
+                );
+            }
             Update::Done => {
                 m.done = true;
-                m.state = "done".into();
-                self.note(format!("  ✓ {who}"), MINT)
+                if !m.failed {
+                    m.state = "done".into();
+                    self.note(format!("  ✓ {who}"), MINT)
+                }
             }
             Update::Preparing(name, bytes, added) => {
                 m.state = format!("preparing {name} · {:.1} KiB", bytes as f64 / 1024.0);
@@ -372,6 +397,11 @@ impl Ui {
                 self.note(s, GOLD)
             }
             Update::Post(p) => {
+                if m.failed {
+                    // The worker failure is already visible in scrollback.
+                    self.board.push(p);
+                    return;
+                }
                 let line = Line::from(format!(
                     "  {who} → {}  {}",
                     clean(p.to.as_deref().unwrap_or("all")),

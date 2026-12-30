@@ -26,6 +26,11 @@ impl Agent {
             format!(
                 "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. For coding, assign implementation and runnable tests in the existing project. Keep integration for yourself."
             )
+        } else if !run.lead() && tools.is_empty() {
+            format!(
+                "You are {}, a rupi worker on your last step. Report what changed, checks run, failures and unfinished work to the lead now.",
+                run.who
+            )
         } else if !run.lead() {
             format!(
                 "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
@@ -92,6 +97,7 @@ impl Agent {
         match run.mode {
             Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
+            Mode::Swarm if tools.is_empty() => (),
             Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
             Mode::Swarm if !run.lead() => lines.push("Post interface decisions and blockers to affected peers. Updates arrive automatically. Report as soon as your part is done.".into()),
             _ => (),

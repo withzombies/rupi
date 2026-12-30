@@ -720,7 +720,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
             let items = ui
                 .members
                 .iter()
-                .map(|(name, m)| Line::from(format!("{} {name}", if m.done { "·" } else { "●" })))
+                .map(|(name, m)| Line::from(format!("{} {name}", m.icon())))
                 .collect();
             choices(f, left, items, ui.index);
             if let Some((name, m)) = ui.members.iter().nth(ui.index) {
@@ -861,6 +861,29 @@ pub(super) mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect()
+    }
+    #[test]
+    fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
+        let mut u = ui();
+        u.active = Mode::Swarm;
+        u.update("dev".into(), Update::Start("test".into()));
+        u.update(
+            "dev".into(),
+            Update::WorkerFailed("inference unavailable".into()),
+        );
+        u.update("dev".into(), Update::Done);
+        let text = u
+            .pending
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>();
+        assert!(text.contains("inference unavailable") && !text.contains("✓ dev"));
+        assert_eq!(u.last_error, "inference unavailable");
+        assert!(u.members["dev"].done);
+        u.open(Panel::Board);
+        assert!(render(&mut u, 100, 20).contains("! dev  failed"));
+        u.update("dev".into(), Update::Start("try again".into()));
+        assert!(render(&mut u, 100, 20).contains("● dev  working"));
     }
     #[test]
     fn panels_render_and_switch_at_small_sizes() {

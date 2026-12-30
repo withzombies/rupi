@@ -190,6 +190,9 @@ pub enum Event<'a> {
     Tool(&'a Call),
     Post(&'a Post),
     Start(&'a str),
+    /// A worker could not finish its assignment. A recoverable tool error
+    /// alone never produces this event. Done still closes the assignment.
+    WorkerFailed(&'a str),
     Done,
     /// Persistent mode is checking a completed response before deciding
     /// whether to follow up. Review calls cannot dispatch coding tools.

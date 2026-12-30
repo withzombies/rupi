@@ -321,7 +321,8 @@ impl Observer for Print {
                 clean(&p.message)
             ),
             Event::Start(_) => eprintln!("  · {} started", clean(who)),
-            Event::Done => eprintln!("  · {} done", clean(who)),
+            Event::WorkerFailed(e) => eprintln!("  ! {} failed · {}", clean(who), clean(e)),
+            Event::Done => eprintln!("  · {} idle", clean(who)),
             Event::Review => eprintln!("  · reviewing the result"),
             Event::Next(e) => eprintln!("  · {} next  {}", clean(who), clean(e)),
             Event::Error(e) => eprintln!("  · {} {}", clean(who), clean(e)),

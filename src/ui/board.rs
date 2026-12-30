@@ -254,11 +254,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
             .iter()
             .map(|name| {
                 let state = ui.members.get(name);
-                let icon = if state.is_some_and(|m| !m.done) {
-                    "●"
-                } else {
-                    "·"
-                };
+                let icon = state.map_or("·", Member::icon);
                 let activity = state
                     .map(|m| short(&m.state, 24))
                     .unwrap_or_else(|| "idle".into());

@@ -215,7 +215,7 @@ impl Pool {
             Err(e) => {
                 // Don't replay a failed request with an incomplete tool exchange.
                 history.clear();
-                format!("FAILED: {e:#}")
+                agent.worker_failure(&name, e)
             }
         };
         let cursor = board.posts.lock().unwrap().len();
