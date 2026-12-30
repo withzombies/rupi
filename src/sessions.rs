@@ -1,5 +1,6 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
+mod replay;
 use anyhow::{Context, Result, ensure};
 use rupi::{Event, Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
@@ -382,77 +383,18 @@ impl Journal {
         let file = self.open(&id, false)?;
         let len = file.metadata()?.len();
         let mut reader = BufReader::new(file);
-        let (mut header, mut complete) = self.header(&mut reader)?;
-        let mut waiting = None;
-        let mut state = Session::default();
-        let mut turns = vec![];
+        let (header, mut complete) = self.header(&mut reader)?;
+        let mut replay = replay::Replay::default();
         let mut line = vec![];
         while reader.read_until(b'\n', &mut line)? != 0 {
             if !line.ends_with(b"\n") {
                 break;
             }
             complete += line.len() as u64;
-            match serde_json::from_slice(&line).context("corrupt session record")? {
-                Record::Queue { items } => waiting = items,
-                Record::Prompt {
-                    waiting: remaining,
-                    prompt,
-                    images,
-                    target,
-                    ..
-                } => {
-                    if remaining.is_some() {
-                        waiting = remaining;
-                    }
-                    if let Some(t) = target {
-                        header.target = t;
-                    }
-                    remember_unfinished(&mut state, &turns);
-                    turns.push(Turn {
-                        prompt,
-                        images,
-                        answer: None,
-                        actions: vec![],
-                    });
-                }
-                Record::Action { summary } => turns
-                    .last_mut()
-                    .context("missing session prompt")?
-                    .actions
-                    .push(summary),
-                Record::Complete {
-                    messages,
-                    todos,
-                    posts,
-                    answer,
-                } => {
-                    let t = turns.last_mut().context("missing session prompt")?;
-                    ensure!(t.answer.is_none(), "duplicate session reply");
-                    t.answer = Some(answer);
-                    state.messages.extend(messages.into_iter().map(|m| match m {
-                        Message::UserImages { text, .. } => Message::User(format!(
-                            "{text}\n[{} image(s) omitted on resume]",
-                            t.images
-                        )),
-                        other => other,
-                    }));
-                    state.todos = todos;
-                    if let Some(posts) = posts {
-                        state.posts = posts;
-                    }
-                }
-            }
+            replay.apply(serde_json::from_slice(&line).context("corrupt session record")?)?;
             line.clear();
         }
-        ensure!(!turns.is_empty(), "no prompts in session");
-        remember_unfinished(&mut state, &turns);
-        Ok(Saved {
-            waiting,
-            target: header.target,
-            state,
-            turns,
-            cursor: Cursor { id, len, complete },
-        })
+        replay.finish(header.target, Cursor { id, len, complete })
     }
     pub fn resume(&mut self, saved: Saved) -> Session {
         self.reset();
