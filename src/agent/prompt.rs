@@ -30,9 +30,13 @@ impl Agent {
                 run.who
             )
         } else if run.mode == Mode::Swarm {
+            let more = if has("subagent") {
+                " Reuse idle names via subagent only for unfinished work."
+            } else {
+                " Team at capacity."
+            };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Unblock workers via post. Await reports with board(wait=30). Reuse idle names via subagent ({} concurrent workers max). Own separate work, integrate and verify.",
-                self.workers
+                "You are rupi, the swarm lead. Coordinate first. Share interfaces and unblock workers via post. Do your part yourself. Use board(wait=30) for reports. Personally integrate and verify.{more}"
             )
         } else {
             "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()

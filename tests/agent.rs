@@ -917,3 +917,47 @@ async fn swarm_delegates_first_coordinates_while_busy_and_integrates_after_repor
     );
     assert_eq!(session.posts.len(), 2);
 }
+
+struct FullTeam(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl Model for FullTeam {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent != "lead" {
+            if !history.contains("response was empty") {
+                self.0.notified().await;
+                return Ok(Reply::default());
+            }
+            assert!(!history.contains("Assistant("));
+            return Ok(say("checked"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"review"}]}),
+            ));
+        }
+        if history.contains("Report: checked") {
+            assert!(r.tools.iter().any(|t| t.name == "subagent"));
+            return Ok(say("done"));
+        }
+        assert!(!r.tools.iter().any(|t| t.name == "subagent"));
+        assert!(!r.system.contains("subagent"));
+        assert!(r.tools.iter().any(|t| t.name == "write"));
+        self.0.notify_one();
+        Ok(call("board", json!({"wait":1})))
+    }
+}
+#[tokio::test]
+async fn lead_can_work_at_capacity_and_an_empty_worker_reply_is_recovered() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.access = Access::All;
+    a.model = Arc::new(FullTeam(Default::default()));
+    let s = a
+        .run(&mut Session::default(), "team", Mode::Swarm)
+        .await
+        .unwrap();
+    assert_eq!(s, "done");
+}

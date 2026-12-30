@@ -66,8 +66,11 @@ impl Pool {
     pub fn is_active(&self, name: &str) -> bool {
         self.state.lock().unwrap().active.contains_key(name)
     }
+    pub fn active_count(&self) -> usize {
+        self.state.lock().unwrap().active.len()
+    }
     pub fn active(&self) -> bool {
-        !self.state.lock().unwrap().active.is_empty()
+        self.active_count() > 0
     }
     pub fn status(&self) -> String {
         let state = self.state.lock().unwrap();
@@ -115,7 +118,7 @@ impl Pool {
         drop(state);
         self.launch.notify_one();
         Ok(format!(
-            "Started {}. {} Continue coordinating; use board to wait for updates.",
+            "Started {}. {} Coordinate with post. Do your own assigned work now. Use board(wait=30) for reports, then verify the result yourself.",
             names.join(", "),
             self.status()
         ))

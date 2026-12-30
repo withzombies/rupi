@@ -310,6 +310,7 @@ impl Agent {
             let mut inspections = 0;
             let mut reminded = false;
             let mut retried_length = false;
+            let mut retried_empty = false;
             for step in 0..self.max_steps {
                 if run.mode == Mode::Swarm {
                     let (end, posts) = run.board.read(who, run.cursor);
@@ -350,6 +351,12 @@ impl Agent {
                     let tasks = &mut tools[0].schema["properties"]["tasks"];
                     tasks["minItems"] = json!(self.workers.min(2));
                     tasks["maxItems"] = json!(self.workers);
+                } else if run.mode == Mode::Swarm
+                    && run.lead()
+                    && run.board.pool.active_count() >= self.workers
+                {
+                    // Don't have the model queue duplicate work against a full roster.
+                    tools.retain(|t| t.name != "subagent");
                 }
                 let system = self.prompt(&run, &tools, launching, access);
                 let reply = match sdk::infer(
@@ -374,9 +381,19 @@ impl Agent {
                     }
                     other => other?,
                 };
+                if reply.calls.is_empty() && reply.text.trim().is_empty() {
+                    ensure!(
+                        !retried_empty && step + 1 < self.max_steps,
+                        "empty response from model"
+                    );
+                    retried_empty = true;
+                    self.observer
+                        .event(who, Event::Next("Empty response. Retrying once."));
+                    history.push(Message::User("[rupi] Your response was empty. Return a concrete tool call or a brief final report.".into()));
+                    continue;
+                }
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
-                    ensure!(!reply.text.trim().is_empty(), "empty response from model");
                     if run.lead() && run.mode == Mode::Goal {
                         history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete or blocked.".into()));
                         continue;
