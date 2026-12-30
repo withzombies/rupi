@@ -4,7 +4,7 @@
 
 30 December 2026 · Local source review · 80 features · 54 scripted scenarios
 
-**Since the review** Rupi gained [background shells](../README.md#background-shells) with completion notices, live status and cancellation. The matrix below describes the build tested during the review.
+**Since the review** Rupi gained [background shells](../README.md#background-shells) with completion notices, live status and cancellation. Bash now [runs without a default deadline](sandbox.md#commands-and-deadlines), including for lead and worker commands. The matrix below describes the build tested during the review.
 
 **For the staged async server project, I’d use Rupi to implement and test changes. Its workers can write code in parallel, and the lead waits for their reports before finishing. I’d choose ajent for long investigations, switching models without losing history, or driving a session from another program.**
 

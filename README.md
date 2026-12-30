@@ -102,7 +102,9 @@ These changes reach active workers and pending approvals. For example, switching
 
 Use `--access read|ask|auto|yolo` at startup. The footer and command approvals show whether Bash runs on the host or in the sandbox. Use `/sandbox on` or `/sandbox off` between turns. `/sandbox` shows the current grants. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
 
-**A build taking too long?** The footer shows the latest output and remaining time. `/timeout` lists running commands. `/timeout lead 300` gives the lead's current command five more minutes from now. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
+**Bash has no default timeout.** A long build or test suite can finish without a timer. A stalled command can also wait indefinitely. The agent can request a deadline for a command. Use `--bash-timeout 600` or `/timeout 600` to set a ten-minute default and ceiling for future commands. `/timeout default` removes that setting.
+
+The footer shows the latest output and any active deadline. `/timeout` lists foreground commands. `/timeout lead 300` gives the lead's current command five minutes from now. `/timeout final-review off` removes a running worker’s deadline. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
 
 **Waiting for a reply?** Use `/usage` during or after a turn to see output tokens, context usage, active requests and the last 12 completed requests. **Wait** runs from the start of a request to the first text, thinking or tool argument bytes. It includes local scheduling and network time. **Stream** measures the rest of the request through completion. These timings describe what Rupi observed, and reset at the next turn. A `~` marks an estimate.
 
@@ -195,12 +197,12 @@ Ask Rupi to “run the tests in the background while you review the diff” or t
 | --- | --- |
 | `/jobs` | List running and recent commands with their IDs and status. |
 | `/jobs #1` | Check elapsed time, time left and recent output, or inspect the final result. |
-| `/timeout #1 300` | Give that job five minutes from now. |
+| `/timeout #1 300` | Give that job five minutes from now. Use `/timeout #1 off` to remove its deadline. |
 | `/kill #1` | Stop that job and retain partial output. |
 
 The main agent can start `bash` with `background: true` under the usual approval rules. It can call `shell_status` to list jobs, check an ID or wait up to 120 seconds per call. Rupi shows completion in the terminal and shares the result with the agent at its next step. If idle, Rupi waits for your next prompt before calling the model. **Output from /bg is shared.** Use `!!` for private commands.
 
-Jobs use the current host or sandbox settings and Bash deadline (120 seconds by default). Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. If a model request fails or you stop a turn, its completion notices remain available to the next turn. Each notice appears only once in the terminal. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
+Jobs use the current host or sandbox settings and any configured Bash deadline. The 120-second limit on a status request only controls how long that request waits. The job keeps running. Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. If a model request fails or you stop a turn, its completion notices remain available to the next turn. Each notice appears only once in the terminal. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
 
 ### Search retained shell output
 

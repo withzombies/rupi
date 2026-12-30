@@ -47,17 +47,18 @@ Commands run in the project root. In sandbox mode, each invocation has a cleared
 
 | Control | Effect |
 | --- | --- |
-| `bash` tool's optional `timeout` | Seconds. Omitted or zero uses 120 by default. Positive fractions round up. Model requests are capped at 600 by default. |
+| `bash` tool's optional `timeout` | Omit it or pass zero to use the workspace setting. Commands normally have no deadline. Explicit requests are in seconds, rounded up and capped at 86,400 or your lower limit. |
 | `--bash-timeout 45` or `/timeout 45` | Make 45 seconds both the default and ceiling for future commands, across the team. A model can request a shorter time. |
-| `/timeout default` | Restore the original 120/600 limits. |
+| `/timeout default` or `/timeout off` | Remove the workspace deadline for future commands. |
 | `/timeout` | Show current limits and active command timers. |
 | `/timeout tests 300` | Give the running command owned by `tests` 300 seconds from now. Use `lead` for the coordinator or `you` for your own Bash process. |
+| `/timeout tests off` | Remove the deadline for a running shell. Use `#1` for a background job. |
 | `/kill` or `/kill tests` | Stop one command. Include the name if several are running. |
 | `/stop` | Cancel the agent turn, including workers and foreground agent commands. Use `/kill you` for your own foreground command. |
 | `/bg COMMAND` | Start a [background shell](../README.md#background-shells) under the current settings. A later change to sandbox settings does not affect that process. |
 | `/jobs #1`, `/timeout #1 300`, `/kill #1` | Inspect, adjust or stop a background shell. These jobs survive `/stop` until their deadline or the end of the conversation. |
 
-User-set deadlines accept 1–86,400 seconds. A command approved with a displayed deadline starts with that deadline. The footer shows the command closest to expiry. Open `/agents` for the others. In print mode `-v` reports progress on stderr every ten seconds during a long command.
+With no deadline a command can wait indefinitely. Set a limit for unattended runs and give fuzzers a finite work budget. User-set deadlines accept 1–86,400 seconds. A command approved with a displayed deadline starts with that deadline. The footer shows the command closest to expiry. Open `/agents` for the others. In print mode `-v` reports progress on stderr every ten seconds during a long command.
 
 Rupi stops remaining processes in the command's group when the shell exits, times out or is cancelled. To keep a server running across commands, use `/bg` with the server in the foreground on the host or with macOS sandbox loopback enabled. In the Linux sandbox, run the server and clients together in one command because each command has its own network namespace.
 

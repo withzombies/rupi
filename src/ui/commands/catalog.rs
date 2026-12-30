@@ -87,8 +87,8 @@ const ALWAYS: &[Entry] = &[
     ("/post [@name] text", "Message the running swarm"),
     ("/stop", "Cancel this turn and keep completed edits"),
     (
-        "/timeout [name] N",
-        "Set seconds from now · omit name for the default · no arguments lists timers",
+        "/timeout [name] N|off",
+        "Set seconds from now or remove a timer · omit name for future commands · /timeout lists timers",
     ),
     (
         "/kill [name]",
