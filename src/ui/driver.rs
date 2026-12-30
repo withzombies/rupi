@@ -43,6 +43,17 @@ impl Ui {
         }
     }
 
+    // A key batch belongs to the screen the user saw. Do not drain model
+    // events between keys and send a pending Enter to a new decision.
+    fn buffered_submission(&mut self, pending: &mut VecDeque<event::Event>) -> Option<String> {
+        while let Some(event) = pending.pop_front() {
+            if let Some(draft) = self.input(event) {
+                return Some(draft);
+            }
+        }
+        None
+    }
+
     pub(super) fn input(&mut self, event: event::Event) -> Option<String> {
         match event {
             event::Event::Key(k) if !input::released(&event) => return self.key(k),
@@ -96,8 +107,11 @@ pub(crate) async fn run(
     };
     let mut input_changed = true;
     let mut pending = VecDeque::new();
-    loop {
-        if let Some(s) = submitted.take() {
+    'terminal: loop {
+        while let Some(s) = submitted
+            .take()
+            .or_else(|| ui.buffered_submission(&mut pending))
+        {
             if matches!(s.trim(), "/models" | "/model") {
                 ui.hint = "refreshing models…".into();
                 screen.draw(&mut ui)?;
@@ -105,7 +119,7 @@ pub(crate) async fn run(
                 ui.hint.clear();
             }
             if ui.submit(&s) {
-                break;
+                break 'terminal;
             }
         }
         let refresh = ui.tick().await;
@@ -122,20 +136,17 @@ pub(crate) async fn run(
             ));
         // No idle refreshes. Some terminal clients abandon the user's drag
         // selection on any output, including an unchanged cursor reset.
-        if pending.is_empty() {
-            if ui.panel != Panel::Select || input_changed {
-                screen.draw(&mut ui)?;
-            }
-            if let Some(delay) = refresh
-                && !event::poll(delay)?
-            {
-                input_changed = false;
-                continue;
-            }
-            pending = paste::read_batch()?;
+        if ui.panel != Panel::Select || input_changed {
+            screen.draw(&mut ui)?;
         }
+        if let Some(delay) = refresh
+            && !event::poll(delay)?
+        {
+            input_changed = false;
+            continue;
+        }
+        pending = paste::read_batch()?;
         input_changed = !pending.is_empty();
-        submitted = pending.pop_front().and_then(|event| ui.input(event));
     }
     drop(screen);
     if let Some(id) = ui.journal.as_ref().and_then(sessions::Journal::id) {

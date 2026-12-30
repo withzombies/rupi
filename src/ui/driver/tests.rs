@@ -32,3 +32,31 @@ async fn disconnect_checkpoints_undelivered_input_before_going_idle() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_buffered_enter_cannot_approve_a_plan_before_the_first_render() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/plan write a greeting");
+    let request = model.next(&mut ui).await;
+    let enter = Event::Key(KeyEvent::new(K::Enter, Mod::NONE));
+    let mut buffered = VecDeque::from([enter.clone(), enter.clone()]);
+    request.answer("Write greeting.txt");
+    // The provider finished between reading the keyboard batch and drawing
+    // the next frame. The pending keys belong to the old screen.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !ui.run.as_ref().unwrap().task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(ui.buffered_submission(&mut buffered).is_none());
+    ui.tick().await;
+    assert!(!ui.busy(), "an unseen decision started implementation");
+    assert!(testing::render(&mut ui, 90, 6).contains("Plan ready"));
+    ui.input(enter);
+    let approved = model.next(&mut ui).await;
+    assert!(approved.tools.iter().any(|tool| tool == "write"));
+    approved.answer("implemented");
+    model.finish(&mut ui, "implemented").await;
+    Ok(())
+}
