@@ -46,7 +46,7 @@ A worker checking the board also gets a short recap of its last four direct mess
 
 If an update arrives while a worker uses its last step to report, the lead gets the worker's report and a warning about the unhandled update. When the lead reaches its own last step, the board delivers queued messages and closes to new posts. Send any remaining requests as a new turn.
 
-Press **b** while working or enter `/board`. Narrow terminals show one section at a time.
+Press **b** while working or enter `/board`. On a narrow terminal, the roster, posts and selected message stack vertically. Press **z** to give the message the whole panel.
 
 | Key | Action |
 | --- | --- |
@@ -86,7 +86,7 @@ The first successful `write` or `edit` reserves a file for its author until the 
 
 The lead can integrate a finished worker's changes while others are still busy. Once the author is idle, the lead can `read` the file again and make a targeted `edit`. A successful edit transfers the reservation to the lead. A full `write` stays blocked during the handoff. A new assignment invalidates earlier reads for this purpose.
 
-Shell commands and independent rupi processes have no shared reservation system. Assign separate source files and use distinct build directories or `$TMPDIR`.
+Shell commands and independent rupi processes have no shared reservation system. Assign separate source files and use distinct build directories or `$TMPDIR`. For Rust workspaces, [give each worker its own Cargo target directory](sandbox.md#parallel-cargo-tests).
 
 ## Why this design
 

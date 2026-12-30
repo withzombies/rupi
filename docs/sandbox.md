@@ -42,6 +42,18 @@ User-set deadlines accept 1–86,400 seconds. A command approved with a displaye
 
 Rupi stops remaining processes in the command's group when the shell exits, times out or is cancelled. Run a temporary server, its clients and shutdown in one command. A background helper holding a pipe open won't keep the shell tool waiting after a successful build. On a timeout or individual stop the model receives the reason and partial output. Verbose commands keep the beginning and end of the output so the final diagnostic survives. Completed changes stay on disk.
 
+### Parallel Cargo tests
+
+For a Rust workspace using rustup, start rupi with `--toolchain "$(rustc --print sysroot)"`. Make sure the lockfile is current and any dependencies are available offline. For example, use a project with vendored dependencies. The sandbox's private home starts without a Cargo cache.
+
+Give each worker a package to check. Ask it to run the following inside the Bash tool, substituting its package name.
+
+```sh
+cargo test --locked --offline --target-dir "$TMPDIR/target" -p my_package
+```
+
+Each worker gets a different `$TMPDIR`. This avoids waiting on the same target directory lock. It also means each worker compiles its own copy of shared dependencies. For a large dependency tree, consider one build by the lead after edits finish. To check the whole workspace, the lead can replace `-p my_package` with `--workspace`.
+
 ## What the OS enforces
 
 - **macOS** uses Seatbelt through `/usr/bin/sandbox-exec`. The policy denies by default and adds project paths, scratch directories, system runtimes, standard developer tools and Homebrew. File metadata can remain visible outside grants. Network access is off by default. Signals to processes in the same sandbox let test runners stop their own children.
