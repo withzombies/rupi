@@ -40,6 +40,7 @@ impl std::fmt::Display for PartialAnswer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Mode {
     #[default]
     Chat,

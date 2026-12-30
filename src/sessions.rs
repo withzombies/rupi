@@ -4,6 +4,7 @@ mod index;
 mod replay;
 use crate::activity::Action;
 use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use rupi::{Event, Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -97,6 +98,7 @@ impl Entry {
     }
 }
 pub struct Turn {
+    pub mode: Mode,
     pub prompt: String,
     pub images: usize,
     pub answer: Option<String>,
@@ -521,7 +523,7 @@ impl Journal {
                 waiting,
                 target: Some(target.clone()),
                 prompt: prompt.into(),
-                mode: format!("{mode:?}").to_lowercase(),
+                mode: mode.to_possible_value().unwrap().get_name().to_owned(),
                 images,
             },
         )?;

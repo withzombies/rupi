@@ -150,7 +150,7 @@ impl Ui {
             return;
         }
         if let Some(mut turn) = self.queue.retract() {
-            self.edit = editor(&input::quote_prompt(&turn.draft));
+            self.edit = turn.editable(self.mode);
             self.images = turn.images;
             turn.staged.append(&mut self.staged);
             self.staged = turn.staged;

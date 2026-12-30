@@ -27,6 +27,28 @@ impl Turn {
         Self::with_purpose(draft.into(), Purpose::Prompt(mode))
     }
 
+    // Recovered corrections get an ordinary turn, never an automatic
+    // continuation. Keep the read-only boundary of a planning turn.
+    pub(super) fn correction(draft: &str, active: Mode) -> Self {
+        Self::new(
+            draft,
+            if active == Mode::Plan {
+                Mode::Plan
+            } else {
+                Mode::Chat
+            },
+        )
+    }
+
+    pub(super) fn editable(&self, current: Mode) -> TextArea<'static> {
+        if self.purpose.mode() == Mode::Plan && current != Mode::Plan {
+            // Keep the mode visible even when the entire body is a paste marker.
+            editor(&format!("/plan {}", self.draft))
+        } else {
+            editor(&input::quote_prompt(&self.draft))
+        }
+    }
+
     fn with_purpose(draft: String, purpose: Purpose) -> Self {
         Self {
             draft,
@@ -133,7 +155,7 @@ impl Ui {
         if let Err(e) = self.launch(&mut turn) {
             self.edit = match command {
                 Some(original) => editor(original),
-                None => editor(&input::quote_prompt(&turn.draft)),
+                None => turn.editable(self.mode),
             };
             self.images = turn.images;
             self.staged = turn.staged;

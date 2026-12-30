@@ -325,3 +325,55 @@ async fn a_paused_queue_stays_paused_while_reviewing_and_running_a_plan() -> Res
     assert_eq!(ui.queue.items[0].draft, "leave this one until later");
     Ok(())
 }
+
+#[tokio::test]
+async fn resuming_an_interrupted_plan_keeps_the_recovered_draft_read_only() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    let request = "inspect this\n".repeat(160);
+    ui.submit(&format!("/plan {request}"));
+    let _held = model.next(&mut ui).await;
+    key(&mut ui, K::Esc, Mod::NONE);
+    ui.submit("/restart");
+    assert!(!ui.busy());
+    let draft = ui
+        .input(event::Event::Key(KeyEvent::new(K::Enter, Mod::NONE)))
+        .unwrap();
+    assert!(draft.starts_with("/plan "), "{draft}");
+    ui.submit(&draft);
+    let retried = model.next(&mut ui).await;
+    assert_eq!(retried.users.last().unwrap(), request.trim());
+    assert!(!retried.tools.iter().any(|t| t == "write"));
+    retried.answer("the revised plan");
+    model.finish(&mut ui, "the revised plan").await;
+    assert!(render(&mut ui, 80, 6).contains("Plan ready"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_correction_recovered_from_a_cancelled_plan_cannot_silently_enable_writes() -> Result<()>
+{
+    for recall in [false, true] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.submit("/plan add tests");
+        let _held = model.next(&mut ui).await;
+        ui.paste_text("include integration tests");
+        key(&mut ui, K::Enter, Mod::NONE);
+        key(&mut ui, K::Esc, Mod::NONE);
+        if recall {
+            key(&mut ui, K::Up, Mod::ALT);
+            let draft = ui
+                .input(event::Event::Key(KeyEvent::new(K::Enter, Mod::NONE)))
+                .unwrap();
+            ui.submit(&draft);
+        } else {
+            ui.submit("/queue resume");
+        }
+        let retry = model.next(&mut ui).await;
+        assert_eq!(retry.users.last().unwrap(), "include integration tests");
+        assert!(!retry.tools.iter().any(|t| t == "write"));
+        retry.answer("new plan");
+        model.finish(&mut ui, "new plan").await;
+        assert!(render(&mut ui, 80, 6).contains("Plan ready"));
+    }
+    Ok(())
+}

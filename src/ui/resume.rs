@@ -63,7 +63,8 @@ impl Ui {
                 self.last_prompt = t.prompt.clone();
             } else if i + 1 == len {
                 let latest = t.steering.last().unwrap_or(&t.prompt);
-                self.edit = self.pastes.recall(&input::quote_prompt(&clean(latest)));
+                let draft = self.pastes.fold(clean(latest));
+                self.edit = Turn::new(draft, t.mode).editable(self.mode);
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);

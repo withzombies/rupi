@@ -826,14 +826,9 @@ impl Ui {
                     self.mode = Mode::Chat
                 }
             }
-            "/plan" | "/goal" | "/swarm" | "/persistent" | "/chat" => {
-                let mode = match cmd {
-                    "/plan" => Mode::Plan,
-                    "/goal" => Mode::Goal,
-                    "/swarm" => Mode::Swarm,
-                    "/persistent" => Mode::Persistent,
-                    _ => Mode::Chat,
-                };
+            _ if let Some(name) = cmd.strip_prefix('/')
+                && let Ok(mode) = Mode::from_str(name, false) =>
+            {
                 if arg.is_empty() {
                     self.mode = mode
                 } else {
@@ -1174,7 +1169,7 @@ impl Ui {
                             self.queue.steering.push((
                                 Turn {
                                     staged: std::mem::take(&mut self.staged),
-                                    ..Turn::new(s, Mode::Chat)
+                                    ..Turn::correction(s, self.active)
                                 },
                                 receipt,
                             ));
