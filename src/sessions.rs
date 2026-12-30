@@ -96,6 +96,8 @@ enum Record {
     },
     Action {
         summary: String,
+        #[serde(default)]
+        at: Option<i64>,
     },
     Interrupted {
         steering: Vec<String>,
@@ -149,6 +151,14 @@ impl Turn {
             "[interrupted]"
         })
     }
+}
+
+fn dated_action(summary: &str, at: Option<i64>) -> String {
+    let Some(time) = at.and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok()) else {
+        return summary.to_owned();
+    };
+    let (h, m, s) = time.to_hms();
+    format!("{} {h:02}:{m:02}:{s:02} UTC · {summary}", time.date())
 }
 
 const RECENT_ACTIONS: usize = 16;

@@ -1,5 +1,7 @@
 //! Compact tool summaries for scrollback, plus full diagnostics in the browser.
+mod checks;
 use crate::clean;
+pub(crate) use checks::reported_counts;
 use rupi::{Call, Post, ToolResult};
 use std::path::Path;
 pub(crate) fn short(s: &str, n: usize) -> String {

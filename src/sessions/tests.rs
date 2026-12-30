@@ -323,3 +323,78 @@ async fn shell_paths_follow_the_current_call_even_when_workers_reuse_an_id() -> 
     assert!(summaries[1].contains("denied") && !summaries[1].contains("Added"));
     Ok(())
 }
+
+#[test]
+fn recovery_keeps_test_counts_and_action_time_without_reinterpreting_the_exit_status() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut journal = store(root.path());
+    journal.begin(&target(), "test", Mode::Chat, 0, &Session::default())?;
+    let log = journal.recorder();
+    let call = Call {
+        id: "build".into(),
+        name: "bash".into(),
+        args: serde_json::json!({"command":"run-tests | tail"}),
+    };
+    for (output, expected) in [
+        (
+            "private output\n100% tests passed, 0 tests failed out of 32\n",
+            "CTest reported 32 total, 0 failed",
+        ),
+        (
+            "75% tests passed, 1 tests failed out of 4\n",
+            "CTest reported 4 total, 1 failed",
+        ),
+        (
+            "[  PASSED  ] 11 tests.\n[  SKIPPED ] 1 test, listed below:\n[  SKIPPED ] private.name\n[  FAILED  ] 2 tests, listed below:",
+            "GoogleTest reported 11 passed, 2 failed, 1 skipped",
+        ),
+        (
+            "test result: ok. 21 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+            "Rust tests reported 21 passed, 0 failed, 2 ignored",
+        ),
+        ("No tests were found!!!", "CTest reported no tests"),
+    ] {
+        log.observe("lead", &Event::Tool(&call))?;
+        let result = ToolResult::from_call(&call, Ok(output.into()));
+        let recap = log
+            .observe("lead", &Event::Result(&result))?
+            .unwrap_or_default();
+        assert!(recap.contains(expected), "{output:?} => {recap:?}");
+        assert_eq!(result.content, output);
+        let saved = journal.load("latest")?;
+        let action = saved.turns[0].actions.last().unwrap();
+        assert!(
+            action.contains("exit 0") && action.contains(expected) && action.contains(" UTC"),
+            "{action}"
+        );
+        assert!(!action.contains("private"));
+    }
+    let live = journal.interrupt();
+    let saved = journal.load("latest")?;
+    assert_eq!(live, saved.turns[0].actions);
+    let Some(Message::Assistant(recovery)) = saved.state.messages.last() else {
+        panic!()
+    };
+    assert!(
+        recovery.text.contains("32 total, 0 failed")
+            && recovery.text.contains("Check the current files")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_legacy_action_without_a_clock_or_test_summary_stays_faithful() -> Result<()> {
+    let mut replay = replay::Replay::default();
+    replay.apply(serde_json::from_str(
+        r#"{"type":"prompt","mode":"chat","images":0,"prompt":"test"}"#,
+    )?)?;
+    replay.apply(serde_json::from_str(
+        r#"{"type":"action","summary":"lead · bash · exit 0"}"#,
+    )?)?;
+    assert_eq!(
+        replay.unfinished().unwrap().actions,
+        ["lead · bash · exit 0"]
+    );
+    Ok(())
+}

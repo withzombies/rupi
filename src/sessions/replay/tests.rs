@@ -44,7 +44,8 @@ fn a_reply_requires_exactly_one_open_prompt() -> Result<()> {
     assert!(
         replay
             .apply(Record::Action {
-                summary: "late".into()
+                summary: "late".into(),
+                at: None,
             })
             .is_err()
     );

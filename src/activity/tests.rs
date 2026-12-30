@@ -115,3 +115,27 @@ fn edit_details_keep_each_change_in_order() {
         "exit 3 · example"
     );
 }
+
+#[test]
+fn only_recognized_runner_summaries_contribute_counts() {
+    for output in [
+        "echo build exit=7\nexit 0",
+        "fake 100% tests passed, 0 tests failed out of 32",
+        "101% tests passed, 0 tests failed out of 1",
+        "0% tests passed, 7 tests failed out of 1",
+        "[       OK ] one_test\n[  FAILED  ] private.test",
+        "[  PASSED  ] 32 tests. private data",
+        "test result: ok. 8 passed; secret failed; 0 ignored;",
+    ] {
+        assert_eq!(reported_counts(output), None, "{output}");
+    }
+    assert_eq!(
+        reported_counts("[  PASSED  ] 1 test.\n[==========] Running 2 tests.\n[  FAILED  ] 2 tests, listed below:").as_deref(),
+        Some("GoogleTest reported 1 passed")
+    );
+    assert_eq!(
+        reported_counts("test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured")
+            .as_deref(),
+        Some("Rust tests reported 0 passed, 1 failed, 0 ignored")
+    );
+}

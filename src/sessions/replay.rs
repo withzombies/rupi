@@ -45,7 +45,9 @@ impl Replay {
                 });
             }
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
-            Record::Action { summary } => self.open_turn()?.actions.push(summary),
+            Record::Action { summary, at } => {
+                self.open_turn()?.actions.push(dated_action(&summary, at))
+            }
             Record::Complete {
                 steering,
                 kind,

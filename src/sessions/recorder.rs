@@ -2,7 +2,10 @@
 //! call discards its baseline and observed paths together. A recorder never
 //! keeps a cancelled turn's journal locked across an await.
 use super::{Journal, Progress, RECENT_ACTIONS, Record};
-use crate::{activity::Action, changes::ShellSnapshot};
+use crate::{
+    activity::{self, Action},
+    changes::ShellSnapshot,
+};
 use anyhow::Result;
 use rupi::{Call, Event, ShellPhase};
 use std::{
@@ -84,7 +87,7 @@ impl Recorder {
                     .insert((who.into(), c.id.clone()), active);
             }
             Event::Result(r) => {
-                let Some(active) = self
+                let Some(mut active) = self
                     .calls
                     .lock()
                     .unwrap()
@@ -92,6 +95,15 @@ impl Recorder {
                 else {
                     return Ok(None);
                 };
+                if r.name == "bash"
+                    && !active.action.background()
+                    && let Some(counts) = activity::reported_counts(&r.content)
+                {
+                    active.recap = Some(match active.recap {
+                        Some(paths) => format!("{counts} · {paths}"),
+                        None => counts,
+                    });
+                }
                 if let Some(log) = self.log.upgrade()
                     && let Some(mut summary) = active.action.finish(who, r)
                 {
@@ -117,7 +129,8 @@ impl Progress {
         if self.recent.len() == RECENT_ACTIONS {
             self.recent.remove(0);
         }
-        self.recent.push(summary.clone());
-        self.checkpoint(&Record::Action { summary })
+        let at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
+        self.recent.push(super::dated_action(&summary, at));
+        self.checkpoint(&Record::Action { summary, at })
     }
 }
