@@ -93,6 +93,9 @@ impl Agent {
         }
         if has("write") {
             lines.push("Inspect with read, grep, find and ls. Start early. Prefer write for new files and edit for changes.".into());
+            if run.lead() {
+                lines.push("For moved or renamed code, check references in build files, tests, AGENTS.md and README.md before finishing.".into());
+            }
         } else if has("read") && !stage.launching() {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }

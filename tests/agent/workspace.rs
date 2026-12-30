@@ -121,27 +121,22 @@ async fn project_docs_are_shared_per_turn_and_never_accumulate_in_sessions() -> 
 
 #[tokio::test]
 async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
-    struct Plan;
-    #[async_trait::async_trait]
-    impl Model for Plan {
-        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
-            if let Some(Message::Results(results)) = r.messages.last() {
-                assert!(!results[0].error);
-                assert!(results[0].content.contains("preexisting"));
-                return Ok(say("inspected"));
-            }
-            let has = |name: &str| r.tools.iter().any(|t| t.name == name);
-            assert!(has("git_status") && has("git_diff"));
-            assert!(!has("bash") && !has("edit") && !has("write"));
-            Ok(call("git_status", json!({})))
-        }
-    }
     let d = tempfile::tempdir()?;
     git2::Repository::init(d.path())?;
     std::fs::write(d.path().join("preexisting"), "existing edit")?;
     let mut a = agent(&d);
     a.access = Access::All;
-    a.model = Arc::new(Plan);
+    a.model = respond(|r| {
+        if let Some(Message::Results(results)) = r.messages.last() {
+            assert!(!results[0].error);
+            assert!(results[0].content.contains("preexisting"));
+            return Ok(say("inspected"));
+        }
+        let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+        assert!(has("git_status") && has("git_diff"));
+        assert!(!has("bash") && !has("edit") && !has("write"));
+        Ok(call("git_status", json!({})))
+    });
     assert_eq!(
         a.run(&mut Session::default(), "plan changes", Mode::Plan)
             .await?,
@@ -152,37 +147,32 @@ async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
 
 #[tokio::test]
 async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail() -> Result<()> {
-    struct Checks;
-    #[async_trait::async_trait]
-    impl Model for Checks {
-        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
-            let bash = request
-                .tools
-                .iter()
-                .find(|tool| tool.name == "bash")
-                .unwrap();
-            let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
-            for expected in [
-                "wait for dependencies",
-                "http status",
-                "body",
-                "exit nonzero",
-                "set -o pipefail",
-                "trailing echo",
-                "tests discovered",
-                "actually ran",
-            ] {
-                assert!(
-                    guidance.contains(expected),
-                    "missing {expected:?} in {guidance}"
-                );
-            }
-            Ok(say("ready"))
-        }
-    }
     let d = tempfile::tempdir()?;
     let mut a = agent(&d);
-    a.model = Arc::new(Checks);
+    a.model = respond(|request| {
+        let bash = request
+            .tools
+            .iter()
+            .find(|tool| tool.name == "bash")
+            .unwrap();
+        let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
+        for expected in [
+            "wait for dependencies",
+            "http status",
+            "body",
+            "exit nonzero",
+            "set -o pipefail",
+            "trailing echo",
+            "tests discovered",
+            "actually ran",
+        ] {
+            assert!(
+                guidance.contains(expected),
+                "missing {expected:?} in {guidance}"
+            );
+        }
+        Ok(say("ready"))
+    });
     a.access = Access::All;
     a.run(&mut Session::default(), "test the proxy", Mode::Chat)
         .await?;
@@ -192,37 +182,6 @@ async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail(
 #[tokio::test]
 async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_separate() -> Result<()>
 {
-    struct Index;
-    #[async_trait::async_trait]
-    impl Model for Index {
-        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
-            let second_turn = request
-                .messages
-                .iter()
-                .any(|m| matches!(m, Message::User(t) if t == "check again"));
-            let starting = request.messages.len() == 1;
-            let bash = request.tools.iter().find(|t| t.name == "bash").unwrap();
-            let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
-            assert_eq!(
-                request.system.contains("Already staged at turn start"),
-                !second_turn,
-                "{}",
-                request.system
-            );
-            assert!(!request.system.contains("pre-existing text"));
-            for rule in ["requested hunks", "same file", "report commit scope"] {
-                assert!(guidance.contains(rule), "missing {rule} in {guidance}");
-            }
-            if starting {
-                return Ok(call("git_diff", json!({"staged":true})));
-            }
-            if let Some(Message::Results(results)) = request.messages.last() {
-                assert!(results[0].content.contains("pre-existing text"));
-                assert!(!results[0].content.contains("unstaged text"));
-            }
-            Ok(say("checked"))
-        }
-    }
     let dir = tempfile::tempdir()?;
     let repo = git2::Repository::init(dir.path())?;
     let file = dir.path().join("file.txt");
@@ -233,7 +192,33 @@ async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_sep
     std::fs::write(&file, "unstaged text\n")?;
     let mut a = agent(&dir);
     a.access = Access::All;
-    a.model = Arc::new(Index);
+    a.model = respond(|request| {
+        let second_turn = request
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::User(t) if t == "check again"));
+        let starting = request.messages.len() == 1;
+        let bash = request.tools.iter().find(|t| t.name == "bash").unwrap();
+        let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
+        assert_eq!(
+            request.system.contains("Already staged at turn start"),
+            !second_turn,
+            "{}",
+            request.system
+        );
+        assert!(!request.system.contains("pre-existing text"));
+        for rule in ["requested hunks", "same file", "report commit scope"] {
+            assert!(guidance.contains(rule), "missing {rule} in {guidance}");
+        }
+        if starting {
+            return Ok(call("git_diff", json!({"staged":true})));
+        }
+        if let Some(Message::Results(results)) = request.messages.last() {
+            assert!(results[0].content.contains("pre-existing text"));
+            assert!(!results[0].content.contains("unstaged text"));
+        }
+        Ok(say("checked"))
+    });
     let mut session = Session::default();
     a.run(&mut session, "test and commit it", Mode::Chat)
         .await?;
@@ -242,5 +227,49 @@ async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_sep
     index.clear()?;
     index.write()?;
     a.run(&mut session, "check again", Mode::Chat).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refactor_checks_moved_references_and_observes_grants() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let grants = tempfile::tempdir()?;
+    let read = grants.path().join("reference");
+    let write = grants.path().join("scratch");
+    let file = grants.path().join("config");
+    std::fs::create_dir(&read)?;
+    std::fs::create_dir(&write)?;
+    std::fs::write(&file, "sensitive contents")?;
+    std::fs::write(project.path().join("AGENTS.md"), "Parser in original.cpp")?;
+    let mut a = agent(&project);
+    a.access = Access::Write;
+    a.workspace.grant_read(&read)?;
+    a.workspace.grant(&write)?;
+    a.workspace.grant_read_file(&file)?;
+    a.model = respond(move |r| {
+        for (label, path) in [
+            ("Extra read-only directory", &read),
+            ("Extra writable directory", &write),
+            ("Read-only file", &file),
+        ] {
+            let expected = format!("{label}: {}", path.canonicalize()?.display());
+            assert!(
+                r.system.contains(&expected),
+                "missing {expected} in {}",
+                r.system
+            );
+        }
+        assert!(!r.system.contains("sensitive contents"));
+        for phrase in ["moved or renamed", "AGENTS.md", "README.md", "build files"] {
+            assert!(
+                r.system.contains(phrase),
+                "missing {phrase} in {}",
+                r.system
+            );
+        }
+        Ok(say("reviewed"))
+    });
+    a.run(&mut Session::default(), "move the parser", Mode::Chat)
+        .await?;
     Ok(())
 }

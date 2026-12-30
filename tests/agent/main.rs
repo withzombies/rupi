@@ -15,6 +15,22 @@ fn batch_reports(messages: &[Message]) -> String {
         .join("\n")
 }
 
+/// Keep deterministic request/response tests next to their assertions. Tests
+/// that need to suspend or coordinate providers implement Model directly.
+fn respond(f: impl Fn(Request<'_>) -> Result<Reply> + Send + Sync + 'static) -> Arc<dyn Model> {
+    struct Responder<F>(F);
+    #[async_trait::async_trait]
+    impl<F> Model for Responder<F>
+    where
+        F: Fn(Request<'_>) -> Result<Reply> + Send + Sync,
+    {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            (self.0)(request)
+        }
+    }
+    Arc::new(Responder(f))
+}
+
 struct Fake(tokio::sync::Barrier);
 fn call(name: &str, args: Value) -> Reply {
     Reply {
