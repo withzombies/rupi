@@ -1,0 +1,30 @@
+#!/bin/sh
+# Package only a native binary that identifies itself with the requested tag.
+set -eu
+tag=${1:?Usage: scripts/package vX.Y.Z [binary]}
+binary=${2:-target/release/rupi}
+version=$("$binary" --version)
+if [ "v${version#rupi }" != "$tag" ]; then
+    echo "Tag $tag does not match $version" >&2
+    exit 1
+fi
+case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=macos ;;
+    *) exit 1 ;;
+esac
+case "$(uname -m)" in
+    aarch64|arm64) arch=arm64 ;;
+    x86_64) arch=x86_64 ;;
+    *) exit 1 ;;
+esac
+name=rupi-$tag-$os-$arch
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/$name" dist
+cp "$binary" "$stage/$name/rupi"
+cp LICENSE README.md "$stage/$name/"
+COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+mkdir "$stage/check"
+tar -xzf "dist/$name.tar.gz" -C "$stage/check"
+"$stage/check/$name/rupi" --help >/dev/null

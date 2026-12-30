@@ -49,4 +49,4 @@ For agent tests that can answer a request immediately, use [`respond`](../tests/
 
 Use a paused Tokio clock for elapsed-time decisions. Keep process supervision tests on real shells in temporary workspaces. For request encoding and stream handling, the [HTTP fixture](../tests/http/fixture.rs) records the actual headers and JSON received over loopback.
 
-Before merging, run the [feature matrix](../README.md#testing). Live provider checks are optional and documented separately in [model evaluation](evaluation.md).
+Before merging, run the [feature matrix](guide.md#testing). Live provider checks are optional and documented separately in [model evaluation](evaluation.md).

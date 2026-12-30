@@ -1,6 +1,6 @@
 # Evaluating a local model
 
-Start with the [live tests](../README.md#testing). They check file ownership, concurrency, direct messages, review decisions and program behavior on disposable projects. The regular test suite uses deterministic models to exercise cancellation, permissions, worker errors and late board messages.
+Start with the [live tests](guide.md#testing). They check file ownership, concurrency, direct messages, review decisions and program behavior on disposable projects. The regular test suite uses deterministic models to exercise cancellation, permissions, worker errors and late board messages.
 
 ## Check the modes in one conversation
 

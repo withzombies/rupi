@@ -30,7 +30,7 @@ Three scripted terminal runs checked [queued messages](../src/ui/queue/tests.rs)
 
 ## Boundaries
 
-- [Waiting prompts](../README.md#terminal-and-rex) stay in memory by default. With `/queue save on`, text-only turns recover paused.
-- [Context use](../README.md#managing-a-long-conversation) is an estimate. Compaction uses bounded local excerpts and can omit details. Undo restores the full history.
-- [Project documents](../README.md#project-instructions) come from the workspace root. Full mode has a 256 KiB limit per file. Use `/scope repo` to inherit instructions and Git reads from the nearest repository.
-- [Script outcomes](../README.md#script-outcomes) track failures by ID, agent, tool and arguments. A successful matching retry resolves the failure. Inspect the JSON events when a script needs stronger evidence.
+- [Waiting prompts](guide.md#terminal-and-rex) stay in memory by default. With `/queue save on`, text-only turns recover paused.
+- [Context use](guide.md#managing-a-long-conversation) is an estimate. Compaction uses bounded local excerpts and can omit details. Undo restores the full history.
+- [Project documents](guide.md#project-instructions) come from the workspace root. Full mode has a 256 KiB limit per file. Use `/scope repo` to inherit instructions and Git reads from the nearest repository.
+- [Script outcomes](guide.md#script-outcomes) track failures by ID, agent, tool and arguments. A successful matching retry resolves the failure. Inspect the JSON events when a script needs stronger evidence.

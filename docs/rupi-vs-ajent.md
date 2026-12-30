@@ -4,7 +4,7 @@
 
 30 December 2026 · Local source review · 80 features · 54 scripted scenarios
 
-**Since the review** Rupi gained [background shells](../README.md#background-shells) with completion notices, live status and cancellation. Bash now [runs without a default deadline](sandbox.md#commands-and-deadlines), including for lead and worker commands. The matrix below describes the build tested during the review.
+**Since the review** Rupi gained [background shells](guide.md#background-shells) with completion notices, live status and cancellation. Bash now [runs without a default deadline](sandbox.md#commands-and-deadlines), including for lead and worker commands. The matrix below describes the build tested during the review.
 
 **For the staged async server project, I’d use Rupi to implement and test changes. Its workers can write code in parallel, and the lead waits for their reports before finishing. I’d choose ajent for long investigations, switching models without losing history, or driving a session from another program.**
 
@@ -12,7 +12,7 @@ The first capability I’d bring to Rupi is context accounting and recovery. A l
 
 ## What the Rupi footer means
 
-In ordinary chat, Rupi calls the primary agent lead even when it works alone. In a footer such as yolo host web, those labels describe authorization, Bash execution and search. The `web` badge means [search is available](../README.md#web-search). Look for a `web_search` tool call to see when the agent uses it. The 0/2 tasks counter is a checklist. Only a coordinated run shows swarm. Chat can launch background workers and receive each result directly.
+In ordinary chat, Rupi calls the primary agent lead even when it works alone. In a footer such as yolo host web, those labels describe authorization, Bash execution and search. The `web` badge means [search is available](guide.md#web-search). Look for a `web_search` tool call to see when the agent uses it. The 0/2 tasks counter is a checklist. Only a coordinated run shows swarm. Chat can launch background workers and receive each result directly.
 
 The lead can use `update_plan` to track work in any mode. **Alt-T** or `/todo` opens the checklist. The separate `/plan` mode disables agent file changes and Bash calls. A plain launch defaults to chat. A bare `/swarm` makes that mode stick, `/swarm TASK` runs it once, and `/chat` returns to chat.
 
@@ -28,7 +28,7 @@ In Rupi’s main editor, `Alt-Up` retrieves the newest waiting turn into an empt
 
 In persistent mode, Tab lets the lead finish its current answer and tools. Rupi skips the next automatic review or cancels a review already in progress. The queued messages run as separate chat turns. Starting with `--persistent` or a bare `/persistent` keeps persistence selected for the next manual prompt. Recalling the last waiting item before the answer restores normal review.
 
-Use `/queue` to check the mode of each waiting turn. After a one-off `/swarm TASK` from Chat, a queued prompt runs in Chat. If you recall `/persistent TASK` with Up and press Tab, the whole line goes to the model as text. To start Persistent mode, type the command in the live command line and press Enter once Rupi is idle. See [waiting prompts and recovery](../README.md#terminal-and-rex) for editing, pausing and saving the queue.
+Use `/queue` to check the mode of each waiting turn. After a one-off `/swarm TASK` from Chat, a queued prompt runs in Chat. If you recall `/persistent TASK` with Up and press Tab, the whole line goes to the model as text. To start Persistent mode, type the command in the live command line and press Enter once Rupi is idle. See [waiting prompts and recovery](guide.md#terminal-and-rex) for editing, pausing and saving the queue.
 
 Run `!git status` to share the result with your next message. Use `!!git status` to keep it in the terminal. Both run immediately without a model request. Your current host or sandbox choice still applies.
 

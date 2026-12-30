@@ -39,7 +39,7 @@ Host Bash uses the existing Git config and inherits any SSH agent connection. Sa
 
 Rupi encourages the model to use `write` and `edit`. An authorized Bash command runs as submitted, including redirections, heredocs and in-place edits. Bash can change files without a separate diff or a worker reservation.
 
-Commands you submit in the [interactive editor](../README.md#run-your-own-commands) run directly. Use `!cmd` to share the result with your next message and `!!cmd` to keep it in the terminal. Private output can remain in terminal scrollback. Both forms use the current sandbox policy, independently of model permissions.
+Commands you submit in the [interactive editor](guide.md#run-your-own-commands) run directly. Use `!cmd` to share the result with your next message and `!!cmd` to keep it in the terminal. Private output can remain in terminal scrollback. Both forms use the current sandbox policy, independently of model permissions.
 
 ## Commands and deadlines
 
@@ -55,7 +55,7 @@ Commands run in the project root. In sandbox mode, each invocation has a cleared
 | `/timeout tests off` | Remove the deadline for a running shell. Use `#1` for a background job. |
 | `/kill` or `/kill tests` | Stop one command. Include the name if several are running. |
 | `/stop` | Cancel the agent turn, including workers and foreground agent commands. Use `/kill you` for your own foreground command. |
-| `/bg COMMAND` | Start a [background shell](../README.md#background-shells) under the current settings. A later change to sandbox settings does not affect that process. |
+| `/bg COMMAND` | Start a [background shell](guide.md#background-shells) under the current settings. A later change to sandbox settings does not affect that process. |
 | `/jobs #1`, `/timeout #1 300`, `/kill #1` | Inspect, adjust or stop a background shell. These jobs survive `/stop` until their deadline or the end of the conversation. |
 
 With no deadline a command can wait indefinitely. Set a limit for unattended runs and give fuzzers a finite work budget. User-set deadlines accept 1–86,400 seconds. A command approved with a displayed deadline starts with that deadline. The footer shows the command closest to expiry. Open `/agents` for the others. In print mode `-v` reports progress on stderr every ten seconds during a long command.
