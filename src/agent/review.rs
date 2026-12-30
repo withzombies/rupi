@@ -2,20 +2,6 @@
 //! review must never replay the work it was reviewing.
 use super::*;
 
-/// The lead answered but persistent review could not reach a decision.
-/// Downcast the run error to this type to retrieve the unreviewed answer.
-/// The session retains it along with the completed tool exchanges.
-#[derive(Debug)]
-pub struct ReviewFailed {
-    pub answer: String,
-}
-
-impl std::fmt::Display for ReviewFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("persistent review failed")
-    }
-}
-
 pub(super) enum Decision {
     Recommend { action: String, reason: String },
     Stop(String),

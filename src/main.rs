@@ -240,7 +240,7 @@ fn turn_answer(result: &Result<String>) -> Option<&str> {
     match result {
         Ok(answer) => Some(answer),
         Err(err) => err
-            .downcast_ref::<ReviewFailed>()
+            .downcast_ref::<PartialAnswer>()
             .map(|e| e.answer.as_str()),
     }
 }

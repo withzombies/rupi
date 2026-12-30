@@ -9,7 +9,6 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use futures_util::{StreamExt, future::BoxFuture, stream};
-pub use review::ReviewFailed;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -23,6 +22,21 @@ use std::{
 };
 pub use swarm::SwarmInput;
 const LAUNCH: &str = "Launch the team first. Call subagent once with independent named tasks.";
+
+/// A persistent review or final swarm report failed after work finished.
+/// Downcast the run error to access the partial answer. The session keeps
+/// the same answer and completed tool exchanges for a follow-up.
+#[derive(Debug)]
+pub struct PartialAnswer {
+    pub answer: String,
+    reason: &'static str,
+}
+
+impl std::fmt::Display for PartialAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -59,6 +73,7 @@ pub struct Agent {
 #[derive(Default)]
 struct Board {
     pool: swarm::Pool,
+    progress: Mutex<swarm::Progress>,
     inbox: Arc<swarm::Inbox>,
     todos: Mutex<Vec<Todo>>,
     posts: Mutex<Vec<Post>>,
@@ -329,7 +344,7 @@ impl Agent {
         if mode == Mode::Swarm {
             session.posts = board.posts.into_inner().unwrap()
         }
-        if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<ReviewFailed>()) {
+        if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<PartialAnswer>()) {
             session.messages = history
         }
         result
@@ -492,12 +507,15 @@ impl Agent {
                     pool: &run.board.pool,
                     observer: &*self.observer,
                 };
-                let report = if tools.is_empty() {
+                let final_swarm_report = integrating && remaining == 1;
+                let report = if final_swarm_report {
+                    run.board.progress.lock().unwrap().report_input(history)
+                } else if tools.is_empty() {
                     run.progress.as_ref().and_then(|p| p.report_input(history))
                 } else {
                     None
                 };
-                let mut reply = match sdk::infer(
+                let result = sdk::infer(
                     &*self.model,
                     &events,
                     who,
@@ -506,8 +524,9 @@ impl Agent {
                     &tools,
                     options,
                 )
-                .await
-                {
+                .await;
+                let mut reply = match result {
+                    result if final_swarm_report => run.board.final_report(history, result)?,
                     Err(e) if e.is::<sdk::InvalidCall>() && !retried_invalid && remaining > 1 => {
                         retried_invalid = true;
                         self.observer.event(
@@ -601,7 +620,10 @@ impl Agent {
                             if let Some(Message::Assistant(last)) = history.last_mut() {
                                 last.text.clone_from(&answer);
                             }
-                            err.context(ReviewFailed { answer })
+                            err.context(PartialAnswer {
+                                answer,
+                                reason: "persistent review failed",
+                            })
                         })?;
                         let stop = match decision {
                             review::Decision::Recommend { action, reason } => {
@@ -677,6 +699,13 @@ impl Agent {
                         self.observer.event(who, Event::Error(&result.content))
                     }
                     self.observer.event(who, Event::Result(&result));
+                    if run.mode == Mode::Swarm {
+                        run.board
+                            .progress
+                            .lock()
+                            .unwrap()
+                            .record(&self.workspace, call, &result);
+                    }
                     if let Some(progress) = &mut run.progress
                         && let Some(path) = progress.record(&self.workspace, call, &result)
                         && run.mode == Mode::Swarm
@@ -857,7 +886,7 @@ impl Agent {
         error: anyhow::Error,
         progress: &swarm::Progress,
     ) -> String {
-        let reason = progress.failure(error);
+        let reason = progress.summary(format!("{error:#}"));
         self.observer.event(who, Event::WorkerFailed(&reason));
         format!("FAILED: {reason}")
     }

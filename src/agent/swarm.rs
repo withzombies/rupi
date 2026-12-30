@@ -77,8 +77,8 @@ impl Progress {
         self.files.push(label.clone());
         (self.files.len() == 1).then_some(label)
     }
-    pub(super) fn failure(&self, error: anyhow::Error) -> String {
-        let mut details = vec![format!("{error:#}")];
+    pub(super) fn summary(&self, heading: String) -> String {
+        let mut details = vec![heading];
         if !self.files.is_empty() {
             details.push(format!(
                 "File changes before failure (up to six): {}",
@@ -157,6 +157,45 @@ impl SwarmInput {
     }
 }
 impl Board {
+    // The roster is idle and the inbox sealed before the last request. A
+    // model can still hallucinate a tool here. Never journal it as executed
+    // or let it erase the work the whole team just finished.
+    pub(super) fn final_report(
+        &self,
+        history: &mut Vec<Message>,
+        reply: Result<Reply>,
+    ) -> Result<Reply> {
+        let cause = match reply {
+            Ok(r) if !r.calls.is_empty() => {
+                anyhow::anyhow!("unexpected tool calls on the final step. None were run")
+            }
+            Ok(r) if r.text.trim().is_empty() => anyhow::anyhow!("empty final report"),
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        let mut answer = self.progress.lock().unwrap().summary(
+            "Swarm incomplete. The lead could not give a final report at the step limit.".into(),
+        );
+        for todo in self
+            .todos
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.status != Status::Completed)
+            .take(6)
+        {
+            answer.push_str(&format!("\nOpen task: {}", brief(&todo.step)));
+        }
+        history.push(Message::Assistant(Reply {
+            text: answer.clone(),
+            ..Default::default()
+        }));
+        Err(cause.context(PartialAnswer {
+            answer,
+            reason: "swarm final report failed",
+        }))
+    }
+
     pub(super) fn input(&self) -> SwarmInput {
         SwarmInput(Arc::downgrade(&self.inbox))
     }

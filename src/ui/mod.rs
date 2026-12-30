@@ -477,6 +477,9 @@ impl Ui {
                 if let Some(text) = answer {
                     self.last_answer = clean(text);
                     self.partial_answer.clear();
+                    if self.active == Mode::Swarm && result.is_err() {
+                        self.note(text, GOLD);
+                    }
                 }
                 if result.is_ok() {
                     self.suggest()

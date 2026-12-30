@@ -1977,6 +1977,88 @@ async fn lead_recovers_an_idle_worker_after_a_failed_inference() {
     );
 }
 
+#[tokio::test]
+async fn a_broken_final_swarm_reply_keeps_real_results_and_drops_the_unrun_call() -> Result<()> {
+    struct NoReport(bool);
+    #[async_trait::async_trait]
+    impl Model for NoReport {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            let calls = r
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::Assistant(_)))
+                .count();
+            if r.agent != "lead" {
+                return Ok(if calls == 0 {
+                    call("write", json!({"path":"lib.cpp","content":"int f();"}))
+                } else {
+                    say("library ready")
+                });
+            }
+            if calls == 0 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"create library"}]}),
+                ));
+            }
+            if calls == 1 {
+                let mut reply = call("write", json!({"path":"app.cpp","content":"int main() {}"}));
+                reply.calls.push(Call {
+                    id: "check".into(),
+                    name: "bash".into(),
+                    args: json!({"command":"test -s app.cpp"}),
+                });
+                reply.calls.push(Call {
+                    id: "task".into(),
+                    name: "update_plan".into(),
+                    args: json!({"plan":[{"step":"link executable","status":"pending"}]}),
+                });
+                return Ok(reply);
+            }
+            assert!(r.tools.is_empty());
+            if self.0 {
+                anyhow::bail!("server closed during final report");
+            }
+            Ok(call("write", json!({"path":"never.cpp","content":"late"})))
+        }
+    }
+    for disconnect in [false, true] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.model = Arc::new(NoReport(disconnect));
+        a.workers = 1;
+        a.access = Access::All;
+        a.max_steps = 3;
+        let mut s = Session::default();
+        let err = a.run(&mut s, "develop", Mode::Swarm).await.unwrap_err();
+        assert!(!d.path().join("never.cpp").exists());
+        assert!(s.posts.iter().any(|p| p.message.contains("library ready")));
+        let Some(Message::Assistant(last)) = s.messages.last() else {
+            panic!("missing handoff after {err:#}")
+        };
+        assert_eq!(
+            err.downcast_ref::<PartialAnswer>().unwrap().answer,
+            last.text
+        );
+        for expected in [
+            "incomplete",
+            "lib.cpp",
+            "app.cpp",
+            "succeeded",
+            "test -s app.cpp",
+            "link executable",
+        ] {
+            assert!(
+                last.text.contains(expected),
+                "{expected} missing from {}",
+                last.text
+            );
+        }
+        assert!(!format!("{:?}", s.messages).contains("never.cpp"));
+    }
+    Ok(())
+}
+
 struct FinalChecks;
 #[async_trait::async_trait]
 impl Model for FinalChecks {
