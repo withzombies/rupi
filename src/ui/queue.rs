@@ -3,52 +3,8 @@
 //! Its contents never enter the active inbox or go through slash dispatch.
 use super::*;
 
-#[derive(Default)]
-pub(super) struct TurnQueue {
-    pub items: VecDeque<QueuedTurn>,
-    pub paused: bool,
-    pub save: bool,
-    pub dirty: bool,
-    pub steering: Vec<(QueuedTurn, tokio::sync::oneshot::Receiver<()>)>,
-    ready: tokio::sync::watch::Sender<bool>,
-}
-
-pub(super) struct QueuedTurn {
-    pub draft: String,
-    pub images: Vec<Image>,
-    pub staged: shell::Staged,
-    pub mode: Mode,
-}
-
-impl TurnQueue {
-    pub fn watch(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.ready.subscribe()
-    }
-
-    fn notify(&mut self) {
-        self.dirty |= self.save;
-        self.ready
-            .send_replace(!self.paused && !self.items.is_empty());
-    }
-
-    pub fn prune(&mut self) {
-        self.steering
-            .retain_mut(|(_, receipt)| receipt.try_recv().is_err());
-    }
-    pub fn recover(&mut self) {
-        for (turn, mut receipt) in self.steering.drain(..).rev() {
-            receipt.close();
-            if receipt.try_recv().is_err() {
-                self.items.push_front(turn);
-            }
-        }
-        self.pause();
-    }
-    pub fn pause(&mut self) {
-        self.paused = !self.items.is_empty();
-        self.notify();
-    }
-}
+mod schedule;
+pub(super) use schedule::{Next, QueuedTurn, TurnQueue};
 
 impl Ui {
     pub(super) fn saved_queue(&self) -> Option<Vec<(String, Mode)>> {
@@ -195,14 +151,13 @@ impl Ui {
         } else {
             self.mode
         };
-        self.queue.items.push_back(QueuedTurn {
+        self.queue.enqueue(QueuedTurn {
             // Freeze literal paste markers before later drafts can reuse them.
             draft: self.pastes.fold(text),
             images: std::mem::take(&mut self.images),
             staged: std::mem::take(&mut self.staged),
             mode,
         });
-        self.queue.notify();
         self.edit = editor("");
         self.can_restore = false;
         self.history.reset();
@@ -231,315 +186,23 @@ impl Ui {
     }
 
     pub(super) fn resume_queued(&mut self) {
-        self.queue.paused = false;
-        self.queue.notify();
+        self.queue.resume();
         self.start_queued();
     }
 
     pub(super) fn start_queued(&mut self) {
-        if self.busy() || self.queue.paused {
+        if self.busy() {
             return;
         }
-        let Some(mut turn) = self.queue.items.pop_front() else {
+        let Some(mut turn) = self.queue.take_ready() else {
             return;
         };
-        self.queue.notify();
         if let Err(err) = self.launch(&turn.draft, turn.mode, &mut turn.images, &mut turn.staged) {
-            self.queue.items.push_front(turn);
-            self.queue.pause();
+            self.queue.rejected(turn);
             self.note(format!("Queue paused · {err:#}"), GOLD);
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn recover_only_unconsumed_steers() {
-        let mut ui = commands::ui_with_model();
-        for text in ["sent", "unsent"] {
-            ui.edit = editor(text);
-            ui.queue_turn();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            if text == "sent" {
-                tx.send(()).unwrap();
-            }
-            ui.queue
-                .steering
-                .push((ui.queue.items.pop_back().unwrap(), rx));
-        }
-        ui.edit = editor("newer");
-        ui.queue.recover();
-        assert!(ui.queue.paused);
-        assert_eq!(ui.queue.items.len(), 1);
-        assert_eq!(ui.queue.items[0].draft, "unsent");
-        assert_eq!(ui.edit.lines(), ["newer"]);
-    }
-    #[tokio::test]
-    async fn edit_and_remove_in_order() {
-        let mut ui = commands::ui_with_model();
-        for text in ["a", "b", "c"] {
-            ui.edit = editor(text);
-            ui.queue_turn();
-        }
-        ui.submit("/queue pause");
-        ui.submit("/queue remove 2");
-        ui.submit("/queue edit 1 first task");
-        assert_eq!(ui.queue.items[0].draft, "first task");
-        assert_eq!(ui.queue.items[1].draft, "c");
-        assert!(!ui.submit("/quit"));
-        assert!(ui.submit("/quit discard"));
-    }
-    #[tokio::test]
-    async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
-        let mut ui = commands::ui_with_model();
-        let d = tempfile::tempdir()?;
-        ui.journal = Some(sessions::Journal::new(
-            d.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
-        ui.start("initial", Mode::Chat);
-        ui.commands.set_live("/queue save on");
-        key(&mut ui, K::Enter, Mod::NONE);
-        assert!(ui.queue.save);
-        for text in ["!echo literal", "/yolo"] {
-            ui.edit = editor(text);
-            ui.queue_turn();
-            ui.sync_queue();
-        }
-        ui.cancel();
-        assert!(ui.submit("/quit"));
-        let saved = ui.journal.as_ref().unwrap().load("latest")?;
-        ui.restore(saved);
-        assert!(ui.queue.paused && !ui.busy() && ui.queue.items.len() == 2);
-        ui.submit("/queue resume");
-        assert_eq!(ui.last_prompt, "!echo literal");
-        assert!(ui.user_shell.is_none());
-        finish(&mut ui, "ok");
-        assert_eq!(ui.last_prompt, "/yolo");
-        assert_eq!(ui.settings.access, Access::Ask);
-        finish(&mut ui, "ok");
-        assert!(
-            ui.journal
-                .as_ref()
-                .unwrap()
-                .load("latest")?
-                .waiting
-                .unwrap()
-                .is_empty()
-        );
-        Ok(())
-    }
-    fn key(ui: &mut Ui, code: K, modifiers: Mod) {
-        assert!(ui.key(KeyEvent::new(code, modifiers)).is_none());
-    }
-
-    fn finish(ui: &mut Ui, answer: &str) {
-        // A synchronous fake completion keeps these tests off the network.
-        ui.job.take().unwrap().abort();
-        let mut session = ui.session.clone();
-        session.messages.push(Message::User(ui.last_prompt.clone()));
-        session.messages.push(Message::Assistant(Reply {
-            text: answer.into(),
-            ..Default::default()
-        }));
-        ui.update("lead".into(), Update::Finished(session, Ok(answer.into())));
-    }
-
-    #[tokio::test]
-    async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Result<()> {
-        let mut ui = commands::ui_with_model();
-        let dir = tempfile::tempdir()?;
-        ui.journal = Some(sessions::Journal::new(
-            dir.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
-        ui.start("initial", Mode::Swarm);
-        ui.commands.suggest = true;
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert!(ui.queue.items.is_empty());
-        let long = format!("{}\n  [pasted 1 lines #123]\n", "test ".repeat(500));
-        ui.paste_text(&long);
-        ui.images.push(Image::new("image/png", b"first")?);
-        key(&mut ui, K::Tab, Mod::NONE);
-        ui.edit = editor("then document it");
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert_eq!(ui.last_prompt, "initial");
-        assert!(view::tests::render(&mut ui, 40, 6).contains("2 queued"));
-        ui.edit = editor("still typing");
-        ui.images.push(Image::new("image/jpeg", b"unsent")?);
-        finish(&mut ui, "integrated");
-        assert_eq!(ui.active, Mode::Chat);
-        assert_eq!(ui.last_prompt, long);
-        assert!(ui.commands.task.is_none());
-        finish(&mut ui, "tested");
-        assert_eq!(ui.last_prompt, "then document it");
-        assert!(ui.commands.task.is_none());
-        ui.commands.suggest = false;
-        finish(&mut ui, "documented");
-        assert!(!ui.busy());
-        assert_eq!(ui.edit.lines(), ["still typing"]);
-        assert_eq!(ui.images[0].media_type(), "image/jpeg");
-        let saved = ui.journal.as_ref().unwrap().load("latest")?;
-        let prompts = saved
-            .turns
-            .iter()
-            .map(|t| (t.prompt.as_str(), t.images))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            prompts,
-            [("initial", 0), (long.as_str(), 1), ("then document it", 0)]
-        );
-        assert!(saved.turns.iter().all(|t| t.answer.is_some()));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
-        let mut ui = commands::ui_with_model();
-        ui.submit("/persistent");
-        ui.submit("initial");
-        let ready = ui.queue.watch();
-        ui.edit = editor("first");
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert!(*ready.borrow());
-        key(&mut ui, K::Up, Mod::ALT);
-        assert!(!*ready.borrow());
-        key(&mut ui, K::Tab, Mod::NONE);
-        ui.edit = editor("second");
-        key(&mut ui, K::Tab, Mod::NONE);
-        finish(&mut ui, "answer");
-        assert_eq!(ui.active, Mode::Chat);
-        assert_eq!(ui.last_prompt, "first");
-        assert!(*ready.borrow());
-        finish(&mut ui, "first response");
-        assert_eq!(ui.active, Mode::Chat);
-        assert_eq!(ui.last_prompt, "second");
-        assert!(!*ready.borrow());
-        finish(&mut ui, "second response");
-        ui.submit("manual");
-        assert_eq!(ui.active, Mode::Persistent);
-        ui.cancel();
-    }
-
-    #[tokio::test]
-    async fn stop_pauses_until_explicit_resume_or_recall() {
-        let mut ui = commands::ui_with_model();
-        ui.mode = Mode::Goal;
-        ui.start("initial", Mode::Goal);
-        for text in ["first", "second"] {
-            ui.edit = editor(text);
-            key(&mut ui, K::Tab, Mod::NONE);
-        }
-        key(&mut ui, K::Esc, Mod::NONE);
-        assert!(ui.queue.paused && !ui.busy());
-        ui.edit = editor("draft");
-        key(&mut ui, K::Up, Mod::ALT);
-        assert_eq!(ui.edit.lines(), ["draft"]);
-        assert_eq!(ui.queue.items.len(), 2);
-        ui.edit = editor("");
-        key(&mut ui, K::Up, Mod::ALT);
-        assert_eq!(ui.edit.lines(), ["second"]);
-        key(&mut ui, K::Down, Mod::ALT);
-        assert_eq!(ui.last_prompt, "first");
-        assert_eq!(ui.active, Mode::Goal);
-        assert_eq!(ui.edit.lines(), ["second"]);
-        assert!(ui.queue.items.is_empty() && ui.busy());
-        ui.cancel();
-    }
-
-    #[tokio::test]
-    async fn automatic_start_preserves_history_navigation_and_its_unsent_draft() {
-        let mut ui = commands::ui_with_model();
-        ui.start("initial", Mode::Chat);
-        ui.edit = editor("next");
-        key(&mut ui, K::Tab, Mod::NONE);
-        ui.edit = editor("unfinished");
-        key(&mut ui, K::Up, Mod::NONE);
-        assert_eq!(ui.edit.lines(), ["initial"]);
-        finish(&mut ui, "done");
-        assert_eq!(ui.edit.lines(), ["initial"]);
-        key(&mut ui, K::Down, Mod::NONE);
-        assert_eq!(ui.edit.lines(), ["next"]);
-        key(&mut ui, K::Down, Mod::NONE);
-        assert_eq!(ui.edit.lines(), ["unfinished"]);
-        ui.cancel();
-    }
-
-    #[tokio::test]
-    async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
-        let mut ui = commands::ui_with_model();
-        ui.start("initial", Mode::Chat);
-        let (answer, mut reply) = tokio::sync::oneshot::channel();
-        ui.update(
-            "lead".into(),
-            Update::Input(Prompt {
-                title: "Run this?".into(),
-                options: vec!["Deny".into(), "Allow once".into()],
-                permission: true,
-                answer,
-            }),
-        );
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert_eq!(ui.index, 1);
-        key(&mut ui, K::BackTab, Mod::SHIFT);
-        assert_eq!(ui.index, 0);
-        assert_eq!(ui.settings.access, Access::Ask);
-        assert!(reply.try_recv().is_err());
-        assert!(ui.queue.items.is_empty());
-        key(&mut ui, K::F(2), Mod::NONE);
-        ui.edit = editor("after approval");
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert!(ui.panel == Panel::Question);
-        assert_eq!(ui.queue.items[0].draft, "after approval");
-        assert!(reply.try_recv().is_err());
-        key(&mut ui, K::Char('n'), Mod::NONE);
-        assert_eq!(reply.try_recv().unwrap(), None);
-        ui.cancel();
-    }
-
-    #[tokio::test]
-    async fn error_and_failed_launch_preserve_queue_and_images() -> Result<()> {
-        let mut ui = view::tests::ui();
-        ui.job = Some(tokio::spawn(std::future::pending()));
-        ui.images.push(Image::new("image/png", b"example")?);
-        key(&mut ui, K::Enter, Mod::NONE);
-        assert_eq!(ui.images.len(), 1);
-        key(&mut ui, K::Tab, Mod::NONE);
-        ui.job.take().unwrap().abort();
-        ui.update(
-            "lead".into(),
-            Update::Finished(Session::default(), Err(anyhow::anyhow!("failed"))),
-        );
-        assert!(ui.queue.paused);
-        key(&mut ui, K::Down, Mod::ALT);
-        assert!(ui.queue.paused && !ui.busy());
-        key(&mut ui, K::Up, Mod::ALT);
-        assert_eq!(ui.images.len(), 1);
-        assert!(ui.queue.items.is_empty() && !ui.queue.paused);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
-        let mut ui = commands::ui_with_model();
-        ui.start("initial", Mode::Chat);
-        ui.open(Panel::Agents);
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert!(ui.panel == Panel::Board);
-        ui.open(Panel::None);
-        ui.commands.set_live("/sto");
-        key(&mut ui, K::Tab, Mod::NONE);
-        assert_eq!(ui.commands.live(), "/stop");
-        assert!(ui.queue.items.is_empty());
-        key(&mut ui, K::Esc, Mod::NONE);
-        ui.edit = editor("/yolo");
-        key(&mut ui, K::Tab, Mod::NONE);
-        finish(&mut ui, "done");
-        assert_eq!(ui.last_prompt, "/yolo");
-        assert_eq!(ui.settings.access, Access::Ask);
-        ui.cancel();
-    }
-}
+mod tests;

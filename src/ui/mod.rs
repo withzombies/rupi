@@ -582,13 +582,10 @@ impl Ui {
                     _ => (),
                 }
                 self.pending.push(Line::default());
-                self.queue.prune();
-                if !success || !self.queue.steering.is_empty() {
-                    self.queue.recover();
-                } else if self.queue.items.is_empty() {
-                    self.suggest();
-                } else {
-                    self.start_queued();
+                match self.queue.finished(success) {
+                    queue::Next::Wait => (),
+                    queue::Next::Suggest => self.suggest(),
+                    queue::Next::Run => self.start_queued(),
                 }
             }
         }
