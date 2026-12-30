@@ -1,136 +1,158 @@
 # rupi
 
-A single-binary Rust coding agent for local, concurrent inference. The main conversation stays in terminal scrollback. A six-line Ratatui prompt shows the active model, permissions, worker activity, task progress and aggregate output rate. Panels open temporarily over the conversation.
-
-## Start
-
-Build on macOS or Linux with current stable Rust. Shell commands require macOS Seatbelt via `/usr/bin/sandbox-exec` or Linux Bubblewrap at `/usr/bin/bwrap` with usable user namespaces. File tools work without a shell launcher.
-
-```sh
-cargo build --release --locked
-./target/release/rupi --models
-./target/release/rupi
-# Optional installation
-cargo install --path . --locked
-```
-
-Run in the project directory you want to grant. Start a tool-capable model server separately. No daemon, downloaded model, configuration file or account is needed by rupi itself.
-
-```sh
-rupi --provider ollama
-rupi --provider superalloy --api anthropic
-rupi --provider ds4 --base-url http://127.0.0.1:8001
-rupi --provider mtplx --ask-key
-rupi --provider openai --ask-key --models
-rupi --provider anthropic --ask-key
-```
-
-### HTTP-only model discovery
-
-Without arguments rupi concurrently requests `GET /v1/models` from loopback ports 8000 and 11434. Superalloy, MTPLX and DS4 share the 8000 preset, so the default label there is `local`. Ollama uses 11434, falls back to `/api/tags` and checks [running models](https://docs.ollama.com/api/ps) via `/api/ps`. Anthropic model lists support pagination.
-
-The HTTP catalog is the sole source of model IDs. Discovery doesn't inspect model files, environment variables, processes, caches, project files or hardware. Loaded models sort first, then provider name and server order. The first model is selected unless you choose one with `-m provider/id`, an unambiguous ID or a displayed number. A model must be advertised even when named explicitly. Use a dedicated inference endpoint or explicitly choose a coding model if a server advertises embeddings too.
-
-```sh
-rupi --endpoint superalloy=http://127.0.0.1:8000 \
-     --endpoint ds4=http://127.0.0.1:8001 \
-     --endpoint ollama=http://127.0.0.1:11434 --models
-```
-
-Repeat those endpoint flags to use the same catalog in a session. Arbitrary names default to OpenAI Chat Completions. `--api anthropic` selects Messages. `--base-url` accepts a server root (adds `/v1`) or a versioned base URL. `--ask-key` prompts privately for one endpoint. For automation, `--key-stdin` reads the first line of stdin for one explicit endpoint. Keys are not saved. Use HTTPS on remote networks.
-
-Streaming is on by default. Use `--no-stream` for servers without SSE support. Output defaults to 8192 tokens, capped by advertised output limits and half the reported context window. `--max-tokens` changes the requested ceiling. Very long sessions may reach the server context limit. Use `/clear` to start fresh.
-
-## Terminal
-
-| Key | Action |
-| --- | --- |
-| F1 or `/help` | Show commands and shortcuts |
-| Up / Down | Recall earlier prompts and restore your draft |
-| Ctrl-R | Search history as you type. Repeat to cycle, Enter restores for editing |
-| Tab / Alt-Enter | Complete a path or command / insert a newline |
-| Shift-Tab | Cycle ask → auto → yolo → plan |
-| Ctrl-T | Show or hide provider-supplied thinking blocks |
-| Alt-A / Alt-B / Alt-T | Browse agents, the swarm board or tasks |
-| Alt-M | Select a model from the current catalog |
-| Esc / Ctrl-C | Close a panel / cancel active inference and shells |
-| Ctrl-D on an empty prompt | Exit |
-
-Inside panels use arrows, Tab, Home, End and Page Up/Down. Slash equivalents include `/agents`, `/board`, `/todo`, `/history`, `/thinking on`, `/models` (refresh), `/model 2`, `/clear` and `/quit`. Switching models clears the conversation. Prompt history, task state and conversations live in memory for this process. Terminal scrollback remains under terminal control.
-
-The rate sums output tokens across the lead, reviewers and workers over elapsed turn time, including waits. A tilde marks an estimate of one token per four bytes while streaming or when usage is missing. Thinking controls display only. It cannot enable reasoning in a model or erase already printed lines.
-
-### Work modes
-
-A bare slash mode persists for subsequent prompts. With a task it applies once. Return with `/chat`.
+A single Rust binary for coding with local models. Run one agent, give independent jobs to writable subagents, or keep a lead working alongside a swarm. The conversation stays in terminal scrollback. A small Ratatui footer shows who's working, what they're doing, and the team's combined output rate.
 
 ```text
-/plan Trace how a request gets retried and propose a change.
-/goal Fix the retry bug and verify the regression test.
-/swarm Split the parser, tests and docs among three workers. Coordinate interfaces.
-/persistent Improve the error messages and keep checking for concrete gaps.
+› /swarm Implement the parser, add regression tests and check the CLI.
+  → subagent  parser, tests
+  ↳ parser  Implement the grammar in src/parser.rs
+  ↳ tests   Cover malformed input in tests/cli.rs
+  parser → tests  Empty input returns ParseError::Empty
+  → bash  cargo test --offline
 ```
 
-- **Plan** removes Bash, write and edit from the lead and workers. Runtime checks reject unexpected calls too.
-- **Goal** continues until the model calls `finish_goal` with a summary, evidence and `complete` or `blocked`. Evidence is model-reported.
-- **Persistent** adds a separate review after each ordinary answer. That review can recommend one next action or stop. The lead automatically acts within the original scope and permissions. Repeated identical advice stops the loop. A malformed review fails closed. Reviews are additional model calls.
-- **Swarm** asks the lead to delegate a batch to named workers. Each has a separate transcript, shares the workspace, and can broadcast or address a peer. New posts arrive between steps. `board` can wait up to 30 seconds. The lead sees all posts and resumes after the batch joins. The board is per run. The browser shows the latest turn's agent activity. No nested worker spawning.
-- **Tasks** use `update_plan` with ordered steps and at most one in progress. **Questions** use `ask_user` with optional choices or a typed answer. Multiple questions queue. Questions and approvals are separate.
+[Getting started](#getting-started) · [Swarm coordination](docs/swarms.md) · [Sandbox and builds](docs/sandbox.md) · [Library](#embed-rupi) · [Testing](#testing)
 
-The lead can also delegate in ordinary chat. `--workers` defaults to 8 per batch. `--max-steps` defaults to 48 model steps per agent per turn. Workers and reviews share the selected endpoint. Cancelling leaves completed edits on disk.
+## Getting started
 
-### Permissions and sandbox
-
-| Command | Behavior |
-| --- | --- |
-| `/read` | File inspection only. Default for print mode |
-| `/ask` | Ask before each file change or shell command. Interactive default |
-| `/auto` | Automatically allow file edits. Bash unavailable |
-| `/yolo` | Also automatically allow sandboxed Bash |
-
-Use `--access read|ask|auto|yolo` at startup. `write` and `all` are also accepted for auto and yolo. Plan overrides write access. Workers inherit the same policy. An interactive approval shows the arguments and defaults to deny.
-
-The current directory is the initial grant. `/sandbox` shows grants, `/sandbox add PATH` grants another directory, and `/sandbox reset` revokes the extra grants for subsequent commands. Startup accepts repeated `--add-dir PATH`. Address extra roots by absolute path. Only the user can change grants. YOLO keeps the sandbox active.
-
-- File tools use directory handles from `cap-std`, reject parent traversal and perform atomic replacement with `cap-tempfile`. The first worker attempting to edit a path reserves it within that batch. Shell commands do not participate in this reservation.
-- Bash runs with a cleared environment, fixed PATH, private temporary HOME and TMPDIR, no shell startup files, and a default 120-second timeout. The launcher denies network access and allows writes within grants and scratch space. System runtimes and utilities are readable. On macOS, metadata is visible outside the grants. The [macOS launcher](https://manp.gs/mac/1/sandbox-exec) is deprecated. On Linux the launcher uses [Bubblewrap](https://github.com/containers/bubblewrap). Launcher errors never fall back to an unrestricted shell.
-- The sandbox limits filesystem access and shell execution. It is not a VM. A grant includes sensitive files and repository metadata inside it. Commands can delete or change granted data. Tools needing personal caches, credentials, compilers outside the system paths or network downloads may fail. Use a dedicated project directory.
-- Model HTTP traffic and optional web searches run in the host application. Only use trusted endpoints. `--web` prompts for an [Exa Search](https://exa.ai/docs/reference/search) key and exposes `web_search` to the lead and workers, including in plan mode. Queries go to Exa and may incur charges. Search is off by default.
-
-### One-shot use
+Build with stable Rust on macOS or Linux. For Bash, macOS needs `/usr/bin/sandbox-exec`. Linux needs `/usr/bin/bwrap` and working user namespaces. File tools work independently of the shell launcher.
 
 ```sh
-rupi -p 'Summarize this repository'
-rupi --plan -p 'Find missing coverage'
-rupi --goal --access auto -p 'Update the README and verify the examples by inspection'
-rupi --swarm --workers 4 --access yolo -v -p 'Implement and test the new parser'
-rupi --persistent --access auto -p 'Review and improve the migration guide'
+cargo install --path . --locked
+cd /path/to/project
+rupi --sandbox-check
+rupi --models
+rupi --provider superalloy
 ```
 
-`-p` prints the final answer on stdout. Piped input also runs once. `-v` reports tool activity on stderr. `--thinking` enables provider thinking display on startup. No interactive question tool is advertised in print mode.
+Start a tool-capable inference server separately. Rupi grants the directory you start in. Pick a project directory that contains only data you want the agent to see. The interactive default asks before changing files or running Bash. You can also build locally with `cargo build --locked` and run `target/debug/rupi`.
 
-## Embed the library
+### Try a task
 
-For a non-coding agent, opt out of the CLI and filesystem harness.
+```text
+/plan Trace the failing test and suggest a fix.
+/goal Fix the failure and prove it with a regression test.
+/swarm Implement the event backend and test it against the existing server.
+/persistent Improve the CLI, then review and act on the next useful improvement.
+```
+
+Choose one mode at a time. Add a task after a mode for a single turn. Enter just the mode to keep using it. `/chat` returns to ordinary conversation. Startup flags include `--plan`, `--goal`, `--swarm` and `--persistent`.
+
+| Mode | What happens |
+| --- | --- |
+| Chat | The lead can delegate a batch of independent tasks and wait for their reports. |
+| Plan | The lead and every worker can inspect files. Execution and edits are disabled. |
+| Goal | The lead continues until it reports completion or a blocker with evidence. Check that evidence before relying on it. |
+| Persistent | A separate review recommends one concrete next action or stops. Rupi carries out recommendations within your existing permissions. Repeated advice ends the loop. |
+| Swarm | The lead launches named workers in the background, coordinates interfaces, does its own work and integrates the results. |
+
+### Drive the swarm
+
+Press **b** during a run for the board, **a** to inspect a worker, **t** for tasks, or **?** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
+
+Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](docs/swarms.md)
+
+### Set permissions, even mid-run
+
+| Command | Permission |
+| --- | --- |
+| `/read` | Inspect files. Default for one-shot requests. |
+| `/ask` | Review a diff or shell command and its deadline. Default in the terminal. |
+| `/auto` | Allow file changes automatically. Bash is unavailable. |
+| `/yolo` | Also allow Bash within the sandbox. |
+
+These changes reach active workers and pending approvals. Plan stays read-only for the active turn. Use `--access read|ask|auto|yolo` at startup. `/sandbox` shows the current grants. The shell runs with a temporary home and limited network access. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
+
+**A build taking too long?** The footer shows the latest output and remaining time. `/timeout` lists running commands. `/timeout lead 300` gives the lead's current command five more minutes from now. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
+
+## Connect a model
+
+Model IDs and capabilities come from **HTTP responses only**. Rupi doesn't inspect model files, environment variables, hardware, caches or running processes to discover models. With no endpoint flags, it queries the three local ports below concurrently.
+
+| Preset | Default API base | Discovery |
+| --- | --- | --- |
+| `superalloy` | `http://127.0.0.1:8080/v1` | `/v1/models` |
+| `local`, `ds4`, `mtplx` | `http://127.0.0.1:8000/v1` | `/v1/models` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `/v1/models` or `/api/tags`, plus `/api/ps` and `/api/show` for metadata |
+| `openai`, `anthropic` | Provider HTTPS endpoint | Authenticated model list |
+
+```sh
+rupi --base-url http://127.0.0.1:8080/v1
+rupi --provider ollama --models
+rupi --provider anthropic --ask-key
+rupi --api anthropic --base-url http://127.0.0.1:8000
+rupi --endpoint superalloy=http://127.0.0.1:8080 --endpoint ds4=http://127.0.0.1:8001
+```
+
+Use a root URL or an API base. OpenAI Chat Completions is the default for custom servers. `--api anthropic` selects Messages. Streaming is on by default, with `--no-stream` for JSON-only servers. For one explicit endpoint, use `--ask-key` or pipe the key as the first line with `--key-stdin`. Use HTTPS off your machine.
+
+Models reported as loaded sort first. Select an advertised model with `-m provider/id`, an unambiguous ID or a list number. `/models` refreshes the catalog and `/model` opens the picker. Switching models starts a fresh conversation.
+
+- `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
+- `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
+- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort. `/effort` changes the request. `/thinking` changes what you see. Server support varies.
+
+### Web search
+
+Run `rupi --provider superalloy --web` to advertise `web_search` to the lead and workers, including in plan mode. When enabled, Rupi uses an exported `EXA_API_KEY` if present or prompts privately for a key. Queries go to [Exa](https://exa.ai/docs/reference/search) and may incur charges. Shell network policy is independent.
+
+Use `--web -p 'your question'` or `--web -- 'your question'`. The optional argument immediately following `--web` is treated as a key. Prefer the environment or private prompt to keep secrets out of shell history.
+
+## Terminal and Rex
+
+| Keys or command | Action |
+| --- | --- |
+| `/`, Tab, arrows, Enter | Find and complete a command, including near matches like `/persistnt`. Tab also completes paths. |
+| Ctrl-A / Ctrl-E | Go to the beginning / end of the current logical line, even when wrapped. |
+| Up / Down, Ctrl-R | Recall prompts, return to your draft or search backwards. Enter restores a match for editing. |
+| Ctrl-J or Alt-Enter | Insert a newline. |
+| Ctrl-T, Shift-Tab | Toggle thinking or cycle permissions. While idle the cycle includes plan mode. |
+| `/suggest on` | Request a follow-up after each answer. Tab in an empty prompt loads it for editing. This costs an extra model call. |
+| `/agents`, `/board`, `/todo` | Inspect worker transcripts, messages and the task list. Use Tab, arrows or j/k, then q to return. |
+| `/help`, `/quit` | See all shortcuts or exit. |
+
+Output uses normal terminal selection. **Ctrl-C** copies an editor selection. With nothing selected it cancels a run or clears a draft. **Ctrl-V** pastes from the local clipboard. Cmd-C and Cmd-V work through the terminal or when forwarded to rupi. Large pastes fold into a marker and expand at submission.
+
+On a phone, use **s** during work or `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.
+
+For a vision model, paste an image locally, use Rex's composer, `/attach PATH` or `--image PATH`. Review file imports before sending. `/detach` removes the last image. Up to four images fit in one prompt. If metadata is missing, confirm support with `/vision on` or `--vision`.
+
+## Resume or script it
+
+```sh
+rupi --provider superalloy -c
+rupi --sessions
+rupi --show-session latest
+rupi --provider superalloy --resume ID
+rupi --provider superalloy -p 'Summarize the request path'
+rupi --provider superalloy --swarm --workers 3 --access yolo --allow-loopback \
+  --bash-timeout 45 --log -v -p 'Implement and test the missing event backend'
+```
+
+Interactive sessions are saved by default. `/sessions` browses logs, `/restart` reloads the current or latest conversation, and `/new` starts fresh while keeping old logs. Resume from the same directory with the same provider label, model and server origin. For example, if you used `--base-url http://127.0.0.1:8080/v1`, repeat that flag with `-c`. Interrupted turns retain action summaries. Resume starts a new model request and never reruns previous commands automatically.
+
+Logs are local **plaintext** JSONL under `~/.rupi/sessions` or `--session-dir DIR`. They can contain source, tool results and web queries. Image bytes and separate reasoning blocks are omitted. `--no-log` disables reading and writing logs.
+
+`-p` and piped prompts run once. The final answer goes to stdout and `-v` sends activity to stderr. Add `--log` to save a one-shot run. No interactive questions or approvals are available in print mode.
+
+## Embed rupi
 
 ```toml
 [dependencies]
 rupi = { path = "../rupi", default-features = false }
 ```
 
-[examples/research.rs](examples/research.rs) registers one async search tool against an in-memory corpus, owns its stopping condition and dispatches independent lookups concurrently. No implicit tools, workspace or coding instructions are injected.
+[The research example](examples/research.rs) owns its loop, registers one async search tool, runs independent lookups concurrently and feeds results back in order. The library injects no filesystem tools or coding prompt. Custom handlers run with your application's authority.
 
 ```sh
-cargo run --no-default-features --example research -- 'What needs replication?'
+cargo run --locked --no-default-features --example research -- 'What needs replication?'
 ```
 
-- `sdk::Driver` holds the transcript. Call `user`, then `step` for one inference. Inspect the returned calls before execution. Dispatch through `ToolSet`, provide application-specific denials or run custom handlers. Pass results to `results` in call order. Custom tools run with the authority of your application.
-- `Model`, `Request`, `Reply`, `Message`, `Tool` and `Observer` are usable directly. `http::Endpoint` supports streaming and JSON responses for both dialects. `discovery::Config` is an in-memory map of endpoints.
-- Enable `features = ["coding"]` to use `Agent`, `Workspace`, subagents and the opinionated loops without terminal dependencies. See [examples/plan.rs](examples/plan.rs). The default `cli` feature adds the terminal.
+Use `sdk::Driver::step` for one inference, `step_with` for a per-call budget or tool request, and `restore` to load a transcript. Inspect calls before dispatching through `ToolSet`. Enable `features = ["coding"]` for [the coding agent](examples/plan.rs), sandboxed workspace and swarm loop without terminal dependencies.
 
-The coding harness uses Pi-style `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` parameters. It advertises `edit({path, edits: [{oldText, newText}]})` and accepts the older single replacement form too. Replacements must be unique and disjoint in the original file. Tool outputs are text, capped at 50 KiB. Input files are limited to 32 MiB. This is a text-only tool surface, with additional coordination tools enabled by mode.
+The coding tools use Pi-style `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` parameters. `edit` accepts `{path, edits: [{oldText, newText}]}` and the older single-replacement form. Matches must be unique and non-overlapping. Coordination tools appear by mode.
 
-## Verify
+## Testing
 
 ```sh
 cargo fmt --check
@@ -140,4 +162,4 @@ cargo test --locked --no-default-features --all-targets
 cargo test --locked --no-default-features --features coding --all-targets
 ```
 
-Tests use scripted models, local HTTP fixtures and temporary workspaces. No provider credentials are required.
+Tests use local HTTP fixtures, scripted models, temporary workspaces and real sandboxed commands. No provider credentials are required.

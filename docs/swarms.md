@@ -1,0 +1,69 @@
+# Coordinating a swarm
+
+Use ordinary chat for a single change with a tight dependency chain. In chat, the lead can call `subagent` with several tasks. They run concurrently and the call returns their reports together. Each worker gets space in the result, even when one report is long.
+
+Use `/swarm` when work can proceed in parallel **and** the parts need to agree. For example, one worker can implement a compiler backend while a second builds a conformance suite against the same public interface. The lead can wire up the build and run integration checks while both workers run.
+
+```text
+/swarm Implement the missing backend using the existing interface. Give implementation and conformance tests separate owners. Keep build integration and verification with the lead.
+```
+
+## What happens on a turn
+
+1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. Empty projects go straight to delegation. This happens after you request a swarm and is independent of HTTP model discovery.
+2. **Assign work.** The lead calls `subagent` with named tasks. The initial batch requires at least two workers when the limit permits. The call returns immediately. Workers have their own transcripts and share the project. Only the lead can start workers.
+3. **Work together.** The lead regains its ordinary tools, including `read`, `write`, `edit`, `bash` and `web_search` when enabled. It can publish decisions, inspect progress, work on its own files, and assign additional tasks when slots open. Workers can contact peers directly.
+4. **Collect reports.** Returning an answer sends a worker's report to the lead. Errors become failure reports. Reusing an idle name for a follow-up restores that worker's successful context within this turn. Failed requests with incomplete tool exchanges are discarded.
+5. **Integrate.** An early final answer cannot finish a swarm while a worker is active or a post is unread. Near the step limit the lead stops launching jobs and waits for active workers to finish within their own budgets. It reserves the last eighth of its steps, between one and six, for integration and reporting.
+
+A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
+
+## Send a message
+
+```text
+/post Use the existing Config type and leave the public CLI unchanged.
+/post @tests Add an empty-input regression.
+/post @lead Check the release build before reporting.
+```
+
+The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`. To change a task owned by an idle worker, message the lead.
+
+Press **b** while working or enter `/board`. Narrow terminals show one section at a time.
+
+| Key | Action |
+| --- | --- |
+| 1 / 2 / 3 | Focus the roster, posts or details |
+| Tab or arrows | Switch sections and move through items |
+| j / k, [ / ] | Move through a section or jump between posts |
+| p / f | Filter by the selected member or follow new posts |
+| m | Compose a message. From the roster this addresses the selected member. |
+| z / o | Zoom a message or open its author's activity |
+| c / q | Copy a post or close the board |
+
+`/agents` shows each transcript, tool summaries and diagnostics. While a model is generating a large tool call, **preparing write** shows the argument size so far. A file changes only after the provider finishes the call, the arguments validate and the current policy permits it.
+
+## How much parallelism?
+
+`--workers` limits active workers. The lead is separate. An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
+
+`--max-steps` defaults to 48 per agent. The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **a** to see which tool it last used.
+
+The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
+
+### What is shared?
+
+| Shared | Private |
+| --- | --- |
+| Files under granted roots, live approvals and shell defaults | Each worker's conversation and temporary directory |
+| Team board and task list | Fresh home directory per shell |
+| Model endpoint, inference slots and enabled web search | A worker's individual tool results until it reports or posts |
+
+For `write` and `edit`, the first owner of a path keeps it until all active workers in that group are idle. A worker that read an older version cannot blindly replace a sibling's work. The lead follows the same rule during concurrent work. Shell commands and independent rupi processes have no shared reservation system. Assign separate source files and use distinct build directories or `$TMPDIR`.
+
+## Why this design
+
+[Letta's architecture comparison](https://www.letta.com/blog/studying-swarm-architectures/) found strong results for message boards and dynamic workflows on its tested tasks. Rupi keeps one lead for user interaction while letting workers exchange decisions directly. [Letta's swarm harness experiments](https://www.letta.com/blog/swarm-harness/) also show why workload and budget matter when comparing a swarm with one agent.
+
+[Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system) emphasizes clear assignments and division of effort. The [ParallACT shared-codebase study](https://arxiv.org/abs/2611.00314) shows that messaging alone leaves integration problems. Rupi combines a short assignment, file ownership, and a final check by the lead. [Research on scaling coding teams](https://arxiv.org/abs/2610.17471) is another reason to start with a small team and measure the result.
+
+For programmatic control, see [the single-step research example](../examples/research.rs). For executable examples of concurrency and recovery, see [agent tests](../tests/agent.rs) and [HTTP tests](../tests/http.rs).
