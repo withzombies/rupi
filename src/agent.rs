@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use futures_util::{StreamExt, future::BoxFuture, stream};
+pub use review::ReviewFailed;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -328,7 +329,7 @@ impl Agent {
         if mode == Mode::Swarm {
             session.posts = board.posts.into_inner().unwrap()
         }
-        if result.is_ok() {
+        if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<ReviewFailed>()) {
             session.messages = history
         }
         result
@@ -589,7 +590,17 @@ impl Agent {
                         continue;
                     }
                     if run.lead() && run.mode == Mode::Persistent {
-                        let stop = match self.review(history, &objective).await? {
+                        let decision = self.review(history, &objective).await.map_err(|err| {
+                            // The lead has already finished, and any file changes
+                            // are real. Keep those exchanges, never a broken review.
+                            let answer =
+                                format!("{}\n[unreviewed · persistent review failed]", reply.text);
+                            if let Some(Message::Assistant(last)) = history.last_mut() {
+                                last.text.clone_from(&answer);
+                            }
+                            err.context(ReviewFailed { answer })
+                        })?;
+                        let stop = match decision {
                             review::Decision::Recommend { action, reason } => {
                                 let normalized = action
                                     .split_whitespace()

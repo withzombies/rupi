@@ -108,10 +108,10 @@ impl Ui {
             sessions::remember_interruption(&mut self.session, &self.last_prompt, &log.interrupt());
         }
     }
-    pub(super) fn log_finish(&mut self, result: &Result<String>) {
+    pub(super) fn log_finish(&mut self, answer: Option<&str>) {
         if let Some(log) = &mut self.journal {
-            match result {
-                Ok(answer) => {
+            match answer {
+                Some(answer) => {
                     if let Err(err) = log.finish(&self.session, answer) {
                         self.note(
                             format!("  ! Could not save reply: {err:#}"),
@@ -119,7 +119,7 @@ impl Ui {
                         )
                     }
                 }
-                Err(_) => self.log_interruption(),
+                None => self.log_interruption(),
             }
         }
     }

@@ -472,10 +472,13 @@ impl Ui {
             }
             Update::Finished(s, result) => {
                 self.session = s;
-                self.log_finish(&result);
-                if let Ok(text) = &result {
+                let answer = turn_answer(&result);
+                self.log_finish(answer);
+                if let Some(text) = answer {
                     self.last_answer = clean(text);
                     self.partial_answer.clear();
+                }
+                if result.is_ok() {
                     self.suggest()
                 }
                 self.job = None;

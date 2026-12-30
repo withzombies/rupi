@@ -236,6 +236,14 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
 }
+fn turn_answer(result: &Result<String>) -> Option<&str> {
+    match result {
+        Ok(answer) => Some(answer),
+        Err(err) => err
+            .downcast_ref::<ReviewFailed>()
+            .map(|e| e.answer.as_str()),
+    }
+}
 fn show(list: &Catalog) {
     for (i, m) in list.models.iter().enumerate() {
         let status = if m.loaded { "  (loaded)" } else { "" };
@@ -647,15 +655,17 @@ fi"#;
     if cli.verbose {
         agent.model = Arc::new(VerboseModel(agent.model));
     }
-    let answer = tokio::select! {
-        result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result?,
+    let result = tokio::select! {
+        result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result,
         _=tokio::signal::ctrl_c()=>bail!("cancelled")
     };
-    if let Some(log) = &mut journal {
-        log.finish(&session, &answer)?;
+    if let Some(answer) = turn_answer(&result) {
+        if let Some(log) = &mut journal {
+            log.finish(&session, answer)?;
+        }
+        println!("{}", clean(answer));
     }
-    println!("{}", clean(&answer));
-    Ok(())
+    result.map(|_| ())
 }
 
 #[test]

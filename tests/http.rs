@@ -732,6 +732,64 @@ async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
     assert_eq!(requests[2].1["tools"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
+    use std::process::Command;
+    let (url, server) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"note","content":"first"}}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"I wrote the first note."}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"invalid decision"}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"invalid again"}}]}).to_string(),
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        json!({"choices":[{"message":{"content":"I can review the existing work."}}]}).to_string(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(tmp.path())
+            .args([
+                "--base-url",
+                &url,
+                "--session-dir",
+                "logs",
+                "--access",
+                "auto",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = run(&["--persistent", "-p", "create note"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("review"));
+    let answer = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        answer.contains("I wrote the first note.") && answer.contains("unreviewed"),
+        "{answer}"
+    );
+    std::fs::write(tmp.path().join("note"), "user edit").unwrap();
+    let resumed = run(&["--continue", "-p", "What needs review?"]);
+    assert!(resumed.status.success());
+    let requests = server.join().unwrap();
+    let messages = requests.last().unwrap().1["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], answer.trim());
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["role"] == "tool" && m["tool_call_id"] == "a")
+    );
+    assert!(
+        !serde_json::to_string(messages)
+            .unwrap()
+            .contains("invalid decision")
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("note")).unwrap(),
+        "user edit"
+    );
+}
+
 #[tokio::test]
 async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
     for api in [Api::OpenAi, Api::Anthropic] {

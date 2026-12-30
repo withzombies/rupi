@@ -50,6 +50,8 @@ Modes control how rupi works. Permissions control what every agent can do. For e
 
 In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, actions, results and current permissions. It can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work.
 
+If review still fails, the lead's answer is marked **unreviewed**. The CLI prints the answer and exits with an error. With logging enabled, `-c` can pick up from the finished work. For example, run `rupi --provider superalloy -c --persistent -p "Review the previous answer and address any remaining gaps."`
+
 Persistent mode reserves a final step for reporting. If there isn't time for both a new action and a report, Rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`. For longer tasks, raise `--max-steps` from its default of 48.
 
 ### Drive the swarm
