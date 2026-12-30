@@ -1,6 +1,6 @@
 //! Compact tool summaries for scrollback, plus full diagnostics in the browser.
 use crate::clean;
-use rupi::{Call, ToolResult};
+use rupi::{Call, Post, ToolResult};
 use std::path::Path;
 pub(crate) fn short(s: &str, n: usize) -> String {
     let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -9,6 +9,10 @@ pub(crate) fn short(s: &str, n: usize) -> String {
     } else {
         s
     }
+}
+
+pub(crate) fn post_preview(post: &Post) -> String {
+    format!("{}  {}", clean(&post.heading()), short(&post.message, 90))
 }
 
 /// Last nonempty logical line, including progress that redraws with CR.

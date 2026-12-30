@@ -250,7 +250,11 @@ impl Script {
         .expect("suggestion did not settle");
     }
 
-    async fn pump_until(&mut self, ui: &mut Ui, ready: impl Fn(&Ui) -> bool) -> Option<Inference> {
+    pub(super) async fn pump_until(
+        &mut self,
+        ui: &mut Ui,
+        ready: impl Fn(&Ui) -> bool,
+    ) -> Option<Inference> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 ui.tick().await;

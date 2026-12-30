@@ -243,14 +243,7 @@ impl Ui {
         if who == "you" {
             match u {
                 Update::Post(post) => {
-                    self.note(
-                        format!(
-                            "  you → {}  {}",
-                            post.to.as_deref().unwrap_or("all"),
-                            short(&post.message, 90)
-                        ),
-                        LILAC,
-                    );
+                    self.note(format!("  {}", activity::post_preview(&post)), LILAC);
                     self.board.push(post);
                     self.hint = "Posted".into();
                 }
@@ -426,21 +419,10 @@ impl Ui {
                     self.board.push(p);
                     return;
                 }
-                let line = Line::from(format!(
-                    "  {who} → {}  {}",
-                    clean(p.to.as_deref().unwrap_or("all")),
-                    clean(&p.message)
-                ))
-                .fg(LILAC);
-                self.pending.push(
-                    Line::from(format!(
-                        "  {} → {}  {}",
-                        who,
-                        p.to.as_deref().unwrap_or("all"),
-                        short(&p.message, 90)
-                    ))
-                    .fg(LILAC),
-                );
+                let line = Line::from(format!("  {}  {}", clean(&p.heading()), clean(&p.message)))
+                    .fg(LILAC);
+                self.pending
+                    .push(Line::from(format!("  {}", activity::post_preview(&p))).fg(LILAC));
                 self.board.push(p);
                 m.transcript.push(line);
             }

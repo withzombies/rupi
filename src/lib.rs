@@ -165,6 +165,31 @@ pub struct Post {
     pub to: Option<String>,
     pub message: String,
 }
+fn worker_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+impl Post {
+    /// Board filter for a participant or a standalone @mention. This does
+    /// not affect delivery, which follows the explicit recipient.
+    pub fn involves(&self, name: &str) -> bool {
+        !name.is_empty()
+            && (self.from == name
+                || self.to.as_deref() == Some(name)
+                || self.message.match_indices('@').any(|(at, _)| {
+                    !self.message[..at].ends_with(worker_name_char)
+                        && self.message[at + 1..]
+                            .strip_prefix(name)
+                            .is_some_and(|tail| !tail.starts_with(worker_name_char))
+                }))
+    }
+
+    /// Sender and recipient for a transcript, including broadcasts.
+    pub fn heading(&self) -> String {
+        format!("{} → {}", self.from, self.to.as_deref().unwrap_or("all"))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Todo {
     pub step: String,

@@ -361,13 +361,7 @@ impl Run<'_> {
                 if i >= self.last_check {
                     wait = 0;
                 }
-                recent.push(format!(
-                    "#{} {} → {}: {}",
-                    i + 1,
-                    p.from,
-                    self.who,
-                    p.message
-                ));
+                recent.push(format!("#{} {}: {}", i + 1, p.heading(), p.message));
                 if recent.len() == 4 {
                     break;
                 }

@@ -74,11 +74,7 @@ impl Board {
         self.posts
             .iter()
             .enumerate()
-            .filter(|(_, p)| {
-                self.filter.as_ref().is_none_or(|n| {
-                    p.from == *n || p.to.as_ref() == Some(n) || p.message.contains(&format!("@{n}"))
-                })
-            })
+            .filter(|(_, p)| self.filter.as_ref().is_none_or(|n| p.involves(n)))
             .map(|(i, _)| i)
             .collect()
     }
@@ -292,15 +288,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
         );
         let items = visible
             .iter()
-            .map(|i| {
-                let post = &b.posts[*i];
-                format!(
-                    "{} → {}  {}",
-                    post.from,
-                    post.to.as_deref().unwrap_or("all"),
-                    short(&post.message, 90)
-                )
-            })
+            .map(|i| activity::post_preview(&b.posts[*i]))
             .collect();
         list(f, p, items, b.selected, b.focus == 1);
         message
@@ -315,14 +303,9 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
     if let Some(&i) = visible.get(b.selected) {
         let p = &b.posts[i];
         lines.push(
-            Line::from(format!(
-                " #{}  {} → {}",
-                i + 1,
-                p.from,
-                p.to.as_deref().unwrap_or("all")
-            ))
-            .fg(LILAC)
-            .bold(),
+            Line::from(format!(" #{}  {}", i + 1, clean(&p.heading())))
+                .fg(LILAC)
+                .bold(),
         );
         lines.extend(clean(&p.message).lines().map(|s| Line::from(s.to_owned())));
     } else {
@@ -344,3 +327,6 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
     };
     f.render_widget(Paragraph::new(hints_text).fg(MUTED), hints)
 }
+
+#[cfg(test)]
+mod tests;

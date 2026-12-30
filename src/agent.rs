@@ -107,12 +107,7 @@ impl Board {
             if p.from == who || (who != "lead" && p.to.as_deref().is_some_and(|t| t != who)) {
                 continue;
             }
-            let heading = format!(
-                "#{} {} → {}: ",
-                i + 1,
-                p.from,
-                p.to.as_deref().unwrap_or("all")
-            );
+            let heading = format!("#{} {}: ", i + 1, p.heading());
             if !result.is_empty() && result.len() + heading.len() + p.message.len() + 1 > MAX - 4096
             {
                 result.push_str("[more posts pending]\n");
@@ -1180,9 +1175,7 @@ impl Agent {
                     && !j.name.is_empty()
                     && j.name.len() <= 48
                     && !matches!(j.name.as_str(), "lead" | "review" | "you" | "all")
-                    && j.name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && j.name.chars().all(worker_name_char)
                     && names.insert(&j.name),
                 "use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
             )
