@@ -147,6 +147,7 @@ mod background;
 mod concurrency;
 mod coordination;
 mod delegation;
+mod focus;
 mod interaction;
 mod launch;
 mod modes;

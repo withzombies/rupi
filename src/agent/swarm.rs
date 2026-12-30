@@ -598,7 +598,7 @@ impl Pool {
             ));
         }
         Ok(format!(
-            "Started {}. {} Share new decisions via post. Do your part. When waiting, use board(wait=120). Verify the integrated result yourself.",
+            "Started {}. {} Share decisions via post. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
             names.join(", "),
             self.status()
         ))

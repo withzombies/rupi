@@ -67,7 +67,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         ));
         tools.push(Tool::new(
             "write",
-            "Create or overwrite a file, creating parent directories. Use $TMPDIR/name for temporary files shared with bash during this assignment.",
+            "Create or overwrite a file, creating parent directories. Keep regression tests in the project test suite. Use $TMPDIR/name only for disposable probes and build artifacts. These files disappear after the assignment.",
             json!({"path":path,"content":string}),
             &["path", "content"],
         ));

@@ -451,8 +451,7 @@ impl Agent {
             let mut stage = Stage::opening(self, &run, history).await?;
             let mut uncoordinated = 0;
             let mut quiet_polls = 0;
-            let mut inspections = 0;
-            let mut reminded = false;
+            let mut progress_check = prompt::ProgressCheck::default();
             let mut recovery = recovery::Recovery::default();
             let mut retried_launch = false;
             let mut retried_assignment = false;
@@ -754,6 +753,9 @@ impl Agent {
                     if run.mode.is_persistent() && run.lead() {
                         persistence.record(call, &result);
                     }
+                    if step.allows("edit") {
+                        progress_check.record(&self.workspace, call, &result);
+                    }
                     if run.mode.is_swarm() || run.mode.is_persistent() {
                         run.board
                             .progress
@@ -823,18 +825,13 @@ impl Agent {
                         }
                     }
                 }
-                if !reminded && step.allows("edit") {
-                    for call in &reply.calls {
-                        match call.name.as_str() {
-                            "read" | "find" | "grep" | "ls" => inspections += 1,
-                            "update_plan" | "board" | "post" => (),
-                            _ => inspections = 0,
-                        }
-                    }
-                    if inspections >= 8 {
-                        reminded = true;
-                        history.push(Message::User("[rupi progress check] If the task requires changes, make the smallest useful edit now or identify the exact missing information. For questions, answer from the evidence.".into()));
-                    }
+                if remaining > 2
+                    && step.allows("edit")
+                    && !run.board.has_queued_turn()
+                    && self.current_access() != Access::Read
+                    && let Some(message) = progress_check.reminder()
+                {
+                    history.push(message);
                 }
                 if let Some(answer) = finish {
                     if !run.board.seal_if_empty() {

@@ -1,6 +1,43 @@
 //! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
+/// One reminder per assignment, before its first observed project edit.
+/// A shell can inspect, test or change files, so never claim nothing changed.
+#[derive(Default)]
+pub(super) struct ProgressCheck {
+    checks: usize,
+    finished: bool,
+}
+
+impl ProgressCheck {
+    pub fn record(&mut self, ws: &Workspace, call: &Call, result: &ToolResult) {
+        if self.finished {
+            return;
+        }
+        if swarm::project_change(ws, call, result).is_some() {
+            self.finished = true;
+            return;
+        }
+        match call.name.as_str() {
+            "read" | "find" | "grep" | "ls" | "git_status" | "git_diff" | "bash" | "web_search" => {
+                self.checks += 1
+            }
+            "subagent" if !result.error => self.checks = 0,
+            _ => (),
+        }
+    }
+
+    pub fn reminder(&mut self) -> Option<Message> {
+        if self.finished || self.checks < 8 {
+            return None;
+        }
+        self.finished = true;
+        Some(Message::User(
+            "[rupi progress check] Use the evidence you have. If a requested change is still missing, add a failing test or make the smallest useful edit in your assigned files now. If blocked, check the specific missing fact. For review-only work or questions, report findings without editing.".into()
+        ))
+    }
+}
+
 impl Agent {
     fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
         let abilities = match access {
@@ -13,7 +50,7 @@ impl Agent {
         } else if self.workers == 1 {
             "For changes, assign the missing implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, assign missing implementation and runnable regression tests this round. Give each worker separate files and a shared expected behavior. Trust existing code over stale docs. For review-only work, request findings without edits. Example for a boundary fix: one worker corrects the comparison, another adds a failing test at the boundary."
+            "For changes, assign the missing implementation and runnable regression tests this round. Give each worker separate files and a shared expected behavior. Trust existing code over stale docs. For review-only work, request findings without edits. Example for a formatting fix: one worker preserves label casing, another adds a failing test for a mixed-case name."
         };
         if stage == Stage::Regroup {
             return format!(
@@ -66,7 +103,7 @@ impl Agent {
             )
         } else if !run.lead() {
             format!(
-                "You are {}, a rupi worker. Your latest assignment sets scope. Deliver the requested behavior in your files. Preserve other interfaces. For review-only work, report findings without editing. Report checks and blockers briefly.",
+                "You are {}, a rupi worker. Your latest assignment sets scope. Implement the requested behavior in your assigned files. Preserve other interfaces. For review-only work, report findings without editing. Report checks and blockers briefly.",
                 run.who
             )
         } else if run.mode.is_swarm() && run.board.finishing() {
@@ -92,7 +129,7 @@ impl Agent {
             let wait = if run.mode.is_persistent() {
                 "Do useful independent work first, such as investigating a separate risk or preparing integration checks. When only a worker dependency remains, wait with board(wait=120). Use sleep for external events."
             } else {
-                "Wait with board(wait=120). Avoid sleep and polling."
+                "When only a worker dependency remains, wait with board(wait=120). Avoid sleep and polling."
             };
             format!(
                 "You are rupi, the swarm lead. Coordinate first. Use post to settle decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. {wait} Integrate, verify and check for regressions.{more}"
@@ -118,7 +155,7 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Read the target and nearest test. Use edit for changes, write for new files. Verify.".into());
+            lines.push("Read the target and nearest test. For fixes, reproduce the bug and keep the regression in the project test suite. Use edit for changes, write for new files. Verify.".into());
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
