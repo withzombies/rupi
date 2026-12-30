@@ -1,4 +1,3 @@
-pub(super) mod activity;
 mod board;
 mod bridge;
 mod changes;
@@ -34,15 +33,7 @@ use std::{
 use tokio::{sync::mpsc, task::JoinHandle};
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
-pub(crate) use activity::summary;
-fn short(s: &str, n: usize) -> String {
-    let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > n {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    } else {
-        s
-    }
-}
+use crate::activity::{short, summary};
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Panel {
     #[default]

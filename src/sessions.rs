@@ -1,6 +1,7 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
 mod replay;
+use crate::activity::Action;
 use anyhow::{Context, Result, ensure};
 use rupi::{Event, Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
@@ -137,7 +138,7 @@ struct Cursor {
 struct Progress {
     file: File,
     workspace: PathBuf,
-    calls: HashMap<String, String>,
+    calls: HashMap<(String, String), Action>,
     recent: Vec<String>,
     written: u64,
     closed: bool,
@@ -160,24 +161,15 @@ impl Recorder {
         }
         match event {
             Event::Tool(c) => {
-                let action = crate::ui::summary(c, &log.workspace);
-                log.calls.insert(who.into(), action);
+                let action = Action::begin(c, &log.workspace);
+                log.calls.insert((who.into(), c.id.clone()), action);
             }
             Event::Result(r) => {
-                let Some(action) = log.calls.remove(who) else {
-                    return Ok(());
-                };
-                if r.error || matches!(r.name.as_str(), "bash" | "edit" | "write") {
-                    let outcome = if r.error {
-                        crate::ui::activity::failure(&r.content)
-                    } else if r.name == "bash" {
-                        "exit 0".into()
-                    } else {
-                        // Edited source belongs in the transcript, not in the
-                        // short action journal used to resume interrupted turns.
-                        crate::clean(r.content.lines().next().unwrap_or_default())
-                    };
-                    let summary = format!("{who} · {action} · {outcome}");
+                if let Some(summary) = log
+                    .calls
+                    .remove(&(who.into(), r.id.clone()))
+                    .and_then(|action| action.finish(who, r))
+                {
                     if log.recent.len() == RECENT_ACTIONS {
                         log.recent.remove(0);
                     }
@@ -580,6 +572,42 @@ mod tests {
             origin: "http://127.0.0.1:8000".into(),
         }
     }
+    #[test]
+    fn interrupted_background_launch_does_not_claim_the_command_passed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut log = store(dir.path());
+        log.begin(&target(), "build", Mode::Chat, 0, &Session::default())?;
+        let recorder = log.recorder();
+        for (background, command, content) in [
+            (
+                true,
+                "make test",
+                "Started background shell #3. Completion will be reported.",
+            ),
+            (false, "pwd", "/tmp"),
+        ] {
+            let call = Call {
+                id: command.into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command":command,"background":background}),
+            };
+            recorder.observe("lead", &Event::Tool(&call))?;
+            recorder.observe(
+                "lead",
+                &Event::Result(&ToolResult::from_call(&call, Ok(content.into()))),
+            )?;
+        }
+        let actions = log.interrupt();
+        assert_eq!(actions, log.load("latest")?.turns[0].actions);
+        assert!(
+            actions[0].contains("Started background shell #3"),
+            "{actions:?}"
+        );
+        assert!(!actions[0].contains("exit 0"));
+        assert!(actions[1].contains("exit 0"));
+        Ok(())
+    }
+
     #[test]
     fn resume_keeps_last_chosen_model_in_one_journal() -> Result<()> {
         let temp = tempfile::tempdir()?;

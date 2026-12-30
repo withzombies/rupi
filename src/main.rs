@@ -12,6 +12,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+mod activity;
 mod outcomes;
 use outcomes::Outcomes;
 mod sessions;
@@ -382,7 +383,11 @@ impl Observer for Print {
                 )
             }
             Event::Tool(c) => {
-                eprintln!("  · {} {}", clean(who), clean(&ui::summary(c, &self.root)))
+                eprintln!(
+                    "  · {} {}",
+                    clean(who),
+                    clean(&activity::summary(c, &self.root))
+                )
             }
             Event::Shell(shell) => {
                 let who = clean(who);

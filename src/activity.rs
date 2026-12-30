@@ -1,6 +1,46 @@
 //! Compact tool summaries for scrollback, plus full diagnostics in the browser.
-use super::*;
+use crate::clean;
+use rupi::{Call, ToolResult};
 use std::path::Path;
+pub(crate) fn short(s: &str, n: usize) -> String {
+    let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() > n {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// A journal stores short effects, without the contents of an edit or the
+/// full output of a command. Starting a job says nothing about its exit code.
+pub(crate) struct Action {
+    label: String,
+    background: bool,
+}
+
+impl Action {
+    pub fn begin(call: &Call, root: &Path) -> Self {
+        Self {
+            label: summary(call, root),
+            background: call.name == "bash" && call.args["background"] == true,
+        }
+    }
+
+    pub fn finish(self, who: &str, result: &ToolResult) -> Option<String> {
+        let outcome = if result.error {
+            failure(&result.content)
+        } else {
+            match result.name.as_str() {
+                "bash" if self.background => short(&result.content, 144),
+                "bash" => "exit 0".into(),
+                "write" | "edit" => clean(result.content.lines().next().unwrap_or_default()),
+                _ => return None,
+            }
+        };
+        Some(format!("{who} · {} · {outcome}", self.label))
+    }
+}
+
 pub(crate) fn summary(c: &Call, root: &Path) -> String {
     let a = &c.args;
     let text = |key: &str| a[key].as_str().unwrap_or_default();

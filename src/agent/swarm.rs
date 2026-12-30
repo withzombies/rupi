@@ -52,7 +52,13 @@ impl Progress {
     ) -> Option<String> {
         if call.name == "bash" {
             let command = call.args["command"].as_str()?;
-            let status = if result.error { "error" } else { "succeeded" };
+            let status = if result.error {
+                "error"
+            } else if call.args["background"] == true {
+                "started in background"
+            } else {
+                "succeeded"
+            };
             self.shell = Some(format!("Last bash result ({status}): {}", brief(command)));
         }
         if result.error || !matches!(call.name.as_str(), "write" | "edit") || self.files.len() >= 6
@@ -608,4 +614,25 @@ impl Observer for InferenceEvents<'_> {
         }
         self.observer.event(who, event);
     }
+}
+
+#[test]
+fn partial_report_distinguishes_background_launch_from_success() -> Result<()> {
+    let mut progress = Progress::default();
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let call = Call {
+        name: "bash".into(),
+        id: "1".into(),
+        args: json!({"command":"make test","background":true}),
+    };
+    let result = ToolResult::from_call(&call, Ok("Started background shell #3.".into()));
+    progress.record(&ws, &call, &result);
+    let report = progress.summary("interrupted".into());
+    assert!(
+        report.contains("make test") && report.contains("started"),
+        "{report}"
+    );
+    assert!(!report.contains("succeeded"));
+    Ok(())
 }
