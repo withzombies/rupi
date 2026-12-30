@@ -21,6 +21,8 @@ use std::{
 struct Stats {
     active: usize,
     peak: usize,
+    streaming: BTreeSet<String>,
+    peak_streams: usize,
     pending: BTreeMap<String, String>,
     writers: BTreeMap<String, String>,
     reports: BTreeSet<String>,
@@ -32,6 +34,20 @@ struct Trace(Mutex<Stats>);
 impl Observer for Trace {
     fn event(&self, who: &str, event: Event<'_>) {
         let mut stats = self.0.lock().unwrap();
+        // Pending agents may be queued for a permit. Count observed output
+        // separately, from the first fragment through the end of the reply.
+        match event {
+            Event::Thinking(_) | Event::Delta(_) | Event::Preparing(_)
+                if !stats.streaming.contains(who) =>
+            {
+                stats.streaming.insert(who.into());
+                stats.peak_streams = stats.peak_streams.max(stats.streaming.len());
+            }
+            Event::Usage { .. } | Event::Next(_) | Event::Done => {
+                stats.streaming.remove(who);
+            }
+            _ => (),
+        }
         match event {
             Event::Start(_) => {
                 stats.active += 1;
@@ -99,74 +115,113 @@ async fn superalloy(workspace: &Workspace) -> Result<(Agent, Arc<Trace>)> {
 #[tokio::test]
 #[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
 async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
+    exercise_writers(&[5, 7, 11, 19]).await
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_eight_writers_and_lead_integration() -> Result<()> {
+    exercise_writers(&[2, 3, 5, 7, 11, 13, 17, 19]).await
+}
+
+async fn exercise_writers(values: &[i32]) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let workspace = Workspace::new(directory.path())?;
     let (mut agent, trace) = superalloy(&workspace).await?;
     // The model gets only the disposable project. We run the checks ourselves.
     agent.access = Access::Write;
-    agent.workers = 4;
+    let count = values.len();
+    agent.workers = count;
     agent.max_steps = 16;
-    let mut session = Session::default();
+    let specs = ('a'..='z').zip(values.iter().copied()).collect::<Vec<_>>();
+    let mut files = specs
+        .iter()
+        .map(|(f, _)| format!("{f}.cpp"))
+        .collect::<Vec<_>>();
+    let assignments = specs
+        .iter()
+        .map(|(f, n)| format!("{f}.cpp defines int {f}() returning {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let task = format!(
+        "Launch exactly {count} workers together in one batch. Each must write one C++17 source with \
+                one global function and report back. {assignments}. You, the lead, write main.cpp declaring \
+                and calling all {count} functions and printing only the sum. No extra files. \
+                I will compile and test."
+    );
     let start = Instant::now();
-    let task = "Launch exactly four workers together. Each must write one C++17 source with \
-                one global function and report back. a.cpp defines int a() returning 5, \
-                b.cpp defines int b() returning 7, c.cpp defines int c() returning 11, \
-                d.cpp defines int d() returning 19. You, the lead, write main.cpp declaring \
-                and calling all four functions and printing only the sum. No extra files. \
-                I will compile and test.";
     let answer = tokio::time::timeout(
         Duration::from_secs(300),
-        agent.run(&mut session, task, Mode::Swarm),
+        agent.run(&mut Session::default(), &task, Mode::Swarm),
     )
     .await
     .context("swarm took more than five minutes")??;
     {
         let stats = trace.0.lock().unwrap();
         eprintln!(
-            "Finished in {:.1}s · peak {} workers · writers {:?} · {} reports",
+            "Finished in {:.1}s · peak {} workers · peak {} overlapping output streams including lead · writers {:?} · {} reports",
             start.elapsed().as_secs_f64(),
             stats.peak,
+            stats.peak_streams,
             stats.writers,
             stats.reports.len()
         );
         assert_eq!(stats.active, 0);
-        assert_eq!(stats.peak, 4);
-        assert_eq!(stats.reports.len(), 4);
+        assert_eq!(stats.shells, 0);
+        assert_eq!(stats.peak, count);
+        assert_eq!(stats.reports.len(), count);
         assert_eq!(
             stats.writers.get("main.cpp").map(String::as_str),
             Some("lead"),
             "lead report {answer:?}"
         );
-        let workers: BTreeSet<_> = ["a.cpp", "b.cpp", "c.cpp", "d.cpp"]
+        let workers: BTreeSet<_> = files
+            .iter()
             .map(|file| stats.writers[file].clone())
-            .into_iter()
             .collect();
         assert_eq!(workers, stats.reports);
         assert!(!workers.contains("lead"));
     }
-    assert_eq!(
-        workspace.execute("ls", &json!({})).await?,
-        "a.cpp\nb.cpp\nc.cpp\nd.cpp\nmain.cpp"
-    );
-    // Link a second program against the generated units to catch a main
-    // that guesses 42 even when one of the definitions is wrong.
-    let check = "int a(), b(), c(), d();\nint main(){ return !(a()==5 && b()==7 && c()==11 && d()==19); }\n";
-    workspace
-        .execute("write", &json!({"path":"check.cpp","content":check}))
-        .await?;
-    let output = workspace
-        .execute(
-            "bash",
-            &json!({"timeout":30,"command":r#"
+    let sources = files.join(" ");
+    files.push("main.cpp".into());
+    assert_eq!(workspace.execute("ls", &json!({})).await?, files.join("\n"));
+    // Check each definition independently, then relink the lead's program
+    // with different values to distinguish real integration from a literal sum.
+    let decls = specs
+        .iter()
+        .map(|(f, _)| format!("int {f}();\n"))
+        .collect::<String>();
+    let checks = specs
+        .iter()
+        .map(|(f, n)| format!("{f}()=={n}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let check = format!("{decls}int main(){{return !({checks});}}\n");
+    let alternate = specs
+        .iter()
+        .map(|(f, n)| format!("int {f}() {{return -{n};}}\n"))
+        .collect::<String>();
+    for (file, content) in [("check.cpp", check), ("alternate.cpp", alternate)] {
+        workspace
+            .execute("write", &json!({"path":file,"content":content}))
+            .await?;
+    }
+    let expected = values.iter().sum::<i32>();
+    let cmd = format!(
+        r#"
         set -e
-        c++ -std=c++17 a.cpp b.cpp c.cpp d.cpp check.cpp -o "$HOME/check"
+        c++ -std=c++17 {sources} check.cpp -o "$HOME/check"
         "$HOME/check"
-        c++ -std=c++17 a.cpp b.cpp c.cpp d.cpp main.cpp -o "$HOME/sum"
-        "$HOME/sum"
-    "#}),
-        )
+        c++ -std=c++17 {sources} main.cpp -o "$HOME/sum"
+        test "$("$HOME/sum")" = '{expected}'
+        c++ -std=c++17 alternate.cpp main.cpp -o "$HOME/alternate"
+        test "$("$HOME/alternate")" = '-{expected}'
+    "#
+    );
+    workspace
+        .execute("bash", &json!({"timeout":30,"command":cmd}))
         .await?;
-    ensure!(output.trim() == "42", "expected the sum 42");
+    eprintln!("Verified {count} functions and relinked main with sums {expected} and -{expected}");
     Ok(())
 }
 

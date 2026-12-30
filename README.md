@@ -189,7 +189,7 @@ cargo test --locked --test live -- --ignored --nocapture --test-threads 1
 
 The live tests use the first model in the Superalloy catalog and disposable projects. The model gets file tools. The test harness runs the compilers and generated programs inside the sandbox.
 
-- **Swarm** checks that four workers overlap, each writes its own C++ function and reports back, and the lead writes the entry point. Two builds check the individual functions and the combined result.
+- **Swarm** runs separate four- and eight-worker projects. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping model output streams separately.
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
 - **Plan → persistent with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
 
