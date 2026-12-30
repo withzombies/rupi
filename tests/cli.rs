@@ -137,6 +137,21 @@ fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> 
     let live = transcript()?;
     assert!(live.contains("› testing\n[in progress]"), "{live}");
     assert!(live.contains("› previous\n[interrupted] · Goal"), "{live}");
+    for (at, kind, summary) in [
+        (1, "worker", "qa · worker started"),
+        (2, "activity", "qa · model response activity"),
+        (17, "activity", "qa · model response activity"),
+    ] {
+        let entry = json!({"type":"action","kind":kind,"summary":summary,"at":at});
+        writeln!(file, "{entry}")?;
+    }
+    let active = transcript()?;
+    assert!(
+        active.contains("qa · worker started") && active.contains("[in progress] · Chat"),
+        "{active}"
+    );
+    assert_eq!(active.matches("qa · model response activity").count(), 1);
+    assert!(active.contains("00:00:17 UTC · qa · model response activity"));
     let busy = invoke(&["--resume", id, "--base-url", "invalid", "-p", "continue"])?;
     assert!(!busy.status.success());
     assert!(
@@ -144,7 +159,8 @@ fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> 
         "{busy:?}"
     );
     file.unlock()?;
-    assert!(transcript()?.contains("› testing\n[interrupted]"));
+    let stopped = transcript()?;
+    assert!(stopped.contains("[interrupted] · Chat") && stopped.contains("00:00:17 UTC"));
     Ok(())
 }
 

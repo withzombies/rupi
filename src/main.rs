@@ -421,7 +421,7 @@ fi"#;
                 println!("[{} image(s) omitted]", t.images);
             }
             if t.answer.is_none() || cli.verbose {
-                for action in &t.actions {
+                for action in t.details() {
                     println!("  · {}", clean(action));
                 }
             }

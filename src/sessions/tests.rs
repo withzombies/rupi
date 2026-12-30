@@ -12,6 +12,81 @@ fn target() -> Target {
     }
 }
 #[test]
+fn worker_lifecycle_records_never_become_actions_or_replayed_instructions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut journal = store(root.path());
+    journal.begin(&target(), "check", Mode::Goal, 0, &Session::default())?;
+    let observer = journal.recorder();
+    observer.observe("qa", &Event::Start("PRIVATE assignment"))?;
+    observer.observe("qa", &Event::WorkerFailed("PRIVATE diagnostic"))?;
+    observer.observe("qa", &Event::Done)?;
+    observer.observe("qa", &Event::Start("PRIVATE retry"))?;
+    observer.observe("qa", &Event::Done)?;
+    let contents = std::fs::read_to_string(
+        root.path()
+            .join("logs")
+            .join(format!("{}.jsonl", journal.id().unwrap())),
+    )?;
+    assert_eq!(contents.matches("qa · worker started").count(), 2);
+    assert_eq!(contents.matches("qa · worker failed").count(), 1);
+    assert_eq!(contents.matches("qa · worker finished").count(), 1);
+    assert!(!contents.contains("PRIVATE"));
+    assert!(journal.interrupt().is_empty());
+    let saved = journal.load("latest")?;
+    assert_eq!(saved.recovery, 0);
+    assert!(saved.turns[0].actions.is_empty() && saved.state.messages.is_empty());
+    assert_eq!(saved.turns[0].details().count(), 4);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_response_activity_is_bounded_content_free_and_never_replayed() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut journal = store(temp.path());
+    journal.begin(&target(), "inspect", Mode::Goal, 0, &Session::default())?;
+    let observer = journal.recorder();
+    let path = temp
+        .path()
+        .join("logs")
+        .join(format!("{}.jsonl", journal.id().unwrap()));
+    let start_len = path.metadata()?.len();
+    observer.observe("lead", &Event::Thinking("PRIVATE analysis"))?;
+    let first_len = path.metadata()?.len();
+    assert!(first_len > start_len);
+    for _ in 0..500 {
+        observer.observe("lead", &Event::Delta("PRIVATE partial answer"))?;
+    }
+    tokio::time::advance(std::time::Duration::from_secs(14)).await;
+    observer.observe("lead", &Event::Delta("PRIVATE"))?;
+    assert_eq!(path.metadata()?.len(), first_len);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    observer.observe(
+        "lead",
+        &Event::Preparing(rupi::ToolProgress {
+            name: "PRIVATE tool",
+            bytes: 18,
+            added: 18,
+        }),
+    )?;
+    let text = std::fs::read_to_string(&path)?;
+    assert_eq!(text.matches("lead · model response activity").count(), 2);
+    assert!(!text.contains("PRIVATE"));
+    assert!(journal.load("latest")?.turns[0].active);
+    assert!(journal.interrupt().is_empty());
+    let saved = journal.load("latest")?;
+    assert!(saved.turns[0].actions.is_empty() && saved.state.messages.is_empty());
+    assert_eq!(saved.recovery, 0);
+    assert_eq!(saved.turns[0].details().count(), 1);
+    // A late event from a cancelled turn cannot pollute its successor.
+    journal.begin(&target(), "second", Mode::Chat, 0, &saved.state)?;
+    let len = path.metadata()?.len();
+    tokio::time::advance(std::time::Duration::from_secs(15)).await;
+    observer.observe("lead", &Event::Delta("stale"))?;
+    assert_eq!(path.metadata()?.len(), len);
+    Ok(())
+}
+
+#[test]
 fn interrupted_background_launch_does_not_claim_the_command_passed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut log = store(dir.path());

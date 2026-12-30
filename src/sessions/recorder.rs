@@ -1,7 +1,7 @@
 //! One in-flight record per agent and call ID. Replacing or dropping a
 //! call discards its baseline and observed paths together. A recorder never
 //! keeps a cancelled turn's journal locked across an await.
-use super::{Journal, Progress, RECENT_ACTIONS, Record};
+use super::{Checkpoint, Journal, Progress};
 use crate::{
     activity::{self, Action},
     changes::ShellSnapshot,
@@ -115,26 +115,16 @@ impl Recorder {
                         summary.push_str(" · ");
                         summary.push_str(paths);
                     }
-                    log.lock().unwrap().record_action(summary)?;
+                    log.lock().unwrap().record(Checkpoint::Work, summary)?;
                 }
                 return Ok(active.recap);
             }
-            _ => {}
+            _ => {
+                if let Some(log) = self.log.upgrade() {
+                    log.lock().unwrap().observe(who, event)?;
+                }
+            }
         }
         Ok(None)
-    }
-}
-
-impl Progress {
-    fn record_action(&mut self, summary: String) -> Result<()> {
-        if self.closed {
-            return Ok(());
-        }
-        if self.recent.len() == RECENT_ACTIONS {
-            self.recent.remove(0);
-        }
-        let at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
-        self.recent.push(super::dated_action(&summary, at));
-        self.checkpoint(&Record::Action { summary, at })
     }
 }

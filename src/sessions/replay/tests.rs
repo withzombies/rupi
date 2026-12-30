@@ -47,6 +47,7 @@ fn a_reply_requires_exactly_one_open_prompt() -> Result<()> {
             .apply(Record::Action {
                 summary: "late".into(),
                 at: None,
+                kind: Checkpoint::Work,
             })
             .is_err()
     );

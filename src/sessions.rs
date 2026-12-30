@@ -1,8 +1,10 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
+mod activity;
 mod index;
 mod recorder;
 mod replay;
+use activity::{Activity, Checkpoint, Timing};
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 pub use recorder::Recorder;
@@ -129,6 +131,9 @@ enum Record {
         summary: String,
         #[serde(default)]
         at: Option<i64>,
+        // Keep the v1 line shape. Older viewers can display the summary.
+        #[serde(default)]
+        kind: Checkpoint,
     },
     Interrupted {
         steering: Vec<String>,
@@ -172,10 +177,17 @@ pub struct Turn {
     pub images: usize,
     pub answer: Option<String>,
     pub actions: Vec<String>,
+    activity: Activity,
     pub steering: Vec<String>,
     active: bool,
 }
 impl Turn {
+    pub fn details(&self) -> impl Iterator<Item = &String> {
+        self.actions
+            .iter()
+            .chain(self.activity.details(self.answer.is_none()))
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.prompt.as_str()).chain(self.steering.iter().map(String::as_str))
     }
@@ -277,6 +289,7 @@ impl Cursor {
 }
 struct Progress {
     file: File,
+    timing: Timing,
     recent: Vec<String>,
     written: u64,
     closed: bool,
@@ -630,6 +643,7 @@ impl Journal {
         self.pending = Some(Pending {
             log: Arc::new(Mutex::new(Progress {
                 file,
+                timing: Timing::default(),
                 recent: Vec::new(),
                 written: len,
                 closed: false,

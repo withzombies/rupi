@@ -43,13 +43,14 @@ impl Replay {
                     answer: None,
                     kind: AnswerKind::Reply,
                     actions: vec![],
+                    activity: Default::default(),
                     steering: vec![],
                     active: false,
                 });
             }
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
-            Record::Action { summary, at } => {
-                self.open_turn()?.actions.push(dated_action(&summary, at))
+            Record::Action { summary, at, kind } => {
+                self.open_turn()?.observe(kind, dated_action(&summary, at))
             }
             Record::Complete {
                 steering,

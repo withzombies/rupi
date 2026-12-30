@@ -98,7 +98,7 @@ impl Ui {
                     self.note(format!("› {message}"), MINT);
                 }
                 if t.answer.is_none() {
-                    for action in &t.actions {
+                    for action in t.details() {
                         self.note(format!("  · {action}"), GOLD)
                     }
                 }
