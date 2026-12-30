@@ -173,6 +173,8 @@ async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
         let has = |name: &str| r.tools.iter().any(|t| t.name == name);
         assert!(has("git_status") && has("git_diff"));
         assert!(!has("bash") && !has("edit") && !has("write"));
+        assert!(r.system.contains("git_status and git_diff tools"));
+        assert!(!r.system.contains("git status") && !r.system.contains("git diff"));
         Ok(call("git_status", json!({})))
     });
     assert_eq!(
@@ -298,6 +300,10 @@ async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_sep
             request.system
         );
         assert!(!request.system.contains("pre-existing text"));
+        // The shell needs the native command names. The model can also call
+        // the read-only tools directly with no shell approval.
+        assert!(request.system.contains("git_status and git_diff tools"));
+        assert!(request.system.contains("git status") && request.system.contains("git diff"));
         for rule in ["requested hunks", "same file", "report commit scope"] {
             assert!(guidance.contains(rule), "missing {rule} in {guidance}");
         }
