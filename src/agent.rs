@@ -76,6 +76,7 @@ pub struct Agent {
 #[derive(Default)]
 struct Board {
     project_context: String,
+    staged_at_start: Option<usize>,
     jobs: tools::ShellJobs,
     pool: swarm::Pool,
     progress: Mutex<swarm::Progress>,
@@ -410,8 +411,13 @@ impl Agent {
         let context = context.await;
         // A user command may have just changed the project instructions.
         let workspace = self.workspace.clone();
-        (board.project_context, session.last_documents) =
-            tokio::task::spawn_blocking(move || workspace.project_context()).await?;
+        (
+            (board.project_context, session.last_documents),
+            board.staged_at_start,
+        ) = tokio::task::spawn_blocking(move || {
+            (workspace.project_context(), workspace.staged_count().ok())
+        })
+        .await?;
         let mut history = session.messages.clone();
         history.extend(context.into_iter().map(Message::User));
         board.append_shell_results(&mut history);

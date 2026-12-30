@@ -2,6 +2,18 @@
 use super::*;
 use git2::{DiffFormat, DiffOptions, ErrorCode, Repository, StatusOptions};
 
+fn staged_diff<'repo>(
+    repo: &'repo Repository,
+    opts: &mut DiffOptions,
+) -> Result<git2::Diff<'repo>> {
+    let tree = match repo.head() {
+        Ok(head) => Some(head.peel_to_tree()?),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(repo.diff_tree_to_index(tree.as_ref(), None, Some(opts))?)
+}
+
 impl Workspace {
     // A linked checkout may point outside the workspace. Accept only the
     // reciprocal registration for a named checkout in our local pool.
@@ -37,7 +49,7 @@ impl Workspace {
     pub(crate) fn git_root(&self) -> bool {
         Self::git_metadata(self.git_base()).is_some()
     }
-    pub(super) fn git_read(&self, name: &str, args: &Value) -> Result<String> {
+    fn git_repository(&self) -> Result<Repository> {
         let expected = Self::git_metadata(self.git_base())
             .context("Open a repository root or a managed worktree")?;
         let repo = Repository::open(self.git_base())?;
@@ -46,6 +58,18 @@ impl Workspace {
                 && repo.path().canonicalize()? == expected,
             "Git workspace mismatch"
         );
+        Ok(repo)
+    }
+
+    /// Compare trees only. A turn starts without reading working file
+    /// contents or putting paths and patch text in the system prompt.
+    pub(crate) fn staged_count(&self) -> Result<usize> {
+        let repo = self.git_repository()?;
+        Ok(staged_diff(&repo, &mut DiffOptions::new())?.deltas().len())
+    }
+
+    pub(super) fn git_read(&self, name: &str, args: &Value) -> Result<String> {
+        let repo = self.git_repository()?;
         let mut text = String::new();
         if name == "git_status" {
             let mut opts = StatusOptions::new();
@@ -71,12 +95,7 @@ impl Workspace {
                 None => false,
             };
             let diff = if staged {
-                let tree = match repo.head() {
-                    Ok(head) => Some(head.peel_to_tree()?),
-                    Err(e) if e.code() == ErrorCode::UnbornBranch => None,
-                    Err(e) => return Err(e.into()),
-                };
-                repo.diff_tree_to_index(tree.as_ref(), None, Some(&mut opts))?
+                staged_diff(&repo, &mut opts)?
             } else {
                 repo.diff_index_to_workdir(None, Some(&mut opts))?
             };

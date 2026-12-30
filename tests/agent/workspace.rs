@@ -184,3 +184,59 @@ async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail(
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn commit_guidance_uses_the_index_at_turn_start_and_keeps_the_worktree_separate() -> Result<()>
+{
+    struct Index;
+    #[async_trait::async_trait]
+    impl Model for Index {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            let second_turn = request
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(t) if t == "check again"));
+            let starting = request.messages.len() == 1;
+            let bash = request.tools.iter().find(|t| t.name == "bash").unwrap();
+            let guidance = format!("{} {}", request.system, bash.description).to_lowercase();
+            assert_eq!(
+                request.system.contains("Already staged at turn start"),
+                !second_turn,
+                "{}",
+                request.system
+            );
+            assert!(!request.system.contains("pre-existing text"));
+            for rule in ["requested hunks", "same file", "report commit scope"] {
+                assert!(guidance.contains(rule), "missing {rule} in {guidance}");
+            }
+            if starting {
+                return Ok(call("git_diff", json!({"staged":true})));
+            }
+            if let Some(Message::Results(results)) = request.messages.last() {
+                assert!(results[0].content.contains("pre-existing text"));
+                assert!(!results[0].content.contains("unstaged text"));
+            }
+            Ok(say("checked"))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let repo = git2::Repository::init(dir.path())?;
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, "pre-existing text\n")?;
+    let mut index = repo.index()?;
+    index.add_path(std::path::Path::new("file.txt"))?;
+    index.write()?;
+    std::fs::write(&file, "unstaged text\n")?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.model = Arc::new(Index);
+    let mut session = Session::default();
+    a.run(&mut session, "test and commit it", Mode::Chat)
+        .await?;
+    assert_eq!(std::fs::read_to_string(&file)?, "unstaged text\n");
+    assert_eq!(repo.index()?.len(), 1);
+    index.clear()?;
+    index.write()?;
+    a.run(&mut session, "check again", Mode::Chat).await?;
+    Ok(())
+}

@@ -97,7 +97,12 @@ impl Agent {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("git_status") {
-            lines.push("Use git_status and git_diff for pre-existing changes. Check staged and unstaged edits separately.".into());
+            lines.push(
+                "Inspect staged and unstaged edits separately with git_status and git_diff.".into(),
+            );
+            if let Some(count @ 1..) = run.board.staged_at_start {
+                lines.push(format!("Already staged at turn start: {count} changed path(s). Preserve that work unless explicitly requested."));
+            }
         }
         if run.lead() && has("bash") {
             lines.push("Long Bash: background=true. Completion is automatic. Verify with shell_status(id, wait=120).".into());
