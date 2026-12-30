@@ -9,7 +9,7 @@ use crate::{
     *,
 };
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{StreamExt, future::BoxFuture, stream};
+use futures_util::{StreamExt, future::BoxFuture};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -249,7 +249,7 @@ impl Run<'_> {
             let description = if self.mode == Mode::Swarm {
                 "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
             } else {
-                "Run named workers concurrently. Assign independent tasks and separate files. Returns all reports."
+                "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
             };
             ts.push(Tool::new(
                 "subagent",
@@ -257,6 +257,13 @@ impl Run<'_> {
                 json!({"tasks":{"type":"array","minItems":1,"items":task}}),
                 &["tasks"],
             ));
+            if self.mode != Mode::Swarm && self.board.pool.pending() {
+                ts.push(Tool::new(
+                    "wait_for_workers",
+                    "Yield until any worker finishes or new input arrives. Reports arrive automatically before your next step.",
+                    json!({}), &[],
+                ));
+            }
             ts.push(Tool::new(
                 "update_plan","Track multi-step work. Send the full ordered list with at most one step in progress.",
                 json!({"plan":{"type":"array","items":{
@@ -416,7 +423,7 @@ impl Agent {
         history.push(Message::user(prompt, images));
         let run = Run {
             progress: None,
-            owners: (mode == Mode::Swarm).then_some(&board.pool.owners),
+            owners: Some(&board.pool.owners),
             handoffs: HashSet::new(),
             mode,
             board: &board,
@@ -425,15 +432,13 @@ impl Agent {
             cursor: 0,
             last_check: 0,
         };
-        let result = if mode == Mode::Swarm {
+        if mode == Mode::Swarm {
             self.observer.event("lead", Event::Swarm(board.input()));
-            tokio::select! {
-                _=board.receive(self)=>unreachable!("input lasts for the turn"),
-                result=self.turn(run,&mut history)=>result,
-                _=board.pool.drive(self,&board)=>unreachable!("pool runs until dropped"),
-            }
-        } else {
-            self.turn(run, &mut history).await
+        }
+        let result = tokio::select! {
+            _ = board.receive(self), if mode == Mode::Swarm => unreachable!("input lasts for the turn"),
+            result = self.turn(run, &mut history) => result,
+            _ = board.pool.drive(self, &board, mode) => unreachable!("pool runs until dropped"),
         };
         session.todos = board.todos.into_inner().unwrap();
         if mode == Mode::Swarm {
@@ -551,10 +556,19 @@ impl Agent {
                     }
                 }
                 if run.lead() {
+                    if remaining == 1 && run.mode != Mode::Swarm && run.board.pool.active() {
+                        run.board.join_workers().await;
+                    }
                     run.board.append_shell_results(history);
                     run.board
                         .append_messages(history, &mut turn_input, remaining == 1)
                         .await;
+                    // A worker can finish while a steering command is running.
+                    if run.mode != Mode::Swarm
+                        && let Some(reports) = run.board.pool.take_reports()
+                    {
+                        history.push(Message::User(format!("[Worker reports]\n{reports}")));
+                    }
                 }
                 let access = if run.mode == Mode::Plan {
                     Access::Read
@@ -606,9 +620,8 @@ impl Agent {
                     tools.retain(|t| {
                         remaining > 1 && !matches!(t.name.as_str(), "subagent" | "board" | "post")
                     });
-                } else if run.mode == Mode::Swarm
-                    && run.lead()
-                    && run.board.pool.active_count() >= self.workers
+                } else if run.lead()
+                    && (remaining == 1 || run.board.pool.active_count() >= self.workers)
                 {
                     // Don't have the model queue duplicate work against a full roster.
                     tools.retain(|t| t.name != "subagent");
@@ -713,6 +726,10 @@ impl Agent {
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
                     if run.lead() && run.board.has_messages() {
+                        continue;
+                    }
+                    if run.lead() && run.mode != Mode::Swarm && run.board.pool.pending() {
+                        run.board.pool.wait_for_report(run.board).await;
                         continue;
                     }
                     if run.lead() && run.mode == Mode::Goal {
@@ -853,7 +870,14 @@ impl Agent {
                             "Skipped delegation due to user steering. Reconsider the pending request."
                         ))
                     } else if call.name == "finish_goal" {
-                        goal(&call.args, reply.calls.len()).inspect(|s| finish = Some(s.clone()))
+                        if run.board.pool.pending() {
+                            Err(anyhow::anyhow!(
+                                "Review outstanding worker reports before finishing."
+                            ))
+                        } else {
+                            goal(&call.args, reply.calls.len())
+                                .inspect(|s| finish = Some(s.clone()))
+                        }
                     } else {
                         self.invoke(&mut run, call, &mut files).await
                     };
@@ -1009,6 +1033,10 @@ impl Agent {
                     .search(field(a, "query")?, a["limit"].as_u64().unwrap_or(5))
                     .await
             }
+            "wait_for_workers" => {
+                run.board.pool.wait_for_report(run.board).await;
+                Ok("Resumed. Check incoming reports and messages.".into())
+            }
             "subagent" => {
                 let jobs = serde_json::from_value(a["tasks"].clone()).map_err(|_| {
                     anyhow::anyhow!("subagent requires a tasks array of objects with string fields name and task")
@@ -1145,7 +1173,6 @@ impl Agent {
             "expected 1 to {} tasks",
             self.workers
         );
-        let roster: Vec<_> = jobs.iter().map(|j| j.name.clone()).collect();
         let mut names = HashSet::new();
         for j in &jobs {
             ensure!(
@@ -1160,46 +1187,9 @@ impl Agent {
                 "use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
             )
         }
-        if run.mode == Mode::Swarm {
-            let status = run.board.pool.submit(jobs, self.workers)?;
-            tokio::task::yield_now().await;
-            return Ok(status);
-        }
-        let roster = &roster;
-        let owners = &Owners::default();
-        let budget = MAX / jobs.len();
-        let reports = stream::iter(jobs)
-            .map(|job| async move {
-                let who = &job.name;
-                self.observer.event(who, Event::Start(&job.task));
-                let mut history = vec![Message::User(job.task)];
-                let mut progress = swarm::Progress::default();
-                let child = Run {
-                    progress: Some(&mut progress),
-                    owners: Some(owners),
-                    handoffs: HashSet::new(),
-                    who,
-                    mode: run.mode,
-                    board: run.board,
-                    roster,
-                    cursor: 0,
-                    last_check: 0,
-                };
-                let result = self
-                    .turn(child, &mut history)
-                    .await
-                    .unwrap_or_else(|e| self.worker_failure(who, e, &progress));
-                self.observer.event(who, Event::Done);
-                crate::context::with_marker(
-                    &format!("[{who}] {result}"),
-                    budget.saturating_sub(1),
-                    "\n[report shortened]\n",
-                )
-            })
-            .buffered(self.workers)
-            .collect::<Vec<_>>()
-            .await;
-        Ok(reports.join("\n"))
+        let status = run.board.pool.submit(jobs, self.workers, run.mode)?;
+        tokio::task::yield_now().await;
+        Ok(status)
     }
 }
 fn goal(a: &Value, n: usize) -> Result<String> {

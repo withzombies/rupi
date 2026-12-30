@@ -141,7 +141,7 @@ fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() 
             .to_string()
         };
         let catalog = json!({"data":[{"id":"fixture"}],"has_more":false}).to_string();
-        // Limit the swarm to two steps so the lead waits for the report
+        // Limit plan and swarm to two steps so the lead waits for the report
         // immediately after launch. This keeps HTTP request order deterministic.
         let (base, handle) = server(vec![
             catalog.clone(),
@@ -204,7 +204,7 @@ fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() 
             if mode != "--plan" {
                 command.arg("--continue");
             }
-            if mode == "--swarm" {
+            if matches!(mode, "--swarm" | "--plan") {
                 command.args(["--workers", "1", "--max-steps", "2"]);
             }
             let out = command.output().unwrap();

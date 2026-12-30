@@ -71,6 +71,9 @@ async fn planning_uses_direct_nemo_for_the_team_and_recovers_a_bad_batch() -> an
             tools::Workspace::new(project.path())?,
         );
         agent.access = Access::All;
+        // Retry, launch, then join before the last request. The fixture
+        // serves responses in order even when lead and worker can overlap.
+        agent.max_steps = 3;
         let mut session = Session::default();
         assert_eq!(
             agent
@@ -88,7 +91,8 @@ async fn planning_uses_direct_nemo_for_the_team_and_recovers_a_bad_batch() -> an
             .map(|(_, b)| b["reasoning_effort"].as_str().unwrap())
             .collect();
         assert_eq!(efforts, [planning, "low", planning, planning, "low"]);
-        for (_, body) in &requests[1..=4] {
+        assert!(requests[4].1.get("tools").is_none());
+        for (_, body) in &requests[1..=3] {
             assert!(!body["tools"].as_array().unwrap().iter().any(|t| matches!(
                 t["function"]["name"].as_str(),
                 Some("bash" | "write" | "edit")

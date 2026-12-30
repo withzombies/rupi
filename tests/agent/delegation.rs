@@ -193,10 +193,8 @@ async fn one_named_task_uses_the_batch_path_and_respects_the_swarm_minimum() -> 
                 assert_eq!(r.agent, "backend-review");
                 return Ok(say("checked"));
             }
-            if !r.options.require_tool
-                && let Some(Message::Results(v)) = r.messages.last()
-            {
-                return Ok(say(&v[0].content));
+            if !r.options.require_tool && r.messages.len() > 1 {
+                return Ok(say(&batch_reports(r.messages)));
             }
             let schema = &r
                 .tools

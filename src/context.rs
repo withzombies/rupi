@@ -34,7 +34,7 @@ pub(crate) enum Notice {
 // Historical transcripts use the user role for both input and context.
 // These labels only group excerpts. Live corrections have exact positions.
 pub(crate) fn notice(text: &str) -> Option<Notice> {
-    if text.starts_with("[Swarm posts") {
+    if text.starts_with("[Swarm posts") || text.starts_with("[Worker reports]") {
         Some(Notice::Worker)
     } else if ["[Background Bash", "[User command", "[Turn diff"]
         .iter()

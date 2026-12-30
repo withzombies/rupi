@@ -3,6 +3,18 @@ use rupi::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+fn batch_reports(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::Results(v) if v[0].name == "subagent" => Some(v[0].content.as_str()),
+            Message::User(text) => text.strip_prefix("[Worker reports]"),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 struct Fake(tokio::sync::Barrier);
 fn call(name: &str, args: Value) -> Reply {
     Reply {
@@ -68,8 +80,8 @@ impl Model for Fake {
             return Ok(say(&posts));
         }
         if r.agent == "lead" {
-            if let Some(result) = result {
-                return Ok(say(&result.content));
+            if result.is_some() {
+                return Ok(say(&batch_reports(r.messages)));
             }
             return Ok(call(
                 "subagent",

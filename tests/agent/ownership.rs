@@ -6,6 +6,7 @@ impl Model for Conflict {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         assert!(!r.tools.iter().any(|t| t.name == "bash"));
         Ok(match r.messages.last().unwrap() {
+            _ if r.agent == "lead" && r.messages.len() > 1 => say(&batch_reports(r.messages)),
             Message::Results(items) => say(&items[0].content),
             _ if r.agent == "lead" => call(
                 "subagent",

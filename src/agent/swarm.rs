@@ -400,6 +400,7 @@ pub(super) struct Pool {
 struct State {
     active: BTreeMap<String, Activity>,
     jobs: VecDeque<Job>,
+    reports: Vec<String>,
     idle: HashMap<String, (Vec<Message>, usize)>,
 }
 struct Activity {
@@ -478,7 +479,7 @@ impl Pool {
         }
         status
     }
-    pub fn submit(&self, jobs: Vec<Job>, limit: usize) -> Result<String> {
+    pub fn submit(&self, jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
         let mut state = self.state.lock().unwrap();
         ensure!(
             state.active.len() + jobs.len() <= limit,
@@ -487,7 +488,7 @@ impl Pool {
         for job in &jobs {
             ensure!(
                 !state.active.contains_key(&job.name),
-                "{} is active; use post for guidance",
+                "{} is already active",
                 job.name
             );
         }
@@ -512,18 +513,66 @@ impl Pool {
         }
         drop(state);
         self.launch.notify_one();
+        if mode != Mode::Swarm {
+            return Ok(format!(
+                "Started {}. Continue independent work. Reports arrive automatically.",
+                names.join(", ")
+            ));
+        }
         Ok(format!(
             "Started {}. {} Share new decisions via post. Do your part. When waiting, use board(wait=120). Verify the integrated result yourself.",
             names.join(", "),
             self.status()
         ))
     }
-    pub async fn drive(&self, agent: &Agent, board: &Board) {
+    // For ordinary delegation publish a report and
+    // retire its worker under the same lock so the lead cannot finish early.
+    pub fn pending(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.active.is_empty() || !state.reports.is_empty()
+    }
+    pub async fn wait_for_report(&self, board: &Board) {
+        loop {
+            let wake = board.wake.notified();
+            let ready = {
+                let state = self.state.lock().unwrap();
+                state.active.is_empty() || !state.reports.is_empty()
+            };
+            if ready {
+                return;
+            }
+            tokio::select! {
+                _ = wake => (),
+                _ = board.steering() => return,
+                _ = board.jobs.completion() => return,
+            }
+        }
+    }
+    pub fn take_reports(&self) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        if state.reports.is_empty() {
+            return None;
+        }
+        let mut reports = std::mem::take(&mut state.reports);
+        if !state.active.is_empty() {
+            let active = state.active.keys().cloned().collect::<Vec<_>>().join(", ");
+            reports.push(format!(
+                "Still running: {active}. More reports will arrive automatically."
+            ));
+        }
+        Some(reports.join("\n"))
+    }
+    pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
         loop {
             let queued = std::mem::take(&mut self.state.lock().unwrap().jobs);
+            let roster: Arc<[String]> = if mode == Mode::Swarm {
+                Arc::default()
+            } else {
+                queued.iter().map(|j| j.name.clone()).collect()
+            };
             for job in queued {
-                running.push(self.worker(agent, board, job))
+                running.push(self.worker(agent, board, job, mode, roster.clone()))
             }
             tokio::select! {
                 _=self.launch.notified()=>(),
@@ -531,7 +580,14 @@ impl Pool {
             }
         }
     }
-    async fn worker(&self, agent: &Agent, board: &Board, job: Job) {
+    async fn worker(
+        &self,
+        agent: &Agent,
+        board: &Board,
+        job: Job,
+        mode: Mode,
+        roster: Arc<[String]>,
+    ) {
         let name = job.name;
         let (mut history, cursor) = self
             .state
@@ -543,26 +599,27 @@ impl Pool {
         agent.observer.event(&name, Event::Start(&job.task));
         // Keep the system prefix stable across peer changes and follow-ups.
         // Model-authored assignments belong in the conversation.
-        history.push(Message::User(format!(
-            "{}\n\n[Team] {}",
-            job.task,
-            self.status()
-        )));
+        history.push(Message::User(if mode == Mode::Swarm {
+            format!("{}\n\n[Team] {}", job.task, self.status())
+        } else {
+            job.task
+        }));
         let mut progress = Progress::default();
         let run = Run {
             progress: Some(&mut progress),
             owners: Some(&self.owners),
             handoffs: HashSet::new(),
             who: &name,
-            mode: Mode::Swarm,
+            mode,
             board,
-            roster: &[],
+            roster: &roster,
             cursor,
             last_check: cursor,
         };
         let result = agent.turn(run, &mut history).await;
         let report = match result {
-            Ok(text) => format!("Report: {text}"),
+            Ok(text) if mode == Mode::Swarm => format!("Report: {text}"),
+            Ok(text) => text,
             Err(e) => {
                 // Don't replay a failed request with an incomplete tool exchange.
                 history.clear();
@@ -573,12 +630,25 @@ impl Pool {
         {
             let mut state = self.state.lock().unwrap();
             state.active.remove(&name);
-            state.idle.insert(name.clone(), (history, cursor));
+            if mode == Mode::Swarm {
+                state.idle.insert(name.clone(), (history, cursor));
+            } else {
+                state.reports.push(crate::context::with_marker(
+                    &format!("[{name}] {report}"),
+                    (MAX / roster.len()).saturating_sub(1),
+                    "\n[report shortened]\n",
+                ));
+            }
             // A still-running sibling may have read an old version. Release
             // claims together at the boundary between waves of work.
             if state.active.is_empty() {
                 self.owners.lock().unwrap().clear();
             }
+        }
+        if mode != Mode::Swarm {
+            agent.observer.event(&name, Event::Done);
+            board.wake.notify_waiters();
+            return;
         }
         // A long report is several complete posts, each smaller than a
         // board page, so a following peer warning can never be clipped.

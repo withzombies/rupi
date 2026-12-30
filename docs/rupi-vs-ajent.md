@@ -12,7 +12,7 @@ The first capability I’d bring to Rupi is context accounting and recovery. A l
 
 ## What the Rupi footer means
 
-In ordinary chat, Rupi calls the primary agent lead even when it works alone. In a footer such as yolo host web, those labels describe authorization, Bash execution and search. The 0/2 tasks counter is a checklist. Only a coordinated run shows swarm. Chat may still delegate a batch and wait for the results.
+In ordinary chat, Rupi calls the primary agent lead even when it works alone. In a footer such as yolo host web, those labels describe authorization, Bash execution and search. The 0/2 tasks counter is a checklist. Only a coordinated run shows swarm. Chat can launch background workers and receive each result directly.
 
 The lead can use `update_plan` to track work in any mode. **Alt-T** or `/todo` opens the checklist. The separate `/plan` mode disables agent file changes and Bash calls. A plain launch defaults to chat. A bare `/swarm` makes that mode stick, `/swarm TASK` runs it once, and `/chat` returns to chat.
 
@@ -144,7 +144,7 @@ Rupi can split implementation across multiple writers and join their work. ajent
 
 | Feature | Rupi | ajent | Evidence |
 |---|---|---|---|
-| **Ordinary delegation** | A `subagent` call runs named tasks concurrently, waits for all and returns bounded reports in assignment order. | `agent_start` returns a job ID. `agent_poll`, `agent_list` and asynchronous result delivery let the parent keep working. | Source |
+| **Ordinary delegation** | A `subagent` call returns immediately. Worker reports arrive automatically between model calls. `wait_for_workers` yields until a result or other input arrives. | `agent_start` returns a job ID. `agent_poll`, `agent_list` and asynchronous result delivery let the parent keep working. | Source |
 | **Coding authority** | Workers inherit live access. They can edit and run checks when allowed. Plan restrictions still apply. | Research children receive read-only tools, including eligible `MCP` and in-repo Git readers. No Bash, writers, `ask_user` or nested agents. | Source |
 | **Dedicated swarm** | `/swarm` can inspect an existing project first, then requires assignment. It normally starts at least two workers, or one at capacity one. The lead also codes. | Background researchers are optional. There is no mandatory team launch, coding swarm mode or lead integration phase. | Terminal |
 | **Communication** | A shared board carries broadcasts, directed posts and reports. The lead sees every post. An Enter correction goes only to the lead. | Jobs report to the parent through polls or injected results. Children have no peer message board. | Terminal |

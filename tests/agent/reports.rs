@@ -19,6 +19,9 @@ impl Model for IncompleteWorker {
             if format!("{:?}", r.messages).contains("FAILED:") {
                 return Ok(say("I can check the partial work"));
             }
+            if r.tools.iter().any(|tool| tool.name == "wait_for_workers") {
+                return Ok(call("wait_for_workers", json!({})));
+            }
             return Ok(call("board", json!({"wait":2})));
         }
         Ok(match step {
@@ -53,10 +56,7 @@ async fn partial_work_reaches_the_lead_even_if_the_worker_ignores_the_report_ste
             assert!(s.posts[0].message.contains("backend.cpp"));
             s.posts[1].message.clone()
         } else {
-            let Message::Results(results) = &s.messages[2] else {
-                panic!()
-            };
-            results[0].content.clone()
+            batch_reports(&s.messages)
         };
         assert!(report.contains("FAILED:"), "{report}");
         assert_eq!(report.matches("backend.cpp").count(), 2, "{report}");
@@ -129,7 +129,10 @@ async fn final_writer_report_keeps_calls_and_checks_but_excerpts_long_reads() ->
                         json!({"tasks":[{"name":"writer","task":"write numbers"}]}),
                     )
                 } else {
-                    assert!(format!("{:?}", r.messages).contains("report with evidence"));
+                    if r.tools.iter().any(|t| t.name == "wait_for_workers") {
+                        return Ok(call("wait_for_workers", json!({})));
+                    }
+                    assert!(batch_reports(r.messages).contains("report with evidence"));
                     say("done")
                 });
             }
@@ -195,5 +198,194 @@ async fn final_writer_report_keeps_calls_and_checks_but_excerpts_long_reads() ->
         std::fs::read_to_string(d.path().join("numbers"))?,
         format!("first line\n{}\nlast line", "零壹".repeat(7900))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_delivers_reports_in_completion_order_before_accepting_a_final_answer() {
+    struct Staggered(tokio::sync::Notify);
+    #[async_trait::async_trait]
+    impl Model for Staggered {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            match r.agent {
+                "slow" => {
+                    self.0.notified().await;
+                    Ok(say("second result"))
+                }
+                "fast" => Ok(say("first result")),
+                "lead" if r.messages.len() == 1 => Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"slow","task":"wait"},{"name":"fast","task":"check"}]}),
+                )),
+                "lead" => {
+                    let history = format!("{:?}", r.messages);
+                    if !history.contains("[fast] first result") {
+                        return Ok(call("wait_for_workers", json!({})));
+                    }
+                    assert_eq!(history.matches("[fast] first result").count(), 1);
+                    if history.contains("[slow] second result") {
+                        assert_eq!(history.matches("[slow] second result").count(), 1);
+                        return Ok(say("integrated"));
+                    }
+                    assert!(history.contains("Still running: slow"));
+                    assert!(r.tools.iter().any(|t| t.name == "wait_for_workers"));
+                    self.0.notify_one();
+                    Ok(say("premature answer"))
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Staggered(Default::default()));
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut Session::default(), "check", Mode::Chat),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+}
+
+#[tokio::test]
+async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Result<()> {
+    struct Background(tokio::sync::Notify);
+    #[async_trait::async_trait]
+    impl Model for Background {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            let has = |name: &str| r.tools.iter().any(|t| t.name == name);
+            assert!(!has("post") && !has("board"));
+            let history = format!("{:?}", r.messages);
+            if r.agent != "lead" {
+                assert!(!has("subagent") && has("write"));
+                if r.agent == "first" && r.messages.len() == 1 {
+                    self.0.notified().await;
+                    return Ok(call(
+                        "write",
+                        json!({"path":"worker.txt","content":"worker"}),
+                    ));
+                }
+                return Ok(say("verified"));
+            }
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"first","task":"write"}]}),
+                ));
+            }
+            if !history.contains("lead.txt") {
+                assert!(has("subagent"));
+                assert!(history.contains("Started first"));
+                assert!(!history.contains("board(wait") && !history.contains("via post"));
+                return Ok(call("write", json!({"path":"lead.txt","content":"lead"})));
+            }
+            if !history.contains("second") {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"second","task":"check"}]}),
+                ));
+            }
+            if !history.contains("[second] verified") {
+                assert!(has("wait_for_workers"));
+                return Ok(call("wait_for_workers", json!({})));
+            }
+            if !history.contains("[first] verified") {
+                self.0.notify_one();
+                return Ok(call("wait_for_workers", json!({})));
+            }
+            for name in ["first", "second"] {
+                assert_eq!(history.matches(&format!("[{name}] verified")).count(), 1);
+            }
+            Ok(say("complete"))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.workers = 2;
+    a.access = Access::Write;
+    a.model = Arc::new(Background(Default::default()));
+    let mut session = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut session, "work", Mode::Chat),
+    )
+    .await??;
+    assert_eq!(answer, "complete");
+    assert!(session.posts.is_empty());
+    assert_eq!(std::fs::read_to_string(d.path().join("lead.txt"))?, "lead");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("worker.txt"))?,
+        "worker"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_finishing_during_steering_reaches_the_very_next_request() -> Result<()> {
+    #[derive(Default)]
+    struct Steering {
+        input: std::sync::Mutex<Option<LeadInput>>,
+        release: Arc<tokio::sync::Notify>,
+        done: Arc<tokio::sync::Notify>,
+    }
+    impl Observer for Steering {
+        fn lead_input(&self, input: LeadInput) {
+            *self.input.lock().unwrap() = Some(input);
+        }
+        fn event(&self, who: &str, event: Event<'_>) {
+            if who == "qa" && matches!(event, Event::Done) {
+                self.done.notify_one();
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl Model for Steering {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent == "qa" {
+                self.release.notified().await;
+                return Ok(say("checks passed"));
+            }
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"qa","task":"check"}]}),
+                ));
+            }
+            if !r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s=="summarize"))
+            {
+                let release = self.release.clone();
+                let done = self.done.clone();
+                self.input
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .send_with_context("summarize", async move {
+                        release.notify_one();
+                        done.notified().await;
+                        vec![]
+                    })?;
+                return Ok(call("wait_for_workers", json!({})));
+            }
+            assert!(batch_reports(r.messages).contains("[qa] checks passed"));
+            Ok(say("received both"))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let model = Arc::new(Steering::default());
+    a.observer = model.clone();
+    a.model = model;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut Session::default(), "check", Mode::Chat),
+    )
+    .await??;
+    assert_eq!(answer, "received both");
     Ok(())
 }

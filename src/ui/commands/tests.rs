@@ -181,9 +181,18 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
     #[async_trait::async_trait]
     impl Model for TwoBuilds {
         async fn complete(&self, request: Request<'_>) -> Result<Reply> {
-            if let Some(Message::Results(results)) = request.messages.last() {
+            let reports: Vec<_> = request
+                .messages
+                .iter()
+                .filter_map(|message| match message {
+                    Message::Results(results) => Some(results[0].content.as_str()),
+                    Message::User(text) => text.strip_prefix("[Worker reports]"),
+                    _ => None,
+                })
+                .collect();
+            if !reports.is_empty() {
                 return Ok(Reply {
-                    text: results[0].content.clone(),
+                    text: reports.join("\n"),
                     ..Default::default()
                 });
             }

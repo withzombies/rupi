@@ -113,19 +113,22 @@ impl Agent {
                     .into(),
             );
         }
-        if has("update_plan") && run.mode == Mode::Plan {
+        if has("update_plan") && run.mode == Mode::Plan && has("subagent") {
             lines.push(format!(
                 "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request (up to {} workers).",
                 self.workers
             ));
         } else if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
-            if run.mode != Mode::Swarm {
+            if run.mode != Mode::Swarm && has("subagent") {
                 lines.push(format!(
-                    "Delegate independent tasks with subagent (up to {} workers).",
+                    "Start independent tasks with subagent (up to {} concurrent workers). Assign separate files. Launch returns immediately. Keep working on your part.",
                     self.workers
                 ));
             }
+        }
+        if has("wait_for_workers") {
+            lines.push("Worker reports arrive privately as each finishes. Avoid duplicate work. If blocked, call wait_for_workers instead of polling. Review the results and verify before finishing.".into());
         }
         if has("ask_user") {
             lines.push("Use ask_user for blocking decisions.".into());

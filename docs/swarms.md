@@ -1,8 +1,10 @@
 # Coordinating a swarm
 
-Use ordinary chat for a single change with a tight dependency chain. In chat, the lead can call `subagent` with several tasks. They run concurrently and the call returns their reports together. Each worker gets space in the result, even when one report is long.
+Use **Chat** for independent assignments. The lead can start one or more named workers with `subagent` and immediately continue its own work or launch more workers up to the concurrency limit. Each worker gets its own conversation and the same file and shell permissions as the lead. Plan mode keeps everyone read-only.
 
-Use `/swarm` when work can proceed in parallel **and** the parts need to agree. For example, one worker can implement a compiler backend while a second builds a conformance suite against the same public interface. The lead can wire up the build and run integration checks while both workers run.
+Workers report directly to the lead. A completion or failure wakes a waiting lead. Results that arrive during a model request are included once before the next request. The lead can use `wait_for_workers` to wait for the next result without polling. Rupi collects outstanding reports before accepting a final answer. Cancelling the turn also stops its workers.
+
+Use **`/swarm`** when agents need to coordinate on a shared message board. For example, one worker can implement a compiler backend while a second builds a conformance suite against the same public interface. The lead can wire up the build and run integration checks while both workers run.
 
 ```text
 /swarm Implement the missing backend using the existing interface. Give implementation and conformance tests separate owners. Keep build integration and verification with the lead.

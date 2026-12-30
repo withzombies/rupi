@@ -49,11 +49,11 @@ Choose one mode at a time. Add a task after a mode for a single turn. Enter just
 
 | Mode | What happens |
 | --- | --- |
-| Chat | The lead can delegate a batch of independent tasks and wait for their reports. |
+| Chat | The lead can launch independent workers and keep working. Each worker reports directly to the lead as it finishes. |
 | Plan | The lead and every worker can inspect files. Execution and edits are disabled. |
 | Goal | The lead continues until it reports completion or a blocker with evidence. Check that evidence before relying on it. |
 | Persistent | A separate review recommends one concrete next action or stops. Rupi carries out recommendations within your existing permissions. Repeated advice ends the loop. |
-| Swarm | The lead launches named workers in the background, coordinates interfaces, does its own work and integrates the results. |
+| Swarm | Named workers and the lead coordinate through a shared message board. The lead integrates and checks the results. |
 
 When an interactive plan finishes, **Plan ready** appears beneath the answer. Press **Enter** on **Implement now** to start work immediately in Chat mode. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and asks again. **Esc** dismisses the prompt without starting a turn.
 
