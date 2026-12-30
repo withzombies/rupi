@@ -150,6 +150,32 @@ impl Timer {
     }
 }
 
+/// Preserve supervisor evidence independently of arbitrary command output.
+#[derive(Debug)]
+pub(crate) struct ShellInterrupted {
+    reason: &'static str,
+    seconds: u64,
+    output: String,
+}
+
+impl ShellInterrupted {
+    pub(crate) fn summary(&self) -> String {
+        format!("bash {} after {}s", self.reason, self.seconds)
+    }
+}
+
+impl std::fmt::Display for ShellInterrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}. Process group stopped. Do not repeat unchanged.\n{}",
+            self.summary(),
+            self.output
+        )
+    }
+}
+impl std::error::Error for ShellInterrupted {}
+
 /// Live handle for one running command. A handle never keeps a process alive.
 /// Dropping the agent's run future also stops the command's process group.
 #[derive(Clone)]
@@ -379,10 +405,12 @@ impl Supervision {
         match result {
             Ok(status) if status.success() => Ok(text),
             Ok(status) => bail!("{status}\n{text}"),
-            Err(reason) => bail!(
-                "bash {reason} after {}s. Process group stopped. Do not repeat unchanged.\n{text}",
-                control.elapsed().as_secs()
-            ),
+            Err(reason) => Err(ShellInterrupted {
+                reason,
+                seconds: control.elapsed().as_secs(),
+                output: text,
+            }
+            .into()),
         }
     }
 }

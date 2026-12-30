@@ -15,6 +15,7 @@ mod jobs;
 pub use jobs::ShellJobs;
 mod shell;
 pub use shell::ShellControl;
+pub(crate) use shell::ShellInterrupted;
 
 pub use crate::Tool;
 pub fn definitions(writable: bool) -> Vec<Tool> {

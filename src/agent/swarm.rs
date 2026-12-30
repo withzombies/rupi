@@ -11,8 +11,29 @@ use std::sync::Weak;
 pub(super) struct Progress {
     files: Vec<String>,
     shell: Option<String>,
+    interruptions: usize,
+    latest_interruption: String,
 }
 impl Progress {
+    pub(super) fn interrupted(&mut self, stop: &tools::ShellInterrupted) {
+        self.interruptions += 1;
+        self.latest_interruption = stop.summary();
+    }
+
+    fn annotate(&self, report: &mut String) {
+        if self.interruptions > 0 {
+            let noun = if self.interruptions == 1 {
+                "shell"
+            } else {
+                "shells"
+            };
+            report.push_str(&format!(
+                "\n[Rupi observed {} interrupted {noun} · latest {}. Check what later verification covered.]",
+                self.interruptions, self.latest_interruption
+            ));
+        }
+    }
+
     // A tool-free final report changes the request prefix. Reprocessing an
     // entire implementation can take longer than the report itself. Excerpt
     // read results only for a writer, preserving calls verbatim plus all
@@ -622,7 +643,7 @@ impl Pool {
             last_check: cursor,
         };
         let result = agent.turn(run, &mut history).await;
-        let report = match result {
+        let mut report = match result {
             Ok(text) if mode == Mode::Swarm => format!("Report: {text}"),
             Ok(text) => text,
             Err(e) => {
@@ -631,6 +652,7 @@ impl Pool {
                 agent.worker_failure(&name, e, &progress)
             }
         };
+        progress.annotate(&mut report);
         let cursor = board.posts.lock().unwrap().len();
         {
             let mut state = self.state.lock().unwrap();

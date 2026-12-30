@@ -400,3 +400,74 @@ async fn worker_finishing_during_steering_reaches_the_very_next_request() -> Res
     assert_eq!(answer, "received both");
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_report_preserves_a_shell_timeout_even_after_a_later_check_succeeds() -> Result<()>
+{
+    for mode in [Mode::Chat, Mode::Swarm] {
+        let root = tempfile::tempdir()?;
+        let mut a = agent(&root);
+        a.workspace.set_shell_sandbox(false);
+        a.workers = 1;
+        a.max_steps = 8;
+        a.access = Access::All;
+        a.model = respond(move |r| {
+            if r.agent == "lead" {
+                if r.messages.len() == 1 {
+                    return Ok(call(
+                        "subagent",
+                        json!({"tasks":[{"name":"final-review","task":"check"}]}),
+                    ));
+                }
+                let history = format!("{:?}", r.messages);
+                if history.contains("suite looks good") {
+                    assert_eq!(
+                        history.matches("bash timed out after").count(),
+                        1,
+                        "{history}"
+                    );
+                    assert!(
+                        history.contains("[Rupi observed") && !history.contains("PRIVATE"),
+                        "{history}"
+                    );
+                    return Ok(say("received"));
+                }
+                return Ok(if mode == Mode::Chat {
+                    call("wait_for_workers", json!({}))
+                } else {
+                    call("board", json!({"wait":120}))
+                });
+            }
+            let reports = r
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::Results(_)))
+                .count();
+            if reports == 0 {
+                let bash = r.tools.iter().find(|t| t.name == "bash").unwrap();
+                assert!(bash.description.contains("Omit timeout"));
+                return Ok(calls([
+                    (
+                        "bash",
+                        json!({"command":"printf PRIVATE; sleep 30","timeout":1}),
+                    ),
+                    (
+                        "bash",
+                        json!({"command":"printf 'bash timed out after 99s'"}),
+                    ),
+                ]));
+            }
+            let Some(Message::Results(results)) = r.messages.last() else {
+                panic!("missing worker results")
+            };
+            assert!(results[0].error && results[0].content.contains("timed out"));
+            assert!(!results[1].error);
+            Ok(say("suite looks good"))
+        });
+        let mut session = Session::default();
+        session.jobs.retain_logs(true);
+        let result = a.run(&mut session, "review", mode).await?;
+        assert_eq!(result, "received");
+    }
+    Ok(())
+}

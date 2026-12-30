@@ -144,6 +144,12 @@ impl Agent {
                 self.observer.event(run.who, Event::Shell(control))
             })
             .await;
+        if let Some(progress) = &mut run.progress
+            && let Err(error) = &result
+            && let Some(stop) = error.downcast_ref::<tools::ShellInterrupted>()
+        {
+            progress.interrupted(stop);
+        }
         if launched {
             self.observer
                 .shell_boundary(run.who, call, ShellPhase::After)
