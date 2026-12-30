@@ -140,9 +140,9 @@ pub(crate) fn failure(content: &str) -> String {
     else {
         return short(content, 144);
     };
-    let mut lines = body.lines().map(str::trim).filter(|s| !s.is_empty());
-    let diagnostic = lines
-        .clone()
+    let mut lines = body.lines().map(str::trim_end).filter(|s| !s.is_empty());
+    let mut rest = lines.clone();
+    let diagnostic = rest
         .find(|s| {
             let lower = s.to_ascii_lowercase();
             [
@@ -169,7 +169,19 @@ pub(crate) fn failure(content: &str) -> String {
         })
         .or_else(|| lines.next_back());
     if let Some(detail) = diagnostic {
-        format!("exit {status} · {}", short(detail, 140))
+        // CMake often prints a location, a description and a missing path
+        // on three separate lines. Stop at the first complete diagnostic.
+        let mut detail = detail.trim_start().to_owned();
+        if detail.starts_with("CMake Error") {
+            for line in rest.take(2) {
+                if !detail.ends_with(':') || !line.starts_with(char::is_whitespace) {
+                    break;
+                }
+                detail.push(' ');
+                detail.push_str(line.trim_start());
+            }
+        }
+        format!("exit {status} · {}", short(&detail, 140))
     } else {
         format!("exit {status}")
     }

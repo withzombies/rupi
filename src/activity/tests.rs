@@ -53,6 +53,28 @@ fn tool_and_failure_previews_keep_the_actionable_part() {
 }
 
 #[test]
+fn cmake_failures_show_the_missing_input_without_copying_the_rest_of_the_log() {
+    let header = "CMake Error at CMakeLists.txt:86 (add_executable):";
+    for (body, want) in [
+        (
+            "  Cannot find source file:\n\n    src/parser.cpp",
+            "Cannot find source file: src/parser.cpp",
+        ),
+        (
+            "  No SOURCES given to target: tests",
+            "No SOURCES given to target: tests",
+        ),
+    ] {
+        let output = format!(
+            "Error: exit status: 1\n{header}\n{body}\n\n  irrelevant\n-- Configuring incomplete"
+        );
+        assert_eq!(failure(&output), format!("exit 1 · {header} {want}"));
+    }
+    let other = "exit status: 1\napp.cpp:4: error: missing header\n  unrelated source";
+    assert_eq!(failure(other), "exit 1 · app.cpp:4: error: missing header");
+}
+
+#[test]
 fn latest_progress_skips_blank_redraws_and_truncates_on_character_boundaries() {
     assert_eq!(latest("\r\n\t\x07 ", 50), None);
     assert_eq!(
