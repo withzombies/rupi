@@ -270,6 +270,9 @@ impl Ui {
         if capture {
             self.changes.clear();
         }
+        // A fast provider can already be running tools by our first redraw.
+        let inbox = LeadInbox::default();
+        let lead = inbox.sender();
         let task = Task::spawn(async move {
             let mut before = None;
             let prepare = async {
@@ -286,7 +289,7 @@ impl Ui {
                 staged
             };
             let result = agent
-                .run_with_context(&mut session, &prompt, images, mode, prepare)
+                .run_with_inbox(&mut session, &prompt, images, mode, prepare, inbox)
                 .await;
             if let Some(before) = before
                 && let Ok(patch) = tokio::task::spawn_blocking(move || before.compare(&root)).await
@@ -301,7 +304,7 @@ impl Ui {
             updates: rx,
             access,
             model,
-            lead: None,
+            lead: Some(lead),
             swarm: None,
         });
         Ok(())

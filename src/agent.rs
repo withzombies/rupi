@@ -26,7 +26,7 @@ use std::{
     },
     time::Duration,
 };
-pub use swarm::{LeadInput, SwarmInput};
+pub use swarm::{LeadInbox, LeadInput, SwarmInput};
 const LAUNCH: &str = "[rupi] Inspection is over. The subagent tool is available now. Call it once with short, independent named tasks.";
 
 /// A persistent review or final swarm report failed after work finished.
@@ -276,17 +276,32 @@ impl Agent {
         mode: Mode,
         context: impl Future<Output = Vec<String>> + Send,
     ) -> Result<String> {
+        self.run_with_inbox(session, prompt, images, mode, context, LeadInbox::default())
+            .await
+    }
+    /// Run with a pre-opened inbox. The observer receives a sender for
+    /// this same inbox, and the inbox cannot be reused for another turn.
+    pub async fn run_with_inbox(
+        &self,
+        session: &mut Session,
+        prompt: &str,
+        images: Vec<Image>,
+        mode: Mode,
+        context: impl Future<Output = Vec<String>> + Send,
+        inbox: LeadInbox,
+    ) -> Result<String> {
         ensure!(
             !prompt.trim().is_empty() || !images.is_empty(),
             "empty prompt"
         );
         ensure!(self.workers > 0, "workers must be positive");
+        self.observer.lead_input(inbox.sender());
         let mut board = Board {
+            inbox: inbox.0,
             jobs: session.jobs.clone(),
             todos: Mutex::new(session.todos.clone()),
             ..Board::default()
         };
-        self.observer.lead_input(board.lead_input());
         let context = context.await;
         // A user command may have just changed the project instructions.
         let workspace = self.workspace.clone();

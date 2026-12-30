@@ -133,6 +133,9 @@ async fn commands_can_finish_while_the_user_keeps_steering_before_the_first_requ
     agent.observer = model.clone();
     agent.model = model.clone();
     let mut session = Session::default();
+    let inbox = LeadInbox::default();
+    let early = inbox.sender();
+    let mut receipt = early.send_tracked("use the debug build", std::future::ready(vec![]))?;
     let context = async {
         let input = model.0.lock().unwrap().clone().expect("open inbox");
         let later = input.clone();
@@ -148,9 +151,11 @@ async fn commands_can_finish_while_the_user_keeps_steering_before_the_first_requ
     };
     agent.max_steps = 2;
     let answer = agent
-        .run_with_context(&mut session, "start", vec![], Mode::Chat, context)
+        .run_with_inbox(&mut session, "start", vec![], Mode::Chat, context, inbox)
         .await?;
     assert_eq!(answer, "received");
+    receipt.try_recv()?;
+    assert!(early.send("too late").is_err());
     let inputs = session
         .messages
         .iter()
@@ -164,12 +169,13 @@ async fn commands_can_finish_while_the_user_keeps_steering_before_the_first_requ
         [
             "first command",
             "start",
+            "use the debug build",
             "second command",
             "explain",
             "briefly"
         ]
     );
-    assert_eq!(session.messages.len(), 6);
+    assert_eq!(session.messages.len(), 7);
     Ok(())
 }
 

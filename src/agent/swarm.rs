@@ -164,6 +164,17 @@ struct Pending {
     closed: bool,
 }
 
+/// Input for one turn. Create it before spawning the agent so an editor
+/// can send corrections immediately, even before the first poll. Dropping
+/// the inbox or ending the turn closes every sender.
+#[derive(Default)]
+pub struct LeadInbox(pub(super) Arc<Inbox>);
+impl LeadInbox {
+    pub fn sender(&self) -> LeadInput {
+        LeadInput(Arc::downgrade(&self.0))
+    }
+}
+
 /// Send user messages to the main conversation between steps of one turn.
 #[derive(Clone)]
 pub struct LeadInput(Weak<Inbox>);
@@ -274,9 +285,6 @@ impl Board {
         }))
     }
 
-    pub(super) fn lead_input(&self) -> LeadInput {
-        LeadInput(Arc::downgrade(&self.inbox))
-    }
     pub(super) fn has_messages(&self) -> bool {
         let pending = self.inbox.pending.lock().unwrap();
         !pending.messages.is_empty() || (!pending.closed && self.jobs.pending())

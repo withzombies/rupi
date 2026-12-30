@@ -60,3 +60,41 @@ async fn a_buffered_enter_cannot_approve_a_plan_before_the_first_render() -> Res
     model.finish(&mut ui, "implemented").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn enter_can_steer_before_the_first_terminal_refresh_and_tab_still_waits() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("start");
+    // No tick, yield or model event between launching and the next key batch.
+    let mut keys = VecDeque::from([
+        Event::Paste("check first".into()),
+        Event::Key(KeyEvent::new(K::Enter, Mod::NONE)),
+        Event::Paste("later".into()),
+        Event::Key(KeyEvent::new(K::Tab, Mod::NONE)),
+    ]);
+    assert!(ui.buffered_submission(&mut keys).is_none());
+    assert_eq!(ui.queue.steering.len(), 1, "{}", ui.hint);
+    assert_eq!(ui.queue.items.len(), 1);
+    let first = model.next(&mut ui).await;
+    assert_eq!(first.users, ["start", "check first"]);
+    first.answer("checked");
+    let queued = model.next(&mut ui).await;
+    assert_eq!(queued.users, ["start", "check first", "later"]);
+    queued.answer("done");
+    model.finish(&mut ui, "done").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_before_the_first_refresh_recovers_an_immediate_correction() -> Result<()> {
+    let (_root, mut ui, _) = testing::project()?;
+    ui.submit("/goal check");
+    ui.input(Event::Paste("and test it".into()));
+    ui.input(Event::Key(KeyEvent::new(K::Enter, Mod::NONE)));
+    ui.cancel();
+    assert!(ui.edit.is_empty());
+    assert!(ui.queue.paused);
+    assert_eq!(ui.queue.items.len(), 1);
+    assert_eq!(ui.queue.items[0].draft, "and test it");
+    Ok(())
+}
