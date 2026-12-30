@@ -68,14 +68,23 @@ impl Terminal {
                 return Ok(());
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
             ensure!(
-                !left.is_zero() && poll(&mut fds, left.as_millis() as u16)? > 0,
+                !left.is_zero(),
                 "waiting for {label:?}, got {:?}",
                 String::from_utf8_lossy(&self.pending)
             );
+            // Another child can exit while this test waits. Retry interrupted
+            // I/O against the original deadline, without resending any keys.
+            let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+            match poll(&mut fds, left.as_millis().max(1) as u16) {
+                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+                ready => ready?,
+            };
             let mut buf = [0; 8192];
-            let n = self.input.read(&mut buf).context("terminal closed")?;
+            let n = match self.input.read(&mut buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result.context("terminal closed")?,
+            };
             ensure!(
                 n > 0,
                 "unexpected EOF waiting for {label}: {:?}",
