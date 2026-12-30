@@ -1,0 +1,54 @@
+# Evaluating a local model
+
+Start with the [two live tests](../README.md#testing). They check file ownership, concurrency, review decisions and program behavior on disposable projects. The regular test suite uses deterministic models to exercise cancellation, permissions, worker errors and late board messages.
+
+## Check the modes in one conversation
+
+In a disposable checkout with a known bug, start `rupi --provider superalloy` and try the following turns. Substitute your own task and test command.
+
+```text
+/plan Shipping should be free at 5000 cents. Ask a worker to inspect the tests and plan the smallest fix.
+/auto
+/persistent Diagnose the boundary error in one sentence. End the first answer there. On the automatic follow-up, fix it and add a regression. I'll run the tests.
+/ask
+/goal Run the regression and the full suite. Fix any failures and show the evidence.
+```
+
+1. Check the working tree after planning. It should be unchanged. If the lead delegated, the worker also had read-only tools.
+2. In persistent mode, look for **reviewing** and then the next action. Check that the implementation and test changed. Auto grants file writes, so the agent should leave execution to you.
+3. Review the proposed Bash command and its deadline. A completed goal includes the model's evidence. Check the actual results, including whether the new test detects the original bug.
+
+For a normal task, omit the request to pause after diagnosis. If the lead finishes on the first pass, the reviewer can stop immediately.
+
+## Run a larger swarm
+
+This recipe exports a single Git revision. It leaves local changes alone, omits Git history and keeps the session, activity log and answer outside the agent's workspace. Start in the project with `rupi` on your path.
+
+```sh
+run=$(mktemp -d)
+mkdir "$run/project"
+git rev-parse HEAD > "$run/revision"
+git archive "$(cat "$run/revision")" > "$run/source.tar"
+tar -xf "$run/source.tar" -C "$run/project"
+(
+  cd "$run/project" || exit
+  rupi --provider superalloy --models
+  rupi --sandbox-check
+  time rupi --provider superalloy --swarm --access yolo \
+    --bash-timeout 45 --session-dir "$run/logs" -v \
+    -p 'rewrite nginx in c++ using kevent' \
+    > "$run/answer.txt" 2> "$run/activity.txt"
+)
+printf 'Inspect %s\n' "$run"
+```
+
+Use a project and prompt that go together. This example assumes an existing C++ server with a missing macOS event backend. Choose a longer timeout for large builds. To run local server tests on macOS, add `--allow-loopback` after reviewing the [network implications](sandbox.md#what-the-os-enforces). On Linux, the server and client must run in the same sandboxed command.
+
+### What to measure
+
+- **Time to useful work.** Note the first assignment, first project edit and first successful integrated build. Distinguish time spent generating arguments from time spent compiling. A Bash deadline only affects the latter.
+- **Coordination.** Look for separate owners, messages about the common interface, reports from every worker, and a lead that checks the result. A high worker count alone says little about throughput.
+- **Correctness.** Build from a clean copy without generated build directories. Use an independent check the model hasn't seen. For the example server, check the configuration, static files, HEAD, missing paths, proxying, concurrent clients and shutdown. Use the same sandbox or an isolated machine for the generated code.
+- **Repeatability.** Give each run a fresh copy of the same revision. Record the model ID, request limits, worker count, effort, timeout and any competing inference load. Change one setting at a time. Count failed runs and manual interventions. Record a resumed run separately.
+
+To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt unchanged. To isolate the cost of reasoning on a supported model, repeat with `--effort none`. Inspect correctness as well as elapsed time. A passing example project doesn't establish compatibility with all of nginx.
