@@ -6,9 +6,9 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::{io::AsyncReadExt, sync::watch};
+use tokio::{io::AsyncReadExt, sync::watch, time::Instant};
 
 pub(super) const DEFAULT_LIMITS: (u64, u64) = (120, 600);
 
@@ -75,6 +75,19 @@ pub struct ShellControl {
     output: Arc<Mutex<Output>>,
 }
 impl ShellControl {
+    fn new(timeout: Duration) -> (Self, watch::Receiver<Option<Instant>>) {
+        let started = Instant::now();
+        let (deadline, changes) = watch::channel(Some(started + timeout));
+        (
+            Self {
+                started,
+                deadline,
+                output: Default::default(),
+            },
+            changes,
+        )
+    }
+
     pub(super) fn capture(&self, log: super::jobs::Capture) {
         self.output.lock().unwrap().capture = log;
     }
@@ -90,6 +103,9 @@ impl ShellControl {
         self.started.elapsed()
     }
     pub fn remaining(&self) -> Duration {
+        if self.deadline.is_closed() {
+            return Duration::ZERO;
+        }
         self.deadline
             .borrow()
             .map(|d| d.saturating_duration_since(Instant::now()))
@@ -200,13 +216,7 @@ async fn supervise(
     ));
     let stdout = child.stdout.take().context("no stdout")?;
     let stderr = child.stderr.take().context("no stderr")?;
-    let now = Instant::now();
-    let (deadline, mut changes) = watch::channel(Some(now + Duration::from_secs(timeout as u64)));
-    let control = ShellControl {
-        started: now,
-        deadline,
-        output: Default::default(),
-    };
+    let (control, mut changes) = ShellControl::new(Duration::from_secs(timeout as u64));
     started(control.clone());
 
     // Poll a single drain/wait future, even when the user changes the timer.
@@ -236,7 +246,7 @@ async fn supervise(
             tokio::select! {
                 biased;
                 _ = changes.changed() => continue,
-                _ = tokio::time::sleep_until(until.into()) => break Err("timed out"),
+                _ = tokio::time::sleep_until(until) => break Err("timed out"),
                 status = &mut complete => break Ok(status?),
             }
         }
@@ -252,7 +262,7 @@ async fn supervise(
         Ok(status) => bail!("{status}\n{text}"),
         Err(reason) => bail!(
             "bash {reason} after {}s. Process group stopped. Do not repeat unchanged.\n{text}",
-            now.elapsed().as_secs()
+            control.elapsed().as_secs()
         ),
     }
 }
@@ -274,6 +284,7 @@ async fn launcher_errors_are_returned_to_the_agent_and_close_progress_handles() 
     assert!(message.contains("launcher diagnostic"), "{message}");
     let handle = handle.unwrap();
     assert!(!handle.active());
+    assert_eq!(handle.remaining(), Duration::ZERO);
     tokio::time::timeout(Duration::from_secs(1), handle.finished())
         .await
         .unwrap();
@@ -327,4 +338,19 @@ impl Output {
         self.first.extend(self.last);
         String::from_utf8_lossy(&self.first).into_owned()
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn changing_a_deadline_counts_from_now_and_cancel_is_final() {
+    let (control, _changes) = ShellControl::new(Duration::from_secs(60));
+    tokio::time::advance(Duration::from_secs(45)).await;
+    assert_eq!(control.elapsed(), Duration::from_secs(45));
+    assert_eq!(control.remaining(), Duration::from_secs(15));
+    control.set_remaining(120).unwrap();
+    tokio::time::advance(Duration::from_secs(100)).await;
+    assert_eq!(control.remaining(), Duration::from_secs(20));
+    assert!(control.cancel());
+    assert!(!control.cancel());
+    assert_eq!(control.remaining(), Duration::ZERO);
+    assert!(control.set_remaining(10).is_err());
 }
