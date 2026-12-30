@@ -143,3 +143,133 @@ async fn replay_shows_delivered_steering_once_even_when_it_looks_like_an_interna
     script.finish(&mut ui, "ok").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_saved_plan_selected_from_the_session_picker_waits_for_f2_and_uses_the_original_model()
+-> Result<()> {
+    use testing::{key, render};
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/sessions");
+    assert!(
+        ui.panel == Panel::None
+            && ui
+                .pending
+                .iter()
+                .any(|s| s.to_string().contains("No saved conversations"))
+    );
+    ui.submit("/plan make a greeting");
+    model.complete(&mut ui, "Write hello.txt").await;
+    let plan = ui.journal.as_ref().unwrap().id().unwrap().to_owned();
+    key(&mut ui, K::Esc, Mod::NONE);
+    ui.submit("/new");
+    let mut other = ui.choice.clone().unwrap();
+    other.id = "other".into();
+    ui.list.models.push(other.clone());
+    ui.use_model(other);
+    ui.submit("unrelated");
+    model.complete(&mut ui, "different answer").await;
+    ui.submit("/resume");
+    assert!(ui.panel == Panel::Sessions);
+    key(&mut ui, K::Down, Mod::NONE);
+    assert_eq!(ui.index, 1);
+    if ui.saved_sessions[ui.index].id != plan {
+        key(&mut ui, K::Up, Mod::NONE);
+    }
+    for width in [40, 100] {
+        let screen = render(&mut ui, width, 14);
+        assert!(
+            screen.contains(&plan) && screen.contains("make a greeting"),
+            "{screen}"
+        );
+    }
+    key(&mut ui, K::Char('x'), Mod::CONTROL);
+    assert!(matches!(ui.clipboard.paste()?, clipboard::Content::Text(s) if s == "make a greeting"));
+    key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.panel == Panel::None && !ui.busy());
+    assert_eq!(ui.choice.as_ref().unwrap().id, "test");
+    assert_eq!(ui.last_answer, "Write hello.txt");
+    assert_eq!(ui.journal.as_ref().unwrap().id(), Some(plan.as_str()));
+    assert!(render(&mut ui, 78, 7).contains("F2 review"));
+    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Enter, Mod::NONE);
+    let run = model.next(&mut ui).await;
+    assert_eq!(run.answers, ["Write hello.txt"]);
+    run.answer("implemented");
+    model.finish(&mut ui, "implemented").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn restored_team_posts_and_missing_images_are_visible_without_restarting_workers()
+-> Result<()> {
+    let (_root, mut ui, _model) = testing::project()?;
+    ui.log_start("review screenshot", Mode::Swarm, 1)?;
+    ui.session.messages.push(Message::user(
+        "review screenshot",
+        vec![Image::new("image/png", b"sample")?],
+    ));
+    for (from, message) in [("you", "focus on status"), ("qa", "looks good")] {
+        ui.session.posts.push(Post {
+            from: from.into(),
+            to: None,
+            message: message.into(),
+        });
+    }
+    ui.log_finish(Some("finished"), sessions::AnswerKind::Reply);
+    ui.submit("/restart");
+    assert!(!ui.busy() && !ui.members.contains_key("you"));
+    assert_eq!(ui.members["qa"].activity(), "saved posts");
+    assert_eq!(ui.board.post().unwrap().message, "looks good");
+    assert!(
+        ui.pending
+            .iter()
+            .any(|line| line.to_string().contains("1 image(s) omitted"))
+    );
+    assert!(matches!(&ui.session.messages[0], Message::User(text) if text.contains("omitted")));
+    assert!(ui.images.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits() -> Result<()> {
+    use testing::{key, render};
+    let (root, mut ui, _model) = testing::project()?;
+    let mut other = sessions::Journal::new(
+        root.path().join("logs"),
+        ui.settings.workspace.root().to_owned(),
+    );
+    other.begin(
+        &ui.choice.as_ref().unwrap().into(),
+        "work elsewhere",
+        Mode::Plan,
+        0,
+        &Session::default(),
+    )?;
+    let write = Call {
+        id: "touch".into(),
+        name: "write".into(),
+        args: serde_json::json!({"path":"file.txt","content":"hello"}),
+    };
+    let log = other.recorder();
+    log.observe("lead", &Event::Tool(&write))?;
+    log.observe(
+        "lead",
+        &Event::Result(&ToolResult::from_call(&write, Ok("ok".into()))),
+    )?;
+    ui.submit("/sessions");
+    key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.panel == Panel::Sessions);
+    assert!(render(&mut ui, 76, 12).contains("session busy"));
+    assert!(ui.session.messages.is_empty() && ui.edit.is_empty());
+    other.interrupt();
+    key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.panel == Panel::None);
+    assert_eq!(ui.edit.lines(), ["/plan work elsewhere"]);
+    assert!(
+        ui.pending
+            .iter()
+            .any(|s| s.to_string().contains("file.txt"))
+    );
+    assert!(!ui.busy());
+    Ok(())
+}

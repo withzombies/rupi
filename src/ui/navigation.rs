@@ -204,12 +204,12 @@ impl Ui {
             K::Char('r') if self.panel == Panel::Models => return Some("/models".into()),
             K::Enter if self.panel == Panel::Models => self.choose(self.index),
             K::Enter if self.panel == Panel::Sessions => {
-                if let Some(entry) = self.saved_sessions.get(self.index) {
-                    let id = entry.id.clone();
-                    self.open(Panel::None);
-                    if let Err(e) = self.session_command("/resume", &id) {
-                        self.note(format!("{e:#}"), GOLD);
-                    }
+                if let Some(id) = self.saved_sessions.get(self.index).map(|e| e.id.clone())
+                    && let Err(e) = self.session_command("/resume", &id)
+                {
+                    // Successful restore closes the picker. Keep this row
+                    // selected when the writer is busy or a model is missing.
+                    self.hint = clean(&format!("{e:#}"));
                 }
             }
             K::Tab | K::Right if self.panel != Panel::Models => self.open(match self.panel {
