@@ -133,6 +133,19 @@ async fn each_read_in_a_batch_requires_its_own_path_and_can_be_corrected() {
         .await
         .unwrap();
     let requests = server.join().unwrap();
+    let read = requests[0].1["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| &tool["function"])
+        .find(|tool| tool["name"] == "read")
+        .unwrap();
+    assert_eq!(read["parameters"]["required"], json!(["path"]));
+    let guidance = read["description"].as_str().unwrap();
+    assert!(
+        guidance.contains("path on every call") && guidance.contains("offset"),
+        "{guidance}"
+    );
     let Message::Results(results) = &session.messages[2] else {
         panic!()
     };

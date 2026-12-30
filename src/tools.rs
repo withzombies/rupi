@@ -28,7 +28,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
     let path = json!({"type":"string","description":"Path relative to the workspace or absolute inside it"});
     let mut tools = vec![Tool::new(
         "read",
-        "Read a text file. offset is a 1-based line number. Defaults to 2000 lines, up to 50 KiB.",
+        "Read a text file. Include path on every call, even when only offset changes. Lines start at 1. Defaults to 2000 lines, up to 50 KiB.",
         json!({"path":path,"offset":number,"limit":number}),
         &["path"],
     )];
