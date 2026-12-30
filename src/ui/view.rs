@@ -232,6 +232,11 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
             }
         }
         let mut text = vec![format!(" {spin} ").fg(MINT)];
+        let slowest = ui
+            .members
+            .iter()
+            .filter_map(|(name, m)| Some((name, m.request?, m.slow_request()?)))
+            .min_by_key(|(_, started, _)| *started);
         if let Some((name, shell)) = running {
             text.push(
                 format!(
@@ -242,6 +247,9 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 .bold(),
             );
             text.push(name.to_owned().fg(LILAC));
+        } else if let Some((name, _, progress)) = &slowest {
+            text.push(format!("{name} ").fg(LILAC));
+            text.push(progress.clone().bold());
         } else {
             text.push(format!(" {state}  ").bold());
             text.push(format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED));
@@ -250,9 +258,10 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
             name.as_str() != "lead"
                 && !m.done
                 && running.is_none_or(|(owner, _)| owner != name.as_str())
+                && (running.is_some() || slowest.as_ref().is_none_or(|(owner, ..)| owner != name))
         }) {
             text.push(format!("   {name} ").fg(LILAC));
-            text.push(short(&m.state, 24).fg(MUTED));
+            text.push(short(&m.activity(), 24).fg(MUTED));
         }
         f.render_widget(Line::from(text), top);
         if let Some((name, shell)) = running {
@@ -724,7 +733,12 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                 .collect();
             choices(f, left, items, ui.index);
             if let Some((name, m)) = ui.members.iter().nth(ui.index) {
-                let mut lines = vec![Line::from(format!("  {}", m.state)).fg(MINT).bold()];
+                let [status, transcript] = Layout::vertical([Length(1), Min(0)]).areas(right);
+                f.render_widget(
+                    Line::from(format!("  {}", m.activity())).fg(MINT).bold(),
+                    status,
+                );
+                let mut lines = Vec::new();
                 lines.extend(
                     m.lines
                         .iter()
@@ -748,7 +762,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                         .fg(GOLD),
                     );
                 }
-                detail(f, right, lines, &mut ui.scroll)
+                detail(f, transcript, lines, &mut ui.scroll)
             }
         }
         Panel::Select | Panel::Board => unreachable!(),
@@ -884,6 +898,39 @@ pub(super) mod tests {
         assert!(render(&mut u, 100, 20).contains("! dev  failed"));
         u.update("dev".into(), Update::Start("try again".into()));
         assert!(render(&mut u, 100, 20).contains("● dev  working"));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reasoning() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.active = Mode::Swarm;
+        u.update("docs".into(), Update::Start("review docs".into()));
+        u.update(
+            "docs".into(),
+            Update::Inference(tokio::time::Instant::now()),
+        );
+        assert!(!render(&mut u, 40, 5).contains("waiting"));
+        tokio::time::advance(Duration::from_secs(74)).await;
+        assert!(render(&mut u, 40, 5).contains("docs model 74s"));
+        u.open(Panel::Agents);
+        let pending = render(&mut u, 40, 12);
+        assert!(
+            pending.contains("model 74s") && pending.contains("waiting"),
+            "{pending}"
+        );
+        u.open(Panel::Board);
+        assert!(render(&mut u, 40, 20).contains("model 74s"));
+        u.update("docs".into(), Update::Text("secret".repeat(512), true));
+        u.open(Panel::Agents);
+        let generating = render(&mut u, 40, 12);
+        assert!(
+            generating.contains("thinking 74s") && generating.contains("3.0 KiB"),
+            "{generating}"
+        );
+        assert!(!generating.contains("secret"));
+        u.update("docs".into(), Update::Usage(Some(120), 3072));
+        assert!(!render(&mut u, 40, 12).contains("74s"));
+        u.cancel();
     }
     #[test]
     fn panels_render_and_switch_at_small_sizes() {

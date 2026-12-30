@@ -2,6 +2,7 @@ use super::*;
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(super) enum Update {
+    Inference(tokio::time::Instant),
     Swarm(SwarmInput),
     Shell(tools::ShellControl),
     Text(String, bool),

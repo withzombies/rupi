@@ -80,13 +80,20 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
 
 // A request snapshots its settings before entering the HTTP queue. Replacing
 // the choice leaves active streams and the endpoint's shared capacity intact.
-struct LiveModel(watch::Receiver<Choice>);
+struct LiveModel {
+    choice: watch::Receiver<Choice>,
+    updates: bridge::Channel,
+}
 
 #[async_trait::async_trait]
 impl Model for LiveModel {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        let _ = self.updates.send((
+            request.agent.into(),
+            Update::Inference(tokio::time::Instant::now()),
+        ));
         let model = {
-            let choice = self.0.borrow();
+            let choice = self.choice.borrow();
             choice.endpoint.model(&choice.id)
         };
         model.complete(request).await
@@ -105,10 +112,13 @@ pub(super) struct Commands {
     pub task: Option<JoinHandle<Result<String>>>,
 }
 impl Commands {
-    pub fn start_model(&mut self, choice: &Choice) -> Arc<dyn Model> {
+    pub fn start_model(&mut self, choice: &Choice, updates: bridge::Channel) -> Arc<dyn Model> {
         let (tx, rx) = watch::channel(choice.clone());
         self.model = Some(tx);
-        Arc::new(LiveModel(rx))
+        Arc::new(LiveModel {
+            choice: rx,
+            updates,
+        })
     }
 
     pub fn live(&self) -> &str {

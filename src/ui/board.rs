@@ -256,7 +256,7 @@ pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
                 let state = ui.members.get(name);
                 let icon = state.map_or("·", Member::icon);
                 let activity = state
-                    .map(|m| short(&m.state, 24))
+                    .map(|m| short(&m.activity(), 24))
                     .unwrap_or_else(|| "idle".into());
                 format!("{icon} {name}  {activity}")
             })

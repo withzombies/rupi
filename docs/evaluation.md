@@ -55,7 +55,9 @@ To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt 
 
 ### Reading a slow run
 
-With `-v`, a long **model request** reports its elapsed time and received output size every 30 seconds. This includes time waiting for an inference slot. The byte count includes streamed reasoning, text and tool arguments. Some providers hold back entire calls, so the counter can stay at zero while the model works. A **bash** line with a countdown means the shell is running. Its deadline and progress are independent of the model.
+After ten seconds the TUI shows the longest **model request** in the footer. Open the agents panel with `a` or the swarm board with `b` to check individual workers. With `-v`, the CLI reports elapsed time and received output size every 30 seconds.
+
+The clock includes time waiting for an inference slot. `waiting` means no output has arrived yet. Some providers hold back entire calls, so the counter can stay at zero while the model works. The byte count includes streamed reasoning, text and tool arguments. A running **bash** command takes priority in the footer with its own countdown. Its deadline is independent of the model.
 
 For Superalloy, compare reported completion tokens and elapsed time when experimenting with reasoning controls. The [server's parser test](https://github.com/JMNI-labs/superalloy/blob/04d70e0072b38bc00fb290240e7ef1752495868c/forge/src/frontend/parser.rs#L3899-L3936) shows that a thinking token budget can suppress returned reasoning while processing further tokens. Rupi uses `reasoning_effort` to request a different generation behavior. The `/thinking` switch only affects display.
 

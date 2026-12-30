@@ -55,6 +55,7 @@ enum Panel {
 #[derive(Default)]
 struct Member {
     lines: Vec<Line<'static>>,
+    request: Option<tokio::time::Instant>,
     partial: String,
     last_tool: String,
     shell: Option<tools::ShellControl>,
@@ -65,6 +66,26 @@ struct Member {
     estimate: usize,
 }
 impl Member {
+    fn slow_request(&self) -> Option<String> {
+        let seconds = self.request?.elapsed().as_secs();
+        if seconds < 10 || self.done {
+            return None;
+        }
+        Some(if self.estimate == 0 {
+            format!("model {seconds}s · waiting")
+        } else if self.state.starts_with("preparing ") {
+            format!("{} · {seconds}s", self.state)
+        } else {
+            format!(
+                "{} {seconds}s · {:.1} KiB",
+                self.state,
+                self.estimate as f64 / 1024.
+            )
+        })
+    }
+    fn activity(&self) -> String {
+        self.slow_request().unwrap_or_else(|| self.state.clone())
+    }
     fn icon(&self) -> &'static str {
         if self.failed {
             "!"
@@ -303,6 +324,17 @@ impl Ui {
         self.finish_partial(&who);
         let m = self.members.entry(who.clone()).or_default();
         match u {
+            Update::Inference(started) => {
+                // A discarded reply can stream data without a final usage event.
+                if m.estimate > 0 {
+                    self.meter.tokens += m.estimate.div_ceil(4) as u64;
+                    self.meter.estimated = true;
+                    m.estimate = 0;
+                }
+                m.request = Some(started);
+                m.state = "working".into();
+                m.done = false;
+            }
             Update::Shell(control) => m.shell = Some(control),
             Update::Swarm(input) => {
                 self.commands.swarm = Some(input);
@@ -421,6 +453,7 @@ impl Ui {
                 m.lines.push(line);
             }
             Update::Usage(tokens, bytes) => {
+                m.request = None;
                 self.meter.estimated |= tokens.is_none();
                 self.meter.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
                 m.estimate = 0;
@@ -506,7 +539,7 @@ impl Ui {
         let (tx, rx) = mpsc::unbounded_channel();
         self.rx = rx;
         let mut agent = self.settings.agent(
-            self.commands.start_model(choice),
+            self.commands.start_model(choice, tx.clone()),
             Arc::new(Bridge(
                 tx.clone(),
                 self.settings.workspace.root().to_path_buf(),
