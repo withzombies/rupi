@@ -96,6 +96,7 @@ impl Agent {
         }
         match run.mode {
             Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
+            Mode::Persistent if run.lead() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
             Mode::Swarm if tools.is_empty() => (),
             Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),

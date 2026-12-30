@@ -149,6 +149,10 @@ struct Recommend;
 impl Model for Recommend {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let review = r.tools.iter().any(|t| t.name == "recommend");
+        if !review {
+            assert!(r.system.contains("review") && r.system.contains("follow-up"));
+            assert!(r.system.split_whitespace().count() <= 125);
+        }
         let acted = r
             .messages
             .iter()
