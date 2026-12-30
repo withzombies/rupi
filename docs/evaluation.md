@@ -52,3 +52,9 @@ Use a project and prompt that go together. This example assumes an existing C++ 
 - **Repeatability.** Give each run a fresh copy of the same revision. Record the model ID, request limits, worker count, effort, timeout and any competing inference load. Change one setting at a time. Count failed runs and manual interventions. Record a resumed run separately.
 
 To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt unchanged. To isolate the cost of reasoning on a supported model, repeat with `--effort none`. Inspect correctness as well as elapsed time. A passing example project doesn't establish compatibility with all of nginx.
+
+### Reading a slow run
+
+With `-v`, a long **model request** reports its elapsed time and received output size every 30 seconds. This includes time waiting for an inference slot. The byte count includes streamed reasoning, text and tool arguments. Some providers hold back entire calls, so the counter can stay at zero while the model works. A **bash** line with a countdown means the shell is running. Its deadline and progress are independent of the model.
+
+For Superalloy, compare reported completion tokens and elapsed time when experimenting with reasoning controls. The [server's parser test](https://github.com/JMNI-labs/superalloy/blob/04d70e0072b38bc00fb290240e7ef1752495868c/forge/src/frontend/parser.rs#L3899-L3936) shows that a thinking token budget can suppress returned reasoning while processing further tokens. Rupi uses `reasoning_effort` to request a different generation behavior. The `/thinking` switch only affects display.

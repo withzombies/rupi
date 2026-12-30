@@ -267,6 +267,52 @@ struct Print {
     verbose: bool,
     thinking: bool,
 }
+
+/// Time only inference, including any queueing at the endpoint. Keep a
+/// single future alive so a progress tick can never replay a model request.
+struct VerboseModel(Arc<dyn Model>);
+
+#[async_trait::async_trait]
+impl Model for VerboseModel {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::time::{Duration, Instant, sleep};
+        let start = Instant::now();
+        let bytes = AtomicUsize::new(0);
+        let who = clean(r.agent);
+        let request = async {
+            self.0
+                .complete(Request {
+                    delta: &|s| {
+                        bytes.fetch_add(s.len(), Ordering::Relaxed);
+                        (r.delta)(s);
+                    },
+                    thinking: &|s| {
+                        bytes.fetch_add(s.len(), Ordering::Relaxed);
+                        (r.thinking)(s);
+                    },
+                    progress: &|p| {
+                        bytes.fetch_add(p.added, Ordering::Relaxed);
+                        (r.progress)(p);
+                    },
+                    ..r
+                })
+                .await
+        };
+        tokio::pin!(request);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut request => return result,
+                _ = sleep(Duration::from_secs(30)) => eprintln!(
+                    "  · {who} model request {}s · {:.1} KiB received",
+                    start.elapsed().as_secs(), bytes.load(Ordering::Relaxed) as f64 / 1024.
+                ),
+            }
+        }
+    }
+}
+
 impl Observer for Print {
     fn event(&self, who: &str, event: Event<'_>) {
         if let Err(e) = self.recorder.observe(who, &event) {
@@ -586,7 +632,7 @@ fi"#;
             &session,
         )?;
     }
-    let agent = settings.agent(
+    let mut agent = settings.agent(
         &choice,
         Arc::new(Print {
             recorder: journal
@@ -598,6 +644,9 @@ fi"#;
             thinking: cli.thinking,
         }),
     );
+    if cli.verbose {
+        agent.model = Arc::new(VerboseModel(agent.model));
+    }
     let answer = tokio::select! {
         result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result?,
         _=tokio::signal::ctrl_c()=>bail!("cancelled")
@@ -622,4 +671,57 @@ fn web_key_is_never_parsed_as_the_prompt() {
     assert!(cli.prompt.is_empty());
     let cli = Cli::try_parse_from(["rupi", "--web", "--", "look up this topic"]).unwrap();
     assert_eq!(cli.prompt, ["look up this topic"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn verbose_ticks_keep_one_request_and_forward_its_stream() -> Result<()> {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::time::{Duration, sleep};
+    struct Slow(AtomicBool);
+    #[async_trait::async_trait]
+    impl Model for Slow {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            assert!(!self.0.swap(true, Ordering::Relaxed), "replayed request");
+            (r.thinking)("thinking");
+            sleep(Duration::from_secs(35)).await;
+            (r.progress)(ToolProgress {
+                name: "write",
+                bytes: 24,
+                added: 24,
+            });
+            sleep(Duration::from_secs(30)).await;
+            (r.delta)("done");
+            Ok(Reply {
+                text: "done".into(),
+                ..Default::default()
+            })
+        }
+    }
+    let events = Mutex::new(Vec::new());
+    let reply = VerboseModel(Arc::new(Slow(AtomicBool::new(false))))
+        .complete(Request {
+            agent: "tests",
+            system: "",
+            messages: &[],
+            tools: &[],
+            options: Default::default(),
+            thinking: &|s| events.lock().unwrap().push(s.to_owned()),
+            progress: &|p| {
+                events
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", p.name, p.added))
+            },
+            delta: &|s| events.lock().unwrap().push(s.to_owned()),
+        })
+        .await?;
+    assert_eq!(reply.text, "done");
+    assert_eq!(
+        events.into_inner().unwrap(),
+        ["thinking", "write 24", "done"]
+    );
+    Ok(())
 }

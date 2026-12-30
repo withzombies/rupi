@@ -138,7 +138,7 @@ Interactive sessions are saved by default. `/sessions` browses logs, `/restart` 
 
 Logs are local **plaintext** JSONL under `~/.rupi/sessions` or `--session-dir DIR`. They can contain source, tool results and web queries. Image bytes and separate reasoning blocks are omitted. `--no-log` disables reading and writing logs.
 
-`-p` and piped prompts run once. The final answer goes to stdout and `-v` sends activity to stderr. Add `--log` to save a one-shot run. No interactive questions or approvals are available in print mode.
+`-p` and piped prompts run once. The final answer goes to stdout and `-v` sends activity to stderr, including separate progress updates for [slow model requests and commands](docs/evaluation.md#reading-a-slow-run). Add `--log` to save a one-shot run. No interactive questions or approvals are available in print mode.
 
 ## Embed rupi
 
