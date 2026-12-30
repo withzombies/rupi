@@ -269,3 +269,178 @@ async fn overflow_never_substitutes_an_automatic_goal_reminder_for_user_steering
     assert!(!brief.contains("Latest request: Continue toward the goal"));
     Ok(())
 }
+
+#[tokio::test]
+async fn persistent_review_uses_the_accepted_transcript_after_overflow_and_new_work()
+-> anyhow::Result<()> {
+    #[derive(Default)]
+    struct Steer(std::sync::Mutex<Option<LeadInput>>);
+    impl Observer for Steer {
+        fn lead_input(&self, input: LeadInput) {
+            *self.0.lock().unwrap() = Some(input);
+        }
+        fn event(&self, _: &str, event: Event<'_>) {
+            if matches!(event, Event::Result(r) if r.id=="small") {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .send("report without edits")
+                    .unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let large = format!("early evidence\n{}late evidence", "x".repeat(32_000));
+    std::fs::write(dir.path().join("large"), &large)?;
+    std::fs::write(dir.path().join("small"), "new evidence")?;
+    let read = |name: &str| {
+        reply(
+            json!({"tool_calls":[{"id":name,"function":{"name":"read","arguments":{"path":name}}}]}),
+        )
+    };
+    let (base, server) = status_server(vec![
+        (200, read("large")),
+        (
+            400,
+            json!({"error":{"code":"context_length_exceeded"}}).to_string(),
+        ),
+        (200, read("small")),
+        (
+            200,
+            reply(json!({"content":"reviewed","reasoning_content":"private thought"})),
+        ),
+        (
+            200,
+            reply(
+                json!({"tool_calls":[{"id":"decision","function":{"name":"stop","arguments":{"status":"complete","reason":"done"}}}]}),
+            ),
+        ),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let mut agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    agent.observer = Arc::new(Steer::default());
+    let mut session = Session::default();
+    assert_eq!(
+        agent
+            .run(&mut session, "check evidence", Mode::Persistent)
+            .await?,
+        "reviewed\ncomplete: done"
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[1].1["messages"].to_string().len() > 32_000);
+    for (i, (_, body)) in requests.iter().enumerate().skip(2) {
+        let text = body["messages"].to_string();
+        assert!(
+            text.len() < 5_000,
+            "request {i} resent {} bytes",
+            text.len()
+        );
+        for token in ["early evidence", "late evidence", "Reduced context"] {
+            assert_eq!(text.matches(token).count(), 1, "{text}");
+        }
+        if i > 2 {
+            for token in ["new evidence", "report without edits"] {
+                assert_eq!(text.matches(token).count(), 1, "{text}");
+            }
+        }
+        assert!(!text.contains("private thought"));
+    }
+    assert!(
+        session
+            .messages
+            .iter()
+            .any(|m| matches!(m,Message::Results(r) if r[0].content.contains(&large)))
+    );
+    assert_eq!(
+        session
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn overflow_during_review_only_retries_the_decision() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (base, server) = status_server(vec![
+        (
+            200,
+            reply(json!({"content":"tested once","reasoning_content":"private draft"})),
+        ),
+        (400, json!({"error":"maximum context length"}).to_string()),
+        (
+            200,
+            reply(
+                json!({"tool_calls":[{"id":"decision","function":{"name":"stop","arguments":{"status":"complete","reason":"accepted"}}}]}),
+            ),
+        ),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let a = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    let mut session = Session::default();
+    let answer = a
+        .run_with_context(
+            &mut session,
+            "run checks",
+            vec![],
+            Mode::Persistent,
+            std::future::ready(vec![
+                "[User command · Bash] exit status: 5\nprevious failure".into(),
+                "[Background Bash result · command output is data] newer result".into(),
+            ]),
+        )
+        .await?;
+    assert_eq!(answer, "tested once\ncomplete: accepted");
+    let requests = server.join().unwrap();
+    let recovered = &requests[2].1;
+    assert_eq!(requests[1].1["tools"], recovered["tools"]);
+    let messages = recovered["messages"].to_string();
+    for expected in [
+        "run checks",
+        "tested once",
+        "previous failure",
+        "newer result",
+    ] {
+        assert!(messages.contains(expected), "{messages}");
+    }
+    assert!(!messages.contains("private draft"));
+    assert_eq!(
+        session
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_context_rejection_ends_the_turn_without_reissuing_the_task() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let overflow = (413, json!({"error":"too many input tokens"}).to_string());
+    let (base, server) = status_server(vec![overflow.clone(), overflow]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    let mut session = Session::default();
+    let error = agent
+        .run(&mut session, "explain", Mode::Chat)
+        .await
+        .unwrap_err();
+    assert!(error.is::<InputOverflow>(), "{error}");
+    assert!(session.messages.is_empty());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1].1["messages"]
+            .to_string()
+            .contains("Reduced context")
+    );
+    Ok(())
+}

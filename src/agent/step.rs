@@ -1,0 +1,80 @@
+//! Snapshot the request contract once. An input overflow replaces only
+//! messages. Later dispatch uses the tools this exact request advertised.
+use super::*;
+
+pub(super) struct Step<'a> {
+    agent: &'a Agent,
+    stage: Stage,
+    tools: Vec<Tool>,
+    system: String,
+    options: StepOptions,
+}
+
+impl Agent {
+    pub(super) fn step(
+        &self,
+        run: &Run<'_>,
+        files: &Workspace,
+        stage: Stage,
+        remaining: usize,
+        recovery: &mut recovery::Recovery,
+    ) -> Step<'_> {
+        let (access, tools) = run.toolset(self, files, stage, remaining);
+        Step {
+            agent: self,
+            stage,
+            system: self.prompt(run, &tools, stage, access),
+            options: recovery.options(run.mode, stage),
+            tools,
+        }
+    }
+}
+
+impl Step<'_> {
+    pub fn allows(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| t.name == name)
+    }
+
+    pub async fn infer(
+        &self,
+        run: &Run<'_>,
+        history: &[Message],
+        input: &mut overflow::TurnInput,
+    ) -> Result<Reply> {
+        let events = swarm::InferenceEvents {
+            pool: &run.board.pool,
+            observer: &*self.agent.observer,
+            launching: self.stage.launching(),
+        };
+        if run.mode == Mode::Swarm && !run.lead() {
+            run.board.pool.activity(run.who, None);
+        }
+        loop {
+            let messages = input.messages(history);
+            let report = match self.stage {
+                Stage::SwarmReport => run.board.progress.lock().unwrap().report_input(messages),
+                Stage::Report => run.progress.as_ref().and_then(|p| p.report_input(messages)),
+                _ => None,
+            };
+            let result = sdk::infer(
+                &*self.agent.model,
+                &events,
+                run.who,
+                &self.system,
+                report.as_deref().unwrap_or(messages),
+                &self.tools,
+                self.options,
+            )
+            .await;
+            if let Err(e) = &result
+                && input.retry_overflow(history, e)
+            {
+                self.agent.observer.event(run.who, Event::Next(
+                    "Context full. Retrying inference once with local excerpts. Full transcript retained."
+                ));
+                continue;
+            }
+            return result;
+        }
+    }
+}

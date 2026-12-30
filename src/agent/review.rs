@@ -57,7 +57,7 @@ impl<'a> Reviewer<'a> {
     pub async fn after_answer(
         &mut self,
         history: &mut Vec<Message>,
-        input: &overflow::TurnInput,
+        input: &mut overflow::TurnInput,
         remaining: usize,
     ) -> Result<Option<String>> {
         let decision = self.decide(history, input).await;
@@ -118,7 +118,11 @@ impl<'a> Reviewer<'a> {
         Ok(Some(answer.clone()))
     }
 
-    async fn decide(&self, history: &[Message], input: &overflow::TurnInput) -> Result<Decision> {
+    async fn decide(
+        &self,
+        history: &[Message],
+        input: &mut overflow::TurnInput,
+    ) -> Result<Decision> {
         let Self {
             agent,
             board,
@@ -150,7 +154,7 @@ impl<'a> Reviewer<'a> {
         // The reviewer starts a separate conversation. Give it the lead's
         // observable actions, results and answers. Keep prior reasoning on
         // the lead's own thread for subsequent implementation steps.
-        let mut messages = history.to_vec();
+        let mut messages = input.messages(history).to_vec();
         for message in &mut messages {
             if let Message::Assistant(reply) = message {
                 reply.reasoning = String::new();

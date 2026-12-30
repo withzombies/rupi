@@ -13,6 +13,13 @@ fn excerpt(text: &str) -> String {
 pub(super) struct TurnInput {
     task_index: usize,
     steering: Vec<usize>,
+    reduced: Option<Reduced>,
+}
+
+/// The canonical transcript remains append-only while a turn is running.
+struct Reduced {
+    messages: Vec<Message>,
+    copied: usize,
 }
 
 impl TurnInput {
@@ -20,7 +27,32 @@ impl TurnInput {
         Self {
             task_index,
             steering: Vec::new(),
+            reduced: None,
         }
+    }
+
+    /// Continue from the accepted prefix. Copy each later result, correction
+    /// and answer once, even when both the lead and reviewer need a view.
+    pub fn messages<'a>(&'a mut self, history: &'a [Message]) -> &'a [Message] {
+        let Some(reduced) = &mut self.reduced else {
+            return history;
+        };
+        reduced
+            .messages
+            .extend_from_slice(&history[reduced.copied..]);
+        reduced.copied = history.len();
+        &reduced.messages
+    }
+
+    pub fn retry_overflow(&mut self, history: &[Message], error: &anyhow::Error) -> bool {
+        if self.reduced.is_some() || !error.is::<http::InputOverflow>() {
+            return false;
+        }
+        self.reduced = Some(Reduced {
+            messages: self.reduce(history),
+            copied: history.len(),
+        });
+        true
     }
 
     pub fn steer(&mut self, history: &mut Vec<Message>, message: String) {

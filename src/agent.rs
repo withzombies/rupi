@@ -5,6 +5,7 @@ mod prompt;
 mod recovery;
 mod review;
 mod stage;
+mod step;
 mod swarm;
 mod toolset;
 use crate::{
@@ -363,7 +364,6 @@ impl Agent {
             let mut quiet_polls = 0;
             let mut inspections = 0;
             let mut reminded = false;
-            let mut reduced = None;
             let mut recovery = recovery::Recovery::default();
             let mut retried_launch = false;
             let mut retried_assignment = false;
@@ -422,48 +422,11 @@ impl Agent {
                         history.push(Message::User(format!("[Worker reports]\n{reports}")));
                     }
                 }
-                let (access, tools) = run.toolset(self, &files, stage, remaining);
-                if run.mode == Mode::Swarm && !run.lead() {
-                    run.board.pool.activity(who, None);
-                }
                 if stage.report() && (!run.lead() || final_swarm_report) {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
-                let system = self.prompt(&run, &tools, stage, access);
-                let options = recovery.options(run.mode, stage);
-                let events = swarm::InferenceEvents {
-                    pool: &run.board.pool,
-                    observer: &*self.observer,
-                    launching: stage.launching(),
-                };
-                let report = if final_swarm_report {
-                    run.board.progress.lock().unwrap().report_input(history)
-                } else if stage.report() {
-                    run.progress.as_ref().and_then(|p| p.report_input(history))
-                } else {
-                    None
-                };
-                let mut input = report.as_deref().unwrap_or(history);
-                let mut compacted;
-                if let Some((prefix, count)) = &reduced {
-                    compacted = Vec::<Message>::clone(prefix);
-                    compacted.extend_from_slice(&history[*count..]);
-                    input = &compacted;
-                }
-                let mut result =
-                    sdk::infer(&*self.model, &events, who, &system, input, &tools, options).await;
-                if reduced.is_none()
-                    && result
-                        .as_ref()
-                        .is_err_and(|e| e.is::<http::InputOverflow>())
-                {
-                    self.observer.event(who,Event::Next("Context full. Retrying inference once with local excerpts. Full transcript retained."));
-                    let brief = turn_input.reduce(history);
-                    result =
-                        sdk::infer(&*self.model, &events, who, &system, &brief, &tools, options)
-                            .await;
-                    reduced = Some((brief, history.len()));
-                }
+                let step = self.step(&run, &files, stage, remaining, &mut recovery);
+                let result = step.infer(&run, history, &mut turn_input).await;
                 let result = if final_swarm_report {
                     Ok(run.board.final_report(history, result)?)
                 } else {
@@ -561,7 +524,7 @@ impl Agent {
                     }
                     if let Some(reviewer) = &mut reviewer {
                         if let Some(answer) = reviewer
-                            .after_answer(history, &turn_input, remaining)
+                            .after_answer(history, &mut turn_input, remaining)
                             .await?
                         {
                             return Ok(answer);
@@ -581,7 +544,7 @@ impl Agent {
                         run.board.pool.activity(who, Some(&call.name));
                     }
                     self.observer.event(who, Event::Tool(call));
-                    let outcome = if !tools.iter().any(|t| t.name == call.name) {
+                    let outcome = if !step.allows(&call.name) {
                         Err(anyhow::anyhow!(if stage.launching() {
                             LAUNCH
                         } else {
@@ -675,7 +638,7 @@ impl Agent {
                         }
                     }
                 }
-                if !reminded && tools.iter().any(|t| t.name == "edit") {
+                if !reminded && step.allows("edit") {
                     for call in &reply.calls {
                         match call.name.as_str() {
                             "read" | "find" | "grep" | "ls" => inspections += 1,
