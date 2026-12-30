@@ -239,3 +239,38 @@ fn image_only_invocations_use_the_same_caption_with_empty_stdin_or_print() -> an
     }
     Ok(())
 }
+
+#[test]
+fn verbose_persistent_runs_explain_why_they_stopped_without_polluting_json() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (url, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"content":"The checks pass."})),
+        reply(
+            json!({"tool_calls":[{"id":"s","function":{"name":"stop","arguments":{"status":"complete","reason":"No further action needed"}}}]}),
+        ),
+    ]);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(dir.path())
+        .args([
+            "--base-url",
+            &url,
+            "--no-stream",
+            "--persistent",
+            "--json",
+            "--verbose",
+            "-p",
+            "check this",
+        ])
+        .output()?;
+    let progress = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "{progress}");
+    let record: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(record["status"], "completed");
+    assert!(
+        progress.contains("reviewing") && progress.contains("No further action needed"),
+        "{progress}"
+    );
+    assert_eq!(provider.join().unwrap().len(), 3);
+    Ok(())
+}

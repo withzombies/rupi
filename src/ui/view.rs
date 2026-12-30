@@ -372,11 +372,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         }
         f.render_widget(Line::from(text), top);
         if let Some((name, shell)) = running {
-            let recent = shell.recent();
-            let latest = recent
-                .rsplit(['\r', '\n'])
-                .find(|l| !l.trim().is_empty())
-                .map(|s| short(s, usize::from(bottom.width)))
+            let latest = activity::latest(&shell.recent(), usize::from(bottom.width))
                 .unwrap_or_else(|| {
                     ui.members.get(name).map_or_else(
                         || "Waiting for output".to_owned(),

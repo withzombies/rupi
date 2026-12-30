@@ -53,15 +53,6 @@ impl Ui {
     }
 }
 
-pub(crate) struct Startup {
-    pub mode: Mode,
-    pub thinking: bool,
-    pub first: String,
-    pub images: Vec<Image>,
-    pub suggest: bool,
-    pub journal: Option<sessions::Journal>,
-    pub saved: Option<sessions::Saved>,
-}
 pub(crate) async fn run(
     config: Config,
     list: Catalog,
@@ -72,10 +63,10 @@ pub(crate) async fn run(
         thinking,
         first,
         images,
-        suggest,
         journal,
         saved,
     }: Startup,
+    suggest: bool,
 ) -> Result<()> {
     let mut screen = Screen::new()?;
     let mut ui = Ui::new(

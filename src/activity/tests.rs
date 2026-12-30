@@ -51,3 +51,67 @@ fn tool_and_failure_previews_keep_the_actionable_part() {
     let lines = excerpt(&content);
     assert!(lines.iter().any(|s| s.contains("missing symbol")) && lines.len() < 160);
 }
+
+#[test]
+fn latest_progress_skips_blank_redraws_and_truncates_on_character_boundaries() {
+    assert_eq!(latest("\r\n\t\x07 ", 50), None);
+    assert_eq!(
+        latest("building\r  done  ✓✓\r\n\t\x07", 6).as_deref(),
+        Some("done ✓…")
+    );
+}
+
+#[test]
+fn summaries_show_scope_and_active_work_without_reprinting_large_arguments() {
+    use serde_json::json;
+    for (name, args, want) in [
+        (
+            "find",
+            json!({"path":"src","pattern":"*.rs"}),
+            "find  *.rs in src",
+        ),
+        (
+            "read",
+            json!({"path":"/work/task","offset":100}),
+            "read  task · line 100",
+        ),
+        ("ls", json!({}), "ls  ."),
+        ("shell_status", json!({"id":"sh7"}), "shell_status  sh7"),
+        (
+            "subagent",
+            json!({"tasks":[{"name":"api","task":"…"},{"name":"ui"}]}),
+            "subagent  api, ui",
+        ),
+        (
+            "update_plan",
+            json!({"plan":[{"step":"first","status":"completed"},{"step":"second","status":"in_progress"}]}),
+            "update_plan  second",
+        ),
+        ("board", json!({"wait":45}), "board  wait 45s"),
+        ("ask", json!({"question":"Why?\x07"}), "ask  Why?"),
+    ] {
+        let call = Call {
+            id: "1".into(),
+            name: name.into(),
+            args,
+        };
+        assert_eq!(summary(&call, Path::new("/work")), want);
+    }
+}
+
+#[test]
+fn edit_details_keep_each_change_in_order() {
+    let call = Call {
+        id: "1".into(),
+        name: "edit".into(),
+        args: serde_json::json!({"edits":[
+            {"oldText":"a\nb", "newText":"c"}, {"oldText":"d", "newText":"e\nf"}
+        ]}),
+    };
+    assert_eq!(details(&call), ["− a", "− b", "+ c", "− d", "+ e", "+ f"]);
+    assert_eq!(failure("Error: exit status: 7\n"), "exit 7");
+    assert_eq!(
+        failure("Error: exit status: 3\nexample\nDVTDeveloperPaths: noise"),
+        "exit 3 · example"
+    );
+}

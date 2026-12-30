@@ -6,7 +6,7 @@ mod commands;
 mod compose;
 mod context;
 mod driver;
-pub(super) use driver::{Startup, run};
+pub(super) use driver::run;
 mod fork;
 mod inline;
 mod input;

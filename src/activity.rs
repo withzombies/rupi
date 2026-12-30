@@ -11,6 +11,14 @@ pub(crate) fn short(s: &str, n: usize) -> String {
     }
 }
 
+/// Last nonempty logical line, including progress that redraws with CR.
+pub(crate) fn latest(output: &str, width: usize) -> Option<String> {
+    output
+        .rsplit(['\r', '\n'])
+        .map(|line| short(line, width))
+        .find(|line| !line.is_empty())
+}
+
 /// A journal stores short effects, without the contents of an edit or the
 /// full output of a command. Starting a job says nothing about its exit code.
 pub(crate) struct Action {

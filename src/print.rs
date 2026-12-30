@@ -1,0 +1,226 @@
+//! One-shot execution. Tool results and final answers go to stdout while
+//! optional human-readable progress remains on stderr.
+use super::*;
+
+struct Print {
+    json: bool,
+    outcomes: OutcomeLog,
+    recorder: sessions::Recorder,
+    progress: Progress,
+}
+
+/// Time only inference, including any queueing at the endpoint. Keep a
+/// single future alive so a progress tick can never replay a model request.
+struct VerboseModel(Arc<dyn Model>);
+
+#[async_trait::async_trait]
+impl Model for VerboseModel {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::time::{Duration, Instant, sleep};
+        let start = Instant::now();
+        let bytes = AtomicUsize::new(0);
+        let who = clean(r.agent);
+        let request = async {
+            self.0
+                .complete(Request {
+                    delta: &|s| {
+                        bytes.fetch_add(s.len(), Ordering::Relaxed);
+                        (r.delta)(s);
+                    },
+                    thinking: &|s| {
+                        bytes.fetch_add(s.len(), Ordering::Relaxed);
+                        (r.thinking)(s);
+                    },
+                    progress: &|p| {
+                        bytes.fetch_add(p.added, Ordering::Relaxed);
+                        (r.progress)(p);
+                    },
+                    ..r
+                })
+                .await
+        };
+        tokio::pin!(request);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut request => return result,
+                _ = sleep(Duration::from_secs(30)) => eprintln!(
+                    "  · {who} model request {}s · {:.1} KiB received",
+                    start.elapsed().as_secs(), bytes.load(Ordering::Relaxed) as f64 / 1024.
+                ),
+            }
+        }
+    }
+}
+
+impl Observer for Print {
+    fn event(&self, who: &str, event: Event<'_>) {
+        if let Event::Tool(call) = &event
+            && self.json
+        {
+            self.outcomes.lock().unwrap().start(who, call);
+        }
+        if let Event::Result(r) = &event {
+            let (check_id, resolves) = self.outcomes.lock().unwrap().record(who, r);
+            if self.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"tool_result","agent":who,"result":r,"check_id":check_id,"resolves":resolves})
+                );
+            }
+        }
+        if let Err(e) = self.recorder.observe(who, &event) {
+            eprintln!("Session write failed: {e:#}")
+        }
+        if let Some(text) = self.progress.render(who, &event) {
+            eprint!("{text}");
+        }
+        if self.progress.verbose
+            && let Event::Shell(shell) = event
+        {
+            tokio::spawn(watch_shell(clean(who), shell, |line| eprintln!("{line}")));
+        }
+    }
+}
+
+struct Progress {
+    root: PathBuf,
+    verbose: bool,
+    thinking: bool,
+}
+
+impl Progress {
+    fn render(&self, who: &str, event: &Event<'_>) -> Option<String> {
+        let who = clean(who);
+        let line = match event {
+            Event::Thinking(text) if self.thinking => return Some(clean(text)),
+            Event::Usage { .. } if self.thinking => return Some("\n".into()),
+            _ if !self.verbose => return None,
+            Event::Preparing(p)
+                if p.added == p.bytes
+                    || p.bytes / 8192 > p.bytes.saturating_sub(p.added) / 8192 =>
+            {
+                format!("{who} preparing {} · {} bytes", clean(p.name), p.bytes)
+            }
+            Event::Tool(c) => format!("{who} {}", activity::summary(c, &self.root)),
+            Event::Post(p) => format!(
+                "{who} → {}  {}",
+                clean(p.to.as_deref().unwrap_or("*")),
+                clean(&p.message)
+            ),
+            Event::Start(_) => format!("{who} started"),
+            Event::WorkerFailed(error) => {
+                return Some(format!("  ! {who} failed · {}\n", clean(error)));
+            }
+            Event::Done => format!("{who} idle"),
+            Event::Review => "reviewing the result".into(),
+            Event::Next(text) => format!("{who} next  {}", clean(text)),
+            Event::Stop(text) => format!("{who} stopped · {}", clean(text)),
+            Event::Error(error) => format!("{who} {}", clean(error)),
+            _ => return None,
+        };
+        Some(format!("  · {line}\n"))
+    }
+}
+
+async fn watch_shell(who: String, shell: tools::ShellControl, mut emit: impl FnMut(String)) {
+    while shell.active() {
+        tokio::select! {
+            _ = shell.finished() => break,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+        }
+        if shell.active() {
+            let latest = activity::latest(&shell.recent(), 120).unwrap_or_default();
+            emit(format!(
+                "  · {who} bash {}s · {}s left  {latest}",
+                shell.elapsed().as_secs(),
+                shell.remaining_seconds()
+            ));
+        }
+    }
+}
+
+pub(super) struct Options {
+    pub json: bool,
+    pub verbose: bool,
+    pub shell_logs: bool,
+}
+
+pub(super) async fn run(
+    choice: rupi::discovery::Choice,
+    settings: Settings,
+    Startup {
+        mode,
+        thinking,
+        first,
+        images,
+        mut journal,
+        saved,
+    }: Startup,
+    options: Options,
+    outcomes: OutcomeLog,
+) -> Result<()> {
+    let mut session = match saved {
+        Some(saved) => journal.as_mut().unwrap().resume(saved),
+        None => Session::default(),
+    };
+    if let Some(log) = &mut journal {
+        log.begin(&(&choice).into(), &first, mode, images.len(), &session)?;
+    }
+    session.jobs.retain_logs(options.shell_logs);
+    let mut agent = settings.agent(
+        Arc::new(choice.endpoint.model(&choice.id)),
+        Arc::new(Print {
+            json: options.json,
+            outcomes: outcomes.clone(),
+            recorder: journal
+                .as_ref()
+                .map(|log| log.recorder())
+                .unwrap_or_default(),
+            progress: Progress {
+                root: settings.workspace.root().to_path_buf(),
+                verbose: options.verbose,
+                thinking,
+            },
+        }),
+    );
+    if options.verbose {
+        agent.model = Arc::new(VerboseModel(agent.model));
+    }
+    let result = tokio::select! {
+        result=agent.run_with_images(&mut session,&first,images,mode)=>result,
+        _ = tokio::signal::ctrl_c()=>{outcomes.lock().unwrap().interrupted=true;bail!("cancelled")}
+    };
+    if options.json {
+        for (id, status, report) in session.jobs.outcomes() {
+            if status != "completed" {
+                outcomes.lock().unwrap().fail_background(&id);
+            }
+            println!(
+                "{}",
+                serde_json::json!({"type":"background_result","id":id,"status":status,"report":report})
+            );
+        }
+    }
+    let running = session.jobs.running();
+    if running > 0 {
+        eprintln!(
+            "Stopping {running} unfinished background shell(s) as this one-shot session ends."
+        );
+    }
+    if let Some(answer) = turn_answer(&result) {
+        if let Some(log) = &mut journal {
+            log.finish(&session, answer)?;
+        }
+        if options.json {
+            outcomes.lock().unwrap().answer = Some(answer.into());
+        } else {
+            println!("{}", clean(answer));
+        }
+    }
+    result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests;

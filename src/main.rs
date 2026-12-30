@@ -15,6 +15,7 @@ use std::{
 mod activity;
 mod attachments;
 mod outcomes;
+mod print;
 use outcomes::Outcomes;
 mod sessions;
 mod ui;
@@ -296,141 +297,16 @@ fn show(list: &Catalog) {
     }
 }
 type OutcomeLog = Arc<std::sync::Mutex<Outcomes>>;
-struct Print {
-    json: bool,
-    outcomes: OutcomeLog,
-    recorder: sessions::Recorder,
-    root: PathBuf,
-    verbose: bool,
+/// Session and initial request shared by the terminal and one-shot runner.
+struct Startup {
+    mode: Mode,
     thinking: bool,
+    first: String,
+    images: Vec<Image>,
+    journal: Option<sessions::Journal>,
+    saved: Option<sessions::Saved>,
 }
 
-/// Time only inference, including any queueing at the endpoint. Keep a
-/// single future alive so a progress tick can never replay a model request.
-struct VerboseModel(Arc<dyn Model>);
-
-#[async_trait::async_trait]
-impl Model for VerboseModel {
-    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::time::{Duration, Instant, sleep};
-        let start = Instant::now();
-        let bytes = AtomicUsize::new(0);
-        let who = clean(r.agent);
-        let request = async {
-            self.0
-                .complete(Request {
-                    delta: &|s| {
-                        bytes.fetch_add(s.len(), Ordering::Relaxed);
-                        (r.delta)(s);
-                    },
-                    thinking: &|s| {
-                        bytes.fetch_add(s.len(), Ordering::Relaxed);
-                        (r.thinking)(s);
-                    },
-                    progress: &|p| {
-                        bytes.fetch_add(p.added, Ordering::Relaxed);
-                        (r.progress)(p);
-                    },
-                    ..r
-                })
-                .await
-        };
-        tokio::pin!(request);
-        loop {
-            tokio::select! {
-                biased;
-                result = &mut request => return result,
-                _ = sleep(Duration::from_secs(30)) => eprintln!(
-                    "  · {who} model request {}s · {:.1} KiB received",
-                    start.elapsed().as_secs(), bytes.load(Ordering::Relaxed) as f64 / 1024.
-                ),
-            }
-        }
-    }
-}
-
-impl Observer for Print {
-    fn event(&self, who: &str, event: Event<'_>) {
-        if let Event::Tool(call) = &event
-            && self.json
-        {
-            self.outcomes.lock().unwrap().start(who, call);
-        }
-        if let Event::Result(r) = &event {
-            let (check_id, resolves) = self.outcomes.lock().unwrap().record(who, r);
-            if self.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"type":"tool_result","agent":who,"result":r,"check_id":check_id,"resolves":resolves})
-                );
-            }
-        }
-        if let Err(e) = self.recorder.observe(who, &event) {
-            eprintln!("Session write failed: {e:#}")
-        }
-        match event {
-            Event::Thinking(text) if self.thinking => eprint!("{}", clean(text)),
-            Event::Usage { .. } if self.thinking => eprintln!(),
-            _ if !self.verbose => (),
-            Event::Preparing(p)
-                if p.added == p.bytes || p.bytes / 8192 > (p.bytes - p.added) / 8192 =>
-            {
-                eprintln!(
-                    "  · {} preparing {} · {} bytes",
-                    clean(who),
-                    clean(p.name),
-                    p.bytes
-                )
-            }
-            Event::Tool(c) => {
-                eprintln!(
-                    "  · {} {}",
-                    clean(who),
-                    clean(&activity::summary(c, &self.root))
-                )
-            }
-            Event::Shell(shell) => {
-                let who = clean(who);
-                tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = shell.finished() => break,
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
-                        }
-                        if !shell.active() {
-                            break;
-                        }
-                        let recent = shell.recent();
-                        let line = recent
-                            .rsplit(['\r', '\n'])
-                            .find(|s| !s.trim().is_empty())
-                            .unwrap_or_default();
-                        eprintln!(
-                            "  · {who} bash {}s · {}s left  {}",
-                            shell.elapsed().as_secs(),
-                            shell.remaining().as_millis().div_ceil(1000),
-                            clean(line).chars().take(120).collect::<String>()
-                        );
-                    }
-                });
-            }
-            Event::Post(p) => eprintln!(
-                "  · {} → {}  {}",
-                clean(who),
-                clean(p.to.as_deref().unwrap_or("*")),
-                clean(&p.message)
-            ),
-            Event::Start(_) => eprintln!("  · {} started", clean(who)),
-            Event::WorkerFailed(e) => eprintln!("  ! {} failed · {}", clean(who), clean(e)),
-            Event::Done => eprintln!("  · {} idle", clean(who)),
-            Event::Review => eprintln!("  · reviewing the result"),
-            Event::Next(e) => eprintln!("  · {} next  {}", clean(who), clean(e)),
-            Event::Error(e) => eprintln!("  · {} {}", clean(who), clean(e)),
-            _ => (),
-        }
-    }
-}
 #[derive(Clone)]
 struct Settings {
     workspace: Workspace,
@@ -515,7 +391,7 @@ fi"#;
     let interactive =
         cli.print.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
     let resume = cli.resume.as_deref().or(cli.latest.then_some("latest"));
-    let mut journal = if !cli.no_log
+    let journal = if !cli.no_log
         && !cli.models
         && (interactive
             || cli.log
@@ -678,23 +554,16 @@ fi"#;
         max_steps: cli.max_steps,
         search,
     };
+    let startup = Startup {
+        mode: cli.mode(),
+        thinking: cli.thinking,
+        first,
+        images,
+        journal,
+        saved,
+    };
     if interactive {
-        return ui::run(
-            config,
-            list,
-            selected,
-            settings,
-            ui::Startup {
-                mode: cli.mode(),
-                thinking: cli.thinking,
-                first,
-                images,
-                suggest: cli.suggest,
-                journal,
-                saved,
-            },
-        )
-        .await;
+        return ui::run(config, list, selected, settings, startup, cli.suggest).await;
     }
     let Some(choice) = selected else {
         if !cli.json {
@@ -702,69 +571,12 @@ fi"#;
         }
         bail!("no model advertised; start a server or check --base-url")
     };
-    let mut session = match saved {
-        Some(saved) => journal.as_mut().unwrap().resume(saved),
-        None => Session::default(),
+    let options = print::Options {
+        json: cli.json,
+        verbose: cli.verbose,
+        shell_logs: cli.shell_logs,
     };
-    if let Some(log) = &mut journal {
-        log.begin(
-            &(&choice).into(),
-            &first,
-            cli.mode(),
-            images.len(),
-            &session,
-        )?;
-    }
-    session.jobs.retain_logs(cli.shell_logs);
-    let mut agent = settings.agent(
-        Arc::new(choice.endpoint.model(&choice.id)),
-        Arc::new(Print {
-            json: cli.json,
-            outcomes: outcomes.clone(),
-            recorder: journal
-                .as_ref()
-                .map(|log| log.recorder())
-                .unwrap_or_default(),
-            root: settings.workspace.root().to_path_buf(),
-            verbose: cli.verbose,
-            thinking: cli.thinking,
-        }),
-    );
-    if cli.verbose {
-        agent.model = Arc::new(VerboseModel(agent.model));
-    }
-    let result = tokio::select! {
-        result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result,
-        _ = tokio::signal::ctrl_c()=>{outcomes.lock().unwrap().interrupted=true;bail!("cancelled")}
-    };
-    if cli.json {
-        for (id, status, report) in session.jobs.outcomes() {
-            if status != "completed" {
-                outcomes.lock().unwrap().fail_background(&id);
-            }
-            println!(
-                "{}",
-                serde_json::json!({"type":"background_result","id":id,"status":status,"report":report})
-            );
-        }
-    }
-    let running = session.jobs.running();
-    if running > 0 {
-        eprintln!(
-            "Stopping {running} unfinished background shell(s) as this one-shot session ends."
-        );
-    }
-    if let Some(answer) = turn_answer(&result) {
-        if let Some(log) = &mut journal {
-            log.finish(&session, answer)?;
-        }
-        if cli.json {
-            outcomes.lock().unwrap().answer = Some(answer.into());
-        } else {
-            println!("{}", clean(answer));
-        }
-    }
-    result.map(|_| ())
+    print::run(choice, settings, startup, options, outcomes).await
 }
 
 #[cfg(test)]
