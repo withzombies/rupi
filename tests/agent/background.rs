@@ -67,3 +67,61 @@ async fn background_completion_reaches_lead_without_polling_and_is_session_scope
     assert!(Session::default().jobs.is_empty());
     Ok(())
 }
+
+/// A provider that reaches the first request, but never answers it.
+struct Offline;
+#[async_trait::async_trait]
+impl Model for Offline {
+    async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        assert!(request.messages.iter().any(is_build_result));
+        anyhow::bail!("provider unavailable")
+    }
+}
+struct Answer;
+#[async_trait::async_trait]
+impl Model for Answer {
+    async fn complete(&self, _: Request<'_>) -> Result<Reply> {
+        Ok(say("done"))
+    }
+}
+fn is_build_result(message: &Message) -> bool {
+    matches!(message, Message::User(s) if s.starts_with("[Background Bash result") && s.contains("build-output"))
+}
+
+#[tokio::test]
+async fn failed_inference_cannot_consume_a_background_result() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut agent = agent(&dir);
+    let mut session = Session::default();
+    session
+        .jobs
+        .start(agent.workspace.clone(), "printf build-output", 5)?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while session.jobs.running() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(session.jobs.notifications().len(), 1);
+    agent.model = Arc::new(Offline);
+    let error = agent
+        .run(&mut session, "check build", Mode::Chat)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("provider unavailable"));
+    assert!(session.messages.is_empty());
+    agent.model = Arc::new(Answer);
+    for prompt in ["retry", "later"] {
+        agent.run(&mut session, prompt, Mode::Chat).await?;
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|m| is_build_result(m))
+                .count(),
+            1
+        );
+        assert!(session.jobs.notifications().is_empty());
+    }
+    Ok(())
+}

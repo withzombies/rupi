@@ -1,13 +1,31 @@
 //! Conversation-owned shells. Tasks hold the workspace and output, but never
 //! the job table itself. Dropping the table stops the process groups.
 use super::*;
-use std::sync::{Mutex, OnceLock};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, OnceLock},
+};
 use tokio::{sync::Notify, task::JoinHandle};
 
-#[derive(Default, Clone)]
+const RETAINED_JOBS: usize = 64;
+
+#[derive(Default)]
 pub struct ShellJobs {
     table: Arc<Mutex<Table>>,
     changed: Arc<Notify>,
+    // This cursor belongs to the transcript, like the message history itself.
+    // An interrupted model turn drops its copy. The terminal and the running
+    // commands remain shared across all copies of the conversation.
+    delivered: Mutex<HashSet<String>>,
+}
+impl Clone for ShellJobs {
+    fn clone(&self) -> Self {
+        Self {
+            table: self.table.clone(),
+            changed: self.changed.clone(),
+            delivered: Mutex::new(self.delivered.lock().unwrap().clone()),
+        }
+    }
 }
 pub(super) const LOG_CAP: usize = 4 * 1024 * 1024;
 pub(super) type Capture = std::sync::Weak<Mutex<Vec<u8>>>;
@@ -26,7 +44,6 @@ struct Job {
     result: Arc<OnceLock<String>>,
     task: JoinHandle<()>,
     shown: bool,
-    delivered: bool,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -163,7 +180,7 @@ impl ShellJobs {
                 < 16,
             "16 background shells running · stop or wait for one"
         );
-        if table.jobs.len() >= 64 {
+        if table.jobs.len() >= RETAINED_JOBS {
             let old = table
                 .jobs
                 .iter()
@@ -213,7 +230,6 @@ impl ShellJobs {
             result,
             task,
             shown: false,
-            delivered: false,
         });
         Ok(id)
     }
@@ -310,27 +326,35 @@ impl ShellJobs {
                 .get()
                 .is_some();
             if done || seconds == 0 || tokio::time::timeout_at(until, wake).await.is_err() {
-                let mut table = self.table.lock().unwrap();
+                let table = self.table.lock().unwrap();
                 let job = table
                     .jobs
-                    .iter_mut()
+                    .iter()
                     .find(|j| j.id == id)
                     .context("unknown background shell ID")?;
                 // A completed status reply itself delivers the result.
                 if job.result.get().is_some() {
-                    job.delivered = true;
+                    self.cursor(&table).insert(job.id.clone());
                 }
                 return Ok(job.report(true));
             }
         }
     }
+    // When both locks are needed, take the job table first.
+    fn cursor(&self, table: &Table) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        let mut delivered = self.delivered.lock().unwrap();
+        if delivered.len() >= RETAINED_JOBS {
+            delivered.retain(|id| table.jobs.iter().any(|job| job.id == *id));
+        }
+        delivered
+    }
     pub(crate) fn pending(&self) -> bool {
-        self.table
-            .lock()
-            .unwrap()
+        let table = self.table.lock().unwrap();
+        let delivered = self.delivered.lock().unwrap();
+        table
             .jobs
             .iter()
-            .any(|j| !j.delivered && j.result.get().is_some())
+            .any(|job| job.result.get().is_some() && !delivered.contains(&job.id))
     }
     pub(crate) async fn completion(&self) {
         loop {
@@ -343,21 +367,23 @@ impl ShellJobs {
     }
     /// Terminal delivery and model delivery have independent cursors.
     pub fn notifications(&self) -> Vec<String> {
-        self.drain(false)
-    }
-    pub(crate) fn messages(&self) -> Vec<String> {
-        self.drain(true)
-    }
-    fn drain(&self, model: bool) -> Vec<String> {
         let mut messages = vec![];
         for job in &mut self.table.lock().unwrap().jobs {
-            let seen = if model {
-                &mut job.delivered
-            } else {
-                &mut job.shown
-            };
-            if !*seen && job.result.get().is_some() {
-                *seen = true;
+            if !job.shown && job.result.get().is_some() {
+                job.shown = true;
+                messages.push(job.report(false));
+            }
+        }
+        messages
+    }
+
+    pub(crate) fn messages(&self) -> Vec<String> {
+        let table = self.table.lock().unwrap();
+        let mut delivered = self.cursor(&table);
+        let mut messages = vec![];
+        for job in &table.jobs {
+            if job.result.get().is_some() && !delivered.contains(&job.id) {
+                delivered.insert(job.id.clone());
                 messages.push(job.report(false));
             }
         }
@@ -413,6 +439,24 @@ mod tests {
         assert!(jobs.wait(&id2, 3).await?.ends_with("done"));
         assert!(jobs.messages().is_empty());
         assert_eq!(jobs.notifications().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_an_uncommitted_status_read_keeps_the_result() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        let id = jobs.start(Workspace::new(dir.path())?, "echo finished", 5)?;
+        let turn = jobs.clone();
+        assert!(turn.wait(&id, 5).await?.ends_with("finished\n"));
+        assert!(!turn.pending());
+        assert!(turn.messages().is_empty());
+        assert_eq!(turn.notifications().len(), 1);
+        drop(turn);
+        assert!(jobs.pending());
+        assert_eq!(jobs.messages().len(), 1);
+        assert!(jobs.notifications().is_empty());
+        assert!(jobs.clone().messages().is_empty());
         Ok(())
     }
 

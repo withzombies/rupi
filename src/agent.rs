@@ -439,6 +439,7 @@ impl Agent {
             session.posts = board.posts.into_inner().unwrap()
         }
         if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<PartialAnswer>()) {
+            session.jobs = board.jobs;
             session.messages = history
         }
         result

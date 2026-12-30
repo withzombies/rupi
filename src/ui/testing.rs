@@ -114,3 +114,31 @@ async fn retry_replaces_only_the_inflight_request_and_preserves_the_draft() -> R
     assert_eq!(ui.last_answer, "answer");
     Ok(())
 }
+
+#[tokio::test]
+async fn cancelling_an_inflight_request_preserves_its_job_notification() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut ui = ui_with_model();
+    ui.settings.workspace = Workspace::new(root.path())?;
+    let mut model = script(&mut ui);
+    ui.submit("/bg printf job-output");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ui.session.jobs.running() > 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(ui.session.jobs.notifications().len(), 1);
+        ui.submit("check the job");
+        let original = model.next(&mut ui).await;
+        assert!(original.users[0].starts_with("[Background Bash result"));
+        assert!(original.users[0].ends_with("job-output"));
+        ui.key(KeyEvent::new(K::Esc, Mod::NONE));
+        ui.submit("retry");
+        let retry = model.next(&mut ui).await;
+        assert_eq!(retry.users, [original.users[0].as_str(), "retry"]);
+        retry.answer("ok");
+        model.finish(&mut ui).await;
+        assert!(ui.session.jobs.notifications().is_empty());
+    })
+    .await?;
+    Ok(())
+}
