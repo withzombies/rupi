@@ -16,7 +16,7 @@ Use `/swarm` when work can proceed in parallel **and** the parts need to agree. 
 4. **Collect reports.** Each worker saves its last step for a report, including any unfinished work. A failed assignment shows `!` in the roster and sends a failure report to the lead. Reusing an idle name for a follow-up restores that worker's successful context within this turn. Failed requests with incomplete tool exchanges are discarded.
 5. **Integrate.** An early final answer cannot finish a swarm while a worker is active or a post is unread. Near the step limit the lead stops launching jobs and waits for active workers to finish within their own budgets. It reserves the last eighth of its steps, between one and six, for integration and reporting.
 
-The first two steps use different tools. Some local models answer the inspection request with text saying they cannot start workers. Rupi discards that reply and switches to the assignment tool. If the model returns only text when asked to launch, rupi retries once when the budget permits. A second refusal ends the run with a launch error.
+Inspection and assignment use different tools. Some local models answer the inspection request with text saying they cannot start workers. Rupi discards that reply and switches to the assignment tool. If the model returns only text or unavailable tools when asked to launch, rupi retries once when the budget permits. A second missed launch ends the run with a launch error.
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 

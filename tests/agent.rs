@@ -1566,12 +1566,18 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
     struct Transition {
         attempts: AtomicUsize,
         recover: bool,
+        wrong_tool: bool,
     }
     const STALE: &str = "I can't launch workers. Only read-only tools are available.";
     impl Observer for Transition {
         fn event(&self, _: &str, event: Event<'_>) {
             if let Event::Delta(text) = event {
                 assert_ne!(text, STALE);
+            }
+            if let Event::Result(result) = event
+                && result.name == "write"
+            {
+                assert!(result.error && result.content.contains("subagent"));
             }
         }
     }
@@ -1591,9 +1597,11 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
                 return Ok(say("integrated"));
             }
             if r.tools.iter().any(|t| t.name == "subagent") {
-                assert!(
-                    matches!(r.messages.last(), Some(Message::User(s)) if s.contains("subagent"))
-                );
+                assert!(match r.messages.last() {
+                    Some(Message::User(s)) => s.contains("subagent"),
+                    Some(Message::Results(v)) => v[0].error && v[0].content.contains("subagent"),
+                    _ => false,
+                });
                 if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 && self.recover {
                     return Ok(call(
                         "subagent",
@@ -1604,16 +1612,23 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
                     ));
                 }
             }
+            if self.wrong_tool {
+                return Ok(call(
+                    "write",
+                    json!({"path":"fee.cpp","content":"premature"}),
+                ));
+            }
             (r.delta)(STALE);
             Ok(say(STALE))
         }
     }
     let d = tempfile::tempdir()?;
     std::fs::write(d.path().join("fee.cpp"), "int fee(int);")?;
-    for recover in [true, false] {
+    for (recover, wrong_tool) in [(true, false), (false, false), (true, true), (false, true)] {
         let model = Arc::new(Transition {
             attempts: AtomicUsize::new(0),
             recover,
+            wrong_tool,
         });
         let mut a = agent(&d);
         a.access = Access::Write;
@@ -1632,6 +1647,10 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
             assert!(session.posts.is_empty());
         }
         assert!(!format!("{:?}", session.messages).contains(STALE));
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("fee.cpp"))?,
+            "int fee(int);"
+        );
     }
     Ok(())
 }

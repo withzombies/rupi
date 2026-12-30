@@ -592,24 +592,28 @@ impl Agent {
                 // A failed inference is not the inspection round. Retry with
                 // read tools still available before switching to delegation.
                 inspecting = false;
-                // Some servers accept a forced tool choice but return prose.
+                // Some servers accept a forced tool choice but return prose
+                // or calls from the previous tool set.
                 // Replaying an inspection-time claim that workers are unavailable
                 // can trap the model in a loop after its tool set changes.
+                if launching && !inspect && !reply.calls.iter().any(|c| c.name == "subagent") {
+                    ensure!(
+                        !retried_launch && remaining > 2,
+                        "Swarm launch failed. The model did not call subagent. No workers started."
+                    );
+                    retried_launch = true;
+                    self.observer.event(
+                        who,
+                        Event::Next("No assignments received. Retrying swarm launch once."),
+                    );
+                }
                 if launching && reply.calls.is_empty() {
-                    if inspect {
-                        history.push(Message::User(LAUNCH.into()));
+                    let next = if inspect {
+                        LAUNCH
                     } else {
-                        ensure!(
-                            !retried_launch && remaining > 2,
-                            "Swarm launch failed. The model returned text instead of calling subagent. No workers started."
-                        );
-                        retried_launch = true;
-                        self.observer.event(
-                            who,
-                            Event::Next("No assignments received. Retrying swarm launch once."),
-                        );
-                        history.push(Message::User("[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs.".into()));
-                    }
+                        "[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs."
+                    };
+                    history.push(Message::User(next.into()));
                     continue;
                 }
                 history.push(Message::Assistant(reply.clone()));
