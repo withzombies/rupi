@@ -112,7 +112,7 @@ async fn project_docs_are_shared_per_turn_and_never_accumulate_in_sessions() -> 
     a.max_steps = 2;
     let mut session = Session::default();
     a.run(&mut session, "start", Mode::Swarm).await?;
-    a.run(&mut session, "review", Mode::Persistent).await?;
+    a.run(&mut session, "review", Mode::Reviewed).await?;
     assert!(!format!("{:?}", session.messages).contains("project overview"));
     let seen = model.seen.lock().unwrap();
     assert!(seen.iter().any(|name| name == "dev") && seen.iter().any(|name| name == "review"));
@@ -283,6 +283,40 @@ impl search::Search for EchoSearch {
     async fn search(&self, query: &str, limit: u64) -> Result<String> {
         Ok(format!("{query} · {limit}"))
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn persistent_work_can_research_a_design_question_only_with_web_enabled() -> Result<()> {
+    for web in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut a = agent(&root);
+        a.max_steps = 6;
+        if web {
+            a.search = Some(Arc::new(EchoSearch));
+        }
+        a.model = respond(move |r| {
+            if r.tools.is_empty() {
+                assert_eq!(
+                    r.messages.iter().any(|m| matches!(m, Message::Results(rs) if rs[0].content.contains("HTTP keep-alive · 5"))),
+                    web
+                );
+                return Ok(say("verified"));
+            }
+            assert_eq!(r.tools.iter().any(|t| t.name == "web_search"), web);
+            if matches!(r.messages.last(), Some(Message::User(s)) if s.contains("web_search")) {
+                assert!(web);
+                return Ok(call("web_search", json!({"query":"HTTP keep-alive"})));
+            }
+            Ok(say("Progress"))
+        });
+        a.run(
+            &mut Session::default(),
+            "Improve the HTTP implementation",
+            Mode::Persistent,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

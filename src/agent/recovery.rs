@@ -22,7 +22,7 @@ impl Recovery {
     pub fn options(&mut self, mode: Mode, stage: Stage) -> StepOptions {
         let cap = match stage {
             Stage::Inspect => Some(1024),
-            Stage::Assign | Stage::FinishGoal => Some(2048),
+            Stage::Assign | Stage::Regroup | Stage::FinishGoal => Some(2048),
             _ => None,
         };
         StepOptions {

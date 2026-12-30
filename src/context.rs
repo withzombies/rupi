@@ -43,6 +43,8 @@ pub(crate) fn notice(text: &str) -> Option<Notice> {
         Some(Notice::Tool)
     } else if [
         "[Automatic follow-up for ",
+        "[Persistent follow-up]",
+        "[Question response]",
         "[Swarm] ",
         "[rupi progress check]",
         "[rupi] ",

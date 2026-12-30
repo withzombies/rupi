@@ -156,7 +156,12 @@ const IDLE: &[Entry] = &[
     ("/swarm [task]", "Coordinate workers on a shared board"),
     (
         "/persistent [task]",
-        "Review progress and execute useful follow-ups",
+        "Toggle continuous work or run one task until stopped, limited or blocked",
+    ),
+    ("/persistent-swarm [task]", "Keep improving with a swarm"),
+    (
+        "/reviewed [task]",
+        "Have a reviewer suggest follow-ups after each answer",
     ),
     ("/chat [task]", "Return to ordinary conversation"),
     ("/model [name]", "Pick an HTTP model"),

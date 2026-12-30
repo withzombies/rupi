@@ -331,7 +331,7 @@ async fn superalloy_direct_message_reaches_a_peer_and_changes_its_output() -> Re
 
 #[tokio::test]
 #[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
-async fn superalloy_plan_then_persistent_auto_fixes_a_boundary() -> Result<()> {
+async fn superalloy_plan_then_reviewed_auto_fixes_a_boundary() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let workspace = Workspace::new(directory.path())?;
     let (mut agent, trace) = superalloy(&workspace).await?;
@@ -359,13 +359,13 @@ async fn superalloy_plan_then_persistent_auto_fixes_a_boundary() -> Result<()> {
         let task = "Implement that plan in fee.cpp and test.cpp. Start with a one-sentence diagnosis \
                     only. End your first response there. Make the changes on the automatic follow-up. \
                     Leave compilation and test execution to me.";
-        let answer = agent.run(&mut session, task, Mode::Persistent).await?;
+        let answer = agent.run(&mut session, task, Mode::Reviewed).await?;
         let stats = trace.0.lock().unwrap();
         eprintln!("Finished in {:.1}s · {} reviews · {:?}", start.elapsed().as_secs_f64(), stats.reviews, stats.writers);
         assert!(stats.reviews >= 2, "expected a recommendation and a final review, got {answer:?}");
         assert_eq!(stats.shells, 0);
         assert!(stats.writers.contains_key("fee.cpp") && stats.writers.contains_key("test.cpp"));
-        ensure!(answer.contains("complete:"), "persistent mode did not report completion");
+        ensure!(answer.contains("complete:"), "reviewed mode did not report completion");
         Ok::<_, anyhow::Error>(())
     }).await.context("mode evaluation took more than five minutes")??;
 

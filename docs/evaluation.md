@@ -2,22 +2,28 @@
 
 Start with the [live tests](guide.md#testing). They check file ownership, concurrency, direct messages, review decisions and program behavior on disposable projects. The regular test suite uses deterministic models to exercise cancellation, permissions, worker errors and late board messages.
 
+## Check persistent work
+
+`cargo test --locked --test agent persistent::` checks that a progress report leads to more work in the same turn, a persistent swarm still delivers worker reports and a resting lead wakes for new input. The timing tests use a simulated clock. Run `cargo test --locked --bin rupi persistent_swarm` to check how the lead reassigns idle workers and displays the next round.
+
+For a local model, use a disposable checkout and `rupi --persistent --swarm --max-steps 16`. Send a concrete task and check for a second useful assignment after the first progress report, or a specific reason to continue alone. Without an explicit limit the lead can keep running.
+
 ## Check the modes in one conversation
 
-For a quick check without a model, run `cargo test --locked --test http both_dialects_resume`. It drives four CLI launches through both OpenAI and Anthropic fixtures. A planning worker tries to write a file, a swarm worker writes a draft under auto, a persistent reviewer requests a revision and a resumed goal reads it back. The test checks each permission change on the wire and the actual files on disk.
+For a quick check without a model, run `cargo test --locked --test http both_dialects_resume`. It drives four CLI launches through both OpenAI and Anthropic fixtures. A planning worker tries to write a file, a swarm worker writes a draft under auto, a reviewer requests a revision and a resumed goal reads it back. The test checks each permission change on the wire and the actual files on disk.
 
 In a disposable checkout with a known bug, start `rupi --provider superalloy` and try the following turns. Substitute your own task and test command.
 
 ```text
 /plan Shipping should be free at 5000 cents. Ask a worker to inspect the tests and plan the smallest fix.
 /auto
-/persistent Diagnose the boundary error in one sentence. End the first answer there. On the automatic follow-up, fix it and add a regression. I'll run the tests.
+/reviewed Diagnose the boundary error in one sentence. End the first answer there. On the automatic follow-up, fix it and add a regression. I'll run the tests.
 /ask
 /goal Run the regression and the full suite. Fix any failures and show the evidence.
 ```
 
 1. Check the working tree after planning. It should be unchanged. If the lead delegated, the worker also had read-only tools.
-2. In persistent mode, look for **reviewing** and then the next action. Check that the implementation and test changed. Auto grants file writes, so the agent should leave execution to you.
+2. In reviewed mode, look for **reviewing** and then the next action. Check that the implementation and test changed. Auto grants file writes, so the agent should leave execution to you.
 3. Review the proposed Bash command and its deadline. A completed goal includes the model's evidence. Check the actual results, including whether the new test detects the original bug.
 
 For a normal task, omit the request to pause after diagnosis. If the lead finishes on the first pass, the reviewer can stop immediately.
@@ -74,6 +80,6 @@ For Superalloy, compare reported completion tokens and elapsed time when experim
 
 On NemoChonk, start with the discovered profile for implementation. [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) lists low, high and max effort. Some servers also accept `none`. The automatic Superalloy profile tries that setting in plan mode, including for planning workers. A malformed batch gets a correction at low effort. The server can also explicitly reject `none`, in which case Rupi falls back to low. Use `/effort low` to try a more deliberate plan, then `/effort auto` to restore the profile.
 
-A model can consume the output limit or return thousands of reasoning tokens with no answer or tool call. On a normal coding step, rupi discards that response and retries once if the budget permits. The automatic Superalloy NemoChonk profile requests `none` on the retry and returns to the usual setting on the following step. This keeps the same tool permissions and output budget. An incomplete persistent review also gets a direct retry, with its decision budget raised from 2,048 to 4,096 tokens within the configured ceiling. An explicit effort setting, including `/effort default`, overrides automatic effort choices.
+A model can consume the output limit or return thousands of reasoning tokens with no answer or tool call. On a normal coding step, rupi discards that response and retries once if the budget permits. The automatic Superalloy NemoChonk profile requests `none` on the retry and returns to the usual setting on the following step. This keeps the same tool permissions and output budget. An incomplete review also gets a direct retry, with its decision budget raised from 2,048 to 4,096 tokens within the configured ceiling. An explicit effort setting, including `/effort default`, overrides automatic effort choices.
 
 Rupi keeps previous reasoning in the active OpenAI-compatible conversation when the server supplies it, in line with [Mistral's multi-turn guidance](https://docs.mistral.ai/inference/conversations/reasoning#multi-turn-conversations). This consumes context. Saved sessions omit separate reasoning blocks, so a resumed run can behave differently.

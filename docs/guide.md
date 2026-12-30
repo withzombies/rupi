@@ -19,7 +19,7 @@ Start a tool-capable inference server separately. File tools start in the projec
 
 Place `AGENTS.md` in the directory where you start Rupi. Use it for project conventions, build commands and checks. At the start of each turn Rupi reads up to 16 KiB of `AGENTS.md` and 2 KiB of `README.md`. The README provides background. The current request and permissions take precedence.
 
-The lead, workers and persistent reviewer share that snapshot. Edits take effect next turn. The text goes to the selected model and stays out of saved history unless quoted or read through a tool. By default Rupi skips symlinks and uses only the launch directory.
+The lead, workers and optional reviewer share that snapshot. Edits take effect next turn. The text goes to the selected model and stays out of saved history unless quoted or read through a tool. By default Rupi skips symlinks and uses only the launch directory.
 
 From a subdirectory use `/scope` to preview applicable instruction files and the Git boundary. `/scope repo` opts into ancestor `AGENTS.md` files from the closest repository root down to the launch directory, and gives the model repository-wide Git status and diff. `/scope local` restores local scope. You can also start with `--repo-scope`. Parent directories do not become writable file-tool roots. Host Bash retains its usual OS access.
 
@@ -31,17 +31,18 @@ Use `/context` to see the last turn’s file paths, included byte counts, omitte
 /plan Trace the failing test and suggest a fix.
 /goal Fix the failure and prove it with a regression test.
 /swarm Implement the event backend and test it against the existing server.
-/persistent Improve the CLI, then review and act on the next useful improvement.
+/persistent Improve the CLI. Keep finding usability gaps, add regression tests and verify the fixes.
 ```
 
-Choose one mode at a time. Add a task after a mode for a single turn. Enter just the mode to keep using it. `/chat` returns to ordinary conversation. Startup flags include `--plan`, `--goal`, `--swarm` and `--persistent`.
+Add a task after a mode for a single turn. Enter a bare mode to select it for future prompts. `/persistent` toggles continuous work and combines with `/swarm`. `/chat` returns to ordinary conversation. Startup flags include `--plan`, `--goal`, `--swarm`, `--persistent` and `--reviewed`.
 
 | Mode | What happens |
 | --- | --- |
 | Chat | The lead can launch independent workers and keep working. Each worker reports directly to the lead as it finishes. |
 | Plan | The lead and every worker can inspect files. Execution and edits are disabled. |
 | Goal | The lead continues until it reports completion or a blocker with evidence. Check that evidence before relying on it. |
-| Persistent | A separate review recommends one concrete next action or stops. Rupi carries out recommendations within your existing permissions. Repeated advice ends the loop. |
+| Persistent | The lead keeps improving the project in one conversation until stopped, limited or blocked. |
+| Reviewed | A separate reviewer can suggest one follow-up after each answer. The lead carries it out. Repeated advice ends the loop. |
 | Swarm | Named workers and the lead coordinate through a shared message board. The lead integrates and checks the results. |
 
 When an interactive plan finishes, **Plan ready** appears beneath the answer. Press **Enter** on **Implement now** to start work immediately in Chat mode. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and asks again. **Esc** dismisses the prompt without starting a turn.
@@ -58,11 +59,33 @@ Rupi instructs agents to stage or commit only when asked for the current task or
 
 The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
 
-In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, answers, tool calls, results and current permissions. Separate reasoning blocks stay with the lead. The reviewer can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work.
+### Keep improving a project
 
-If review still fails, the lead's answer is marked **unreviewed**. The CLI prints the answer and exits with an error. With logging enabled, `-c` can pick up from the finished work. For example, run `rupi --provider superalloy -c --persistent -p "Review the previous answer and address any remaining gaps."`
+Enter `/persistent`, then send a task with **Enter**. Selecting the mode by itself leaves Rupi idle. To start immediately, use `/persistent TASK` or `/persistent-swarm TASK`. From a persistent session, `/swarm TASK` uses both. For a bounded run from the command line, try the following.
 
-The default budget is 48 model steps per agent. Set `--max-steps` for longer tasks. Plan, goal, swarm and persistent modes reserve a final step for reporting. A goal must end with evidence or an explanation of what's blocked. If persistent mode runs out of room for both an action and a report, rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`.
+```sh
+rupi --persistent --swarm --max-steps 80 "Improve the test diagnostics. Verify each fix."
+```
+
+**Persistent leads have no default step limit.** They can keep using your model and incurring costs after the initial task succeeds. Use **Esc** or `/stop` to cancel, or set `--max-steps N` before launching. Use `/goal` for a task that should end when verified. Workers and other leads default to 48 steps each.
+
+The lead treats a progress report as a chance to choose another useful improvement. It checks open tasks, looks for missing tests, reliability problems and usability gaps, and can add relevant features within your scope. With `--web`, it can research design choices and edge cases. Permissions stay in force. A model that wants to stop early must cite a user limit or explain the evidence for a blocker and which alternatives it tried. These are model judgments. You can inspect the work in Activity and steer with Enter.
+
+In **persistent swarm**, a worker can take another assignment on the same board. When everyone is idle, the lead plans the next round after a progress report or four solo work steps. If only the lead can proceed, it gives a reason and rechecks after a few steps. [How the swarm stays active](swarms.md#how-persistent-swarms-stay-active)
+
+For monitoring, specify what to check, how often and when to stop. The lead can rest for up to 12 hours at a time without making model requests. New input, a question response, a worker report, a board post or a background job result can wake it early. The terminal shows the countdown and the planned check. Rupi must stay open.
+
+When offering choices, a model must mark one **recommended**. Persistent mode requires choices for every question. The lead can ask in the background and continue independent work. A question gets **60 seconds** at the front of the queue. Press **Enter** to send a choice or typed answer, **Esc** to dismiss, or **F2** to switch between the question and composer. The clock keeps running while you type. On expiry, Rupi uses the original recommendation, marks the decision automatic and leaves unsent answers out of the model conversation. Other modes wait for you and allow open-ended questions. A timer can never grant a tool permission.
+
+An explicit `--max-steps` applies per agent, per turn. Plan, goal, swarm, reviewed and persistent modes reserve a final step for reporting. If a later model request fails in persistent mode, Rupi keeps the completed tool history and shows a partial summary with changed paths, the latest Bash result and open tasks when available.
+
+### Ask for a separate review
+
+The previous review loop is available as `/reviewed TASK` or `--reviewed`. A separate reviewer sees the request, answers, tool calls, results and permissions. Reasoning blocks stay with the lead. Rupi retries an incomplete review once without replaying earlier work.
+
+If review still fails, the lead's answer is marked **unreviewed**. The CLI prints the answer and exits with an error. With logging enabled, `-c` can pick up from the finished work. For example, run `rupi --provider superalloy -c --reviewed -p "Review the previous answer and address any remaining gaps."`
+
+If a reviewed turn runs out of room for another action and report, Rupi saves the next recommendation with the answer.
 
 ### Inspect and review changes
 
@@ -101,7 +124,7 @@ The footer shows the latest output and any active deadline. `/timeout` lists for
 
 The status line and `/usage` show combined output from the lead and workers in tokens per second. **turn** averages over the whole turn, including tool calls and waits. **1m** covers the last 60 seconds or the elapsed time so far on shorter turns. Rupi estimates live output from streamed bytes and uses the provider’s token total when available. If a request spans the cutoff, it estimates the share inside the minute from the bytes received each second. Both rates freeze when the turn ends. On small screens, use `/usage` for the full figures.
 
-**A model stuck thinking?** Use `/retry` for a single outstanding model request or `/retry tests` to restart just that worker's current request. Use `lead` or `review` for the coordinator or persistent reviewer. Rupi discards the unfinished reply and uses the latest token and effort settings. Completed tool calls stay in the conversation and other agents continue. The provider may still bill for the discarded response.
+**A model stuck thinking?** Use `/retry` for a single outstanding model request or `/retry tests` to restart just that worker's current request. Use `lead` or `review` for the coordinator or optional reviewer. Rupi discards the unfinished reply and uses the latest token and effort settings. Completed tool calls stay in the conversation and other agents continue. The provider may still bill for the discarded response.
 
 ## Connect a model
 
@@ -128,7 +151,7 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 
 - `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
 - `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
-- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete persistent review. Incomplete calls never run.
+- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete review. Incomplete calls never run.
 - `/effort low` or `/effort none` pins a choice for every request. `/effort default` leaves the choice to the server. `/effort auto` restores Rupi's automatic profile. At startup, use `--effort` to override the profile or omit it for automatic behavior. `/thinking` changes only what you see.
 
 You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.
@@ -139,7 +162,7 @@ Rupi estimates text input from the main agent’s messages, instructions and too
 
 `/usage` shows how much of the history comes from tool results, measured as compact JSON. This is a local estimate of context size. The provider's request format and token count can differ. When tool results take up at least half the history and 64 KiB or more, resume suggests `/compact`. You choose whether to run it.
 
-If a provider rejects an oversized request, Rupi retries once with shorter local context. It keeps the task, project instructions and excerpts of recent corrections, failures, worker reports and results. Later requests in that turn, including persistent review, use that shorter context plus new messages. The full history stays in the session and tools already dispatched do not run again. If the retry still exceeds the window, try shorter instructions or a larger model window.
+If a provider rejects an oversized request, Rupi retries once with shorter local context. It keeps the task, project instructions and excerpts of recent corrections, decisions, failures, worker reports and results. A persistent lead can reduce context again after new work fills the window. The full history stays in the session and tools already dispatched do not run again. If the retry still exceeds the window, try shorter instructions or a larger model window.
 
 Between turns, `/compact` replaces the live transcript with local excerpts of requests, answers, worker reports and tool results. It budgets for automatic follow-ups separately so they cannot crowd out user requests. Repeated compactions draw on the full conversation. Until the next completed reply, Rupi keeps the latest interrupted prompt, delivered corrections and action recap intact. Excerpts can omit details and images. It costs no model call and leaves waiting prompts alone. `/compact undo` restores the original history plus later turns. The journal retains the full text, so restarting loads the unabridged conversation.
 
@@ -169,7 +192,7 @@ To send a prompt that starts like a command, type `\!example` or `\/example`. Ru
 
 If you typed `/goal check the build`, Up restores that command even after a restart. Rupi sends only `check the build` to the model. If you selected Goal first and then typed a plain prompt, it stays plain in new history. Older journals saved only the effective mode, so Rupi adds the matching prefix for old non-Chat turns.
 
-In **persistent mode**, Enter during review drops the pending review and sends your correction straight to the lead. The revised answer gets a fresh review. Tab gives your queued prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
+In **persistent mode**, Enter wakes a resting lead and adds your correction to the same task. Tab queues ordinary chat. Rupi finishes the current action, gathers worker reports and gives the lead a final reporting step before running the queue. In **reviewed mode**, either input can interrupt the reviewer. A correction goes straight to the lead, while a queued prompt takes priority over more review. Queued chat leaves the default mode for your next manual prompt unchanged.
 
 Press **F2** to switch between a pending question and your message. Slash commands and panel controls keep their own Tab behavior.
 
@@ -249,7 +272,7 @@ Run `rupi --json -p "Check the project"` for JSON Lines on stdout. Each `tool_re
 | --- | --- | --- |
 | completed | 0 | The run returned an answer without an unresolved tool failure in JSON mode. |
 | failed | 1 | A runtime error occurred, or JSON mode detected unresolved tool failures or unfinished jobs. |
-| blocked | 2 | A goal explicitly reported a blocker, including in plain print mode. |
+| blocked | 2 | A goal or persistent lead reported a blocker. This also applies in plain print mode. |
 | interrupted | 130 | Ctrl-C interrupted the running agent. |
 
 Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. Plain print mode retains its answer-based behavior for tool errors.
@@ -319,7 +342,7 @@ The live tests use the first model in the Superalloy catalog and disposable proj
 
 - **Swarm** runs separate four- and eight-worker projects. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping model output streams separately.
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
-- **Plan → persistent with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
+- **Plan → reviewed with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
 
 For a separate end-to-end check across three CLI launches, run the following. **This test grants the final goal agent sandboxed Bash access** in a disposable project.
 

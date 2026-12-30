@@ -26,18 +26,18 @@ async fn board_recap_is_scoped_bounded_and_does_not_keep_waking_waiters() {
         last_check: 0,
     };
     let start = tokio::time::Instant::now();
-    let recent = client.check_board(5).await;
+    let recent = client.check_board(5, &()).await;
     assert_eq!(start.elapsed(), Duration::ZERO);
     assert!(recent.contains("already delivered"));
     assert_eq!(recent.matches("api → client").count(), 4);
     assert!(!recent.contains("version 1") && !recent.contains("separate task"));
     assert!(recent.find("version 2").unwrap() < recent.find("version 5").unwrap());
 
-    let still = client.check_board(5).await;
+    let still = client.check_board(5, &()).await;
     assert!(start.elapsed() >= Duration::from_secs(5));
     assert!(still.contains("No new posts") && still.contains("version 5"));
     send("client", "new revision");
-    let fresh = client.check_board(5).await;
+    let fresh = client.check_board(5, &()).await;
     assert_eq!(fresh.matches("new revision").count(), 1);
     assert!(!fresh.contains("separate task"));
 }

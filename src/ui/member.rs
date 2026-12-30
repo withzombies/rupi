@@ -50,7 +50,10 @@ pub(super) enum Phase {
     Thinking,
     Replying,
     Preparing(String),
+    Assigning,
     Reviewing,
+    Resting(Instant),
+    BoardWait(Instant),
     Waiting,
     Finished(End),
 }
@@ -73,7 +76,10 @@ impl Member {
             Phase::Replying => "replying",
             Phase::Thinking => "thinking",
             Phase::Preparing(label) => label,
+            Phase::Assigning => "assigning",
             Phase::Reviewing => "reviewing",
+            Phase::Resting(_) => "resting",
+            Phase::BoardWait(_) => "waiting for posts",
             Phase::Waiting => "waiting for you",
             Phase::Finished(end) => match end {
                 End::Done => "done",
@@ -87,12 +93,17 @@ impl Member {
     }
 
     pub fn coordinating(&self) -> bool {
-        matches!(self.phase, Phase::Thinking | Phase::Replying)
-            || matches!(self.phase, Phase::Working)
-                && self.action.as_ref().is_none_or(|a| a.coordinating())
+        matches!(
+            self.phase,
+            Phase::Thinking | Phase::Replying | Phase::Assigning
+        ) || matches!(self.phase, Phase::Working)
+            && self.action.as_ref().is_none_or(|a| a.coordinating())
     }
     pub fn done(&self) -> bool {
         matches!(self.phase, Phase::Finished(_))
+    }
+    pub fn resting(&self) -> bool {
+        matches!(self.phase, Phase::Resting(_) | Phase::BoardWait(_))
     }
     pub fn failed(&self) -> bool {
         matches!(self.phase, Phase::Finished(End::Failed))
@@ -128,7 +139,10 @@ impl Member {
             streamed: Minute::default(),
             draft: None,
         });
-        self.phase = Phase::Working;
+        // The lead signals its intent just before starting the request.
+        if !matches!(self.phase, Phase::Assigning) {
+            self.phase = Phase::Working;
+        }
         replaced
     }
 
@@ -165,6 +179,9 @@ impl Member {
         at: Instant,
     ) {
         let count = meter.record(tokens, bytes, self.request.as_ref(), at);
+        if matches!(self.phase, Phase::Assigning) {
+            self.phase = Phase::Working;
+        }
         if let Some(request) = self.request.take() {
             let mark = if tokens.is_none() { "~" } else { "" };
             meter.recent.push_back(format!(
@@ -236,6 +253,8 @@ impl Member {
                     request.bytes as f64 / 1024.
                 )
             }
+        } else if matches!(self.phase, Phase::Assigning) {
+            format!("assigning · model {}s · waiting", wait.as_secs())
         } else {
             format!("model {}s · waiting", wait.as_secs())
         };
@@ -243,6 +262,9 @@ impl Member {
     }
 
     pub fn timing(&self) -> String {
+        if self.resting() {
+            return self.activity();
+        }
         let elapsed = self.started.map(|t| t.elapsed()).unwrap_or(self.elapsed);
         self.slow_request()
             .map(|(_, label)| label)
@@ -250,6 +272,18 @@ impl Member {
     }
 
     pub fn activity(&self) -> String {
+        if let Phase::Resting(deadline) | Phase::BoardWait(deadline) = self.phase {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .ceil();
+            let mut label = format!("{} · {left:.0}s left", self.state());
+            if let Some(next) = self.action.as_ref().and_then(activity::Action::next_check) {
+                label.push_str(" · ");
+                label.push_str(next);
+            }
+            return label;
+        }
         self.slow_request()
             .map(|(_, s)| s)
             .unwrap_or_else(|| self.state().to_owned())

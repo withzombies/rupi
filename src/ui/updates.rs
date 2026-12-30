@@ -98,6 +98,7 @@ impl Ui {
         // User notices and board posts are never workers.
         let member = self.members.entry(who.clone());
         match update {
+            Update::Phase(phase) => member.or_default().phase = phase,
             Update::Changes(diff) => self.changes = diff,
             Update::Context(history, overhead) => {
                 self.context.history = history;
@@ -131,11 +132,13 @@ impl Ui {
                 }
                 let m = member.or_default();
                 m.received(&self.meter, text.len(), at);
-                m.phase = if thinking {
-                    Phase::Thinking
-                } else {
-                    Phase::Replying
-                };
+                if !matches!(m.phase, Phase::Assigning) {
+                    m.phase = if thinking {
+                        Phase::Thinking
+                    } else {
+                        Phase::Replying
+                    };
+                }
                 let lines = m.transcript.write(&text, thinking, self.thinking);
                 if lead {
                     self.pending.extend(lines);
@@ -163,7 +166,7 @@ impl Ui {
                     .or_default()
                     .tool(&call, self.settings.workspace.root());
                 if matches!(call.name.as_str(), "edit" | "write") {
-                    if !lead || mode == Mode::Swarm {
+                    if !lead || mode.is_swarm() {
                         line.spans.insert(1, format!("{who} · ").fg(LILAC));
                     }
                     let code = code::preview(&call, &mut line);
@@ -174,7 +177,7 @@ impl Ui {
                 }
             }
             Update::Result(result, recap) => {
-                let prefix = if !lead || mode == Mode::Swarm {
+                let prefix = if !lead || mode.is_swarm() {
                     format!("{who} · ")
                 } else {
                     String::new()
@@ -191,7 +194,7 @@ impl Ui {
                 }
             }
             Update::Start(task) => {
-                if mode == Mode::Swarm {
+                if mode.is_swarm() {
                     self.board.assign(&who, &task);
                 }
                 let m = member.or_default();

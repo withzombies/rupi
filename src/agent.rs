@@ -1,6 +1,8 @@
+mod decision;
 mod invoke;
 mod overflow;
 mod ownership;
+mod persistent;
 mod prompt;
 mod recovery;
 mod review;
@@ -28,8 +30,9 @@ use std::{
 };
 pub use swarm::{LeadInbox, LeadInput, SwarmInput};
 const LAUNCH: &str = "[rupi] Inspection is over. The subagent tool is available now. Call it once with short, independent named tasks.";
+const LEAD_BOARD_WAIT: u64 = 120;
 
-/// A persistent review or final swarm report failed after work finished.
+/// A review, final report or persistent request failed after work finished.
 /// Downcast the run error to access the partial answer. The session keeps
 /// the same answer and completed tool exchanges for a follow-up.
 #[derive(Debug)]
@@ -53,7 +56,41 @@ pub enum Mode {
     Goal,
     Swarm,
     Persistent,
+    PersistentSwarm,
+    Reviewed,
 }
+
+impl Mode {
+    pub fn is_swarm(self) -> bool {
+        matches!(self, Self::Swarm | Self::PersistentSwarm)
+    }
+
+    pub fn is_persistent(self) -> bool {
+        matches!(self, Self::Persistent | Self::PersistentSwarm)
+    }
+
+    pub fn yields_to_queue(self) -> bool {
+        self.is_persistent() || self == Self::Reviewed
+    }
+}
+
+/// The model's explicit choice for an interactive question. The index is
+/// zero-based in Rust and one-based in the tool and terminal.
+#[derive(Clone, Copy, Debug)]
+pub struct Recommendation {
+    pub index: usize,
+    pub timeout: Option<Duration>,
+}
+
+impl Recommendation {
+    pub fn automatic_answer(self, choice: &str) -> String {
+        format!(
+            "[rupi automatically selected recommendation #{} without user input. This grants no permission.] {choice}",
+            self.index + 1
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Access {
@@ -72,6 +109,8 @@ pub struct Agent {
     pub access: Access,
     live_access: Option<tokio::sync::watch::Receiver<Access>>,
     queued_turn: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Explicit limit per agent. By default persistent leads are open-ended.
+    /// Other leads and all workers get 48 steps unless a limit is specified.
     pub max_steps: usize,
     pub workers: usize,
     pub instructions: String,
@@ -83,6 +122,8 @@ struct Board {
     project_context: String,
     staged_at_start: Option<usize>,
     jobs: tools::ShellJobs,
+    decision: decision::Decision,
+    queued_turn: Option<tokio::sync::watch::Receiver<bool>>,
     pool: swarm::Pool,
     progress: Mutex<swarm::Progress>,
     inbox: Arc<swarm::Inbox>,
@@ -144,9 +185,17 @@ impl Board {
     fn finishing(&self) -> bool {
         self.finishing.load(Ordering::Acquire)
     }
-    async fn wait(&self, who: &str, cursor: &mut usize, seconds: u64) -> String {
-        let deadline = tokio::time::Instant::now()
-            + Duration::from_secs(seconds.min(if who == "lead" { 120 } else { 30 }));
+    async fn wait(
+        &self,
+        who: &str,
+        cursor: &mut usize,
+        seconds: u64,
+        observer: &dyn Observer,
+    ) -> String {
+        let duration =
+            Duration::from_secs(seconds.min(if who == "lead" { LEAD_BOARD_WAIT } else { 30 }));
+        let deadline = tokio::time::Instant::now() + duration;
+        let mut announced = false;
         loop {
             let wake = self.wake.notified();
             let (end, s) = self.read(who, *cursor);
@@ -154,8 +203,10 @@ impl Board {
             if !s.is_empty() {
                 return s;
             }
-            if who == "lead" && self.has_messages() {
-                return "New user message".into();
+            if who == "lead"
+                && let Some(reason) = self.pending_message()
+            {
+                return reason.into();
             }
             if self.finishing() {
                 return "The lead is waiting for final reports. Finish your work and report now."
@@ -167,7 +218,14 @@ impl Board {
             if seconds == 0 {
                 return "No new posts".into();
             }
+            // Only show an actual wait. A post for another worker can
+            // wake the loop without resetting this deadline.
+            if !announced {
+                observer.phase(who, RunPhase::WaitingForBoard(duration));
+                announced = true;
+            }
             tokio::select! {
+                _=self.queued(), if who=="lead"=>return "User task queued. Collect final reports.".into(),
                 _=self.jobs.completion(), if who=="lead"=>return "Background shell finished".into(),
                 _=tokio::time::sleep_until(deadline)=>return "No new posts".into(),
                 _=wake=>(),
@@ -222,7 +280,7 @@ impl Agent {
             access: Access::Read,
             live_access: None,
             queued_turn: None,
-            max_steps: 48,
+            max_steps: usize::MAX,
             workers: 8,
             instructions: String::new(),
             search: None,
@@ -235,8 +293,8 @@ impl Agent {
         self.live_access = Some(rx);
         tx
     }
-    /// Let a host with a pending prompt take over at the next completed
-    /// answer. Only persistent review yields. Work and tools run to completion.
+    /// Let a pending prompt take over after the current action and report.
+    /// Foreground tools run to completion. A rest or review can yield immediately.
     pub fn yield_to_queue(&mut self, queued: tokio::sync::watch::Receiver<bool>) {
         self.queued_turn = Some(queued);
     }
@@ -244,6 +302,14 @@ impl Agent {
         self.live_access
             .as_ref()
             .map_or(self.access, |rx| *rx.borrow())
+    }
+
+    fn step_limit(&self, run: &Run<'_>) -> usize {
+        if self.max_steps == usize::MAX && !(run.lead() && run.mode.is_persistent()) {
+            48
+        } else {
+            self.max_steps
+        }
     }
     /// Drop this future to stop inference and foreground shells. Background
     /// commands remain until the last live session clone is dropped.
@@ -300,6 +366,7 @@ impl Agent {
             inbox: inbox.0,
             jobs: session.jobs.clone(),
             todos: Mutex::new(session.todos.clone()),
+            queued_turn: self.queued_turn.clone().filter(|_| mode.is_persistent()),
             ..Board::default()
         };
         let context = context.await;
@@ -327,16 +394,17 @@ impl Agent {
             cursor: 0,
             last_check: 0,
         };
-        if mode == Mode::Swarm {
+        if mode.is_swarm() {
             self.observer.event("lead", Event::Swarm(board.input()));
         }
         let result = tokio::select! {
-            _ = board.receive(self), if mode == Mode::Swarm => unreachable!("input lasts for the turn"),
+            _ = board.drive_questions(&*self.observer), if mode.is_persistent() => unreachable!("questions last for the turn"),
+            _ = board.receive(self), if mode.is_swarm() => unreachable!("input lasts for the turn"),
             result = self.turn(run, &mut history) => result,
             _ = board.pool.drive(self, &board, mode) => unreachable!("pool runs until dropped"),
         };
         session.todos = board.todos.into_inner().unwrap();
-        if mode == Mode::Swarm {
+        if mode.is_swarm() {
             session.posts = board.posts.into_inner().unwrap()
         }
         if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<PartialAnswer>()) {
@@ -373,10 +441,13 @@ impl Agent {
         objective: &'a str,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let mut turn_input = overflow::TurnInput::new(history.len() - 1);
+            let first_step = history.len();
+            let mut turn_input = overflow::TurnInput::new(first_step - 1);
             let who = run.who;
             let mut files = self.workspace.clone();
             let mut reviewer = review::Reviewer::for_run(self, &run, objective);
+            let mut persistence = persistent::Work::default();
+            let limit = self.step_limit(&run);
             let mut stage = Stage::opening(self, &run, history).await?;
             let mut uncoordinated = 0;
             let mut quiet_polls = 0;
@@ -385,8 +456,31 @@ impl Agent {
             let mut recovery = recovery::Recovery::default();
             let mut retried_launch = false;
             let mut retried_assignment = false;
-            for remaining in (1..=self.max_steps).rev() {
-                stage = stage.with_budget(&run, remaining, self.max_steps)?;
+            for budget in (1..=limit).rev() {
+                // A queue request shortens an open-ended turn to its final
+                // report, even if the model would keep issuing tools. Reuse
+                // normal final-step handling to collect all worker results.
+                let remaining = if budget < limit
+                    && run.lead()
+                    && run.mode.is_persistent()
+                    && run.board.has_queued_turn()
+                {
+                    stage = Stage::Work;
+                    1
+                } else {
+                    budget
+                };
+                stage = stage.with_budget(&run, remaining, limit)?;
+                if stage == Stage::Work && persistence.regroup(&run, remaining) {
+                    stage = Stage::Regroup;
+                    self.observer.phase(who, RunPhase::PlanningAssignments);
+                    self.observer
+                        .event(who, Event::Next("Planning the next swarm assignments"));
+                    history.push(Message::User(format!(
+                        "[Swarm] {} Reuse available workers for the next independent tasks. Respect current user instructions.",
+                        run.board.pool.status()
+                    )));
+                }
                 let integrating = stage.integrating();
                 let final_swarm_report = stage == Stage::SwarmReport;
                 if integrating && !run.board.finishing() {
@@ -398,7 +492,7 @@ impl Agent {
                     }
                     run.board.join_workers(&*self.observer).await;
                 }
-                if run.mode == Mode::Swarm {
+                if run.mode.is_swarm() {
                     // Once only the final report remains there is no step
                     // available for another correction. Deliver queued posts.
                     run.board.deliver(self, final_swarm_report);
@@ -407,7 +501,10 @@ impl Agent {
                     // inference. Any worker report or user post wakes it.
                     if run.lead() && run.board.pool.active() && quiet_polls >= 2 {
                         let mut cursor = run.cursor;
-                        let _ = run.board.wait(who, &mut cursor, 120).await;
+                        let _ = run
+                            .board
+                            .wait(who, &mut cursor, LEAD_BOARD_WAIT, &*self.observer)
+                            .await;
                     }
                     loop {
                         let (end, posts) = run.board.read(who, run.cursor);
@@ -426,7 +523,13 @@ impl Agent {
                     }
                 }
                 if run.lead() {
-                    if remaining == 1 && run.mode != Mode::Swarm && run.board.pool.active() {
+                    if remaining == 1 && run.board.decision.pending() {
+                        run.board.decision.wait().await;
+                    }
+                    if let Some(answer) = run.board.decision.take() {
+                        history.push(Message::User(answer));
+                    }
+                    if remaining == 1 && !run.mode.is_swarm() && run.board.pool.active() {
                         run.board.join_workers(&*self.observer).await;
                     }
                     run.board.append_shell_results(history);
@@ -434,7 +537,7 @@ impl Agent {
                         .append_messages(history, &mut turn_input, remaining == 1)
                         .await;
                     // A worker can finish while a steering command is running.
-                    if run.mode != Mode::Swarm
+                    if !run.mode.is_swarm()
                         && let Some((count, reports)) = run.board.pool.take_reports()
                     {
                         history.push(Message::User(format!("[Worker reports]\n{reports}")));
@@ -446,19 +549,35 @@ impl Agent {
                 }
                 let step = self.step(&run, &files, stage, remaining, &mut recovery);
                 let result = step.infer(&run, history, &mut turn_input).await;
-                let result = if final_swarm_report {
-                    Ok(run.board.final_report(history, result)?)
+                let result = if final_swarm_report
+                    || (run.lead() && stage.report() && run.mode.is_persistent())
+                {
+                    Ok(run.board.final_report(run.mode, history, result)?)
                 } else {
                     result
                 };
-                let mut reply = match recovery.accept(result, stage, remaining)? {
-                    recovery::Decision::Ready(reply) => reply,
-                    recovery::Decision::Retry { notice, prompt } => {
+                let mut reply = match recovery.accept(result, stage, remaining) {
+                    Err(error)
+                        if run.lead()
+                            && run.mode.is_persistent()
+                            && history[first_step..]
+                                .iter()
+                                .any(|m| matches!(m, Message::Assistant(_))) =>
+                    {
+                        return Err(error.context(run.board.partial_answer(
+                            history,
+                            "Persistent work interrupted. Check the completed steps before resuming.",
+                            "persistent request failed",
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                    Ok(recovery::Decision::Ready(reply)) => reply,
+                    Ok(recovery::Decision::Retry { notice, prompt }) => {
                         self.observer.event(who, Event::Next(&notice));
                         history.push(Message::User(prompt.into()));
                         continue;
                     }
-                    recovery::Decision::Delegate => {
+                    Ok(recovery::Decision::Delegate) => {
                         stage = Stage::Assign;
                         self.observer.event(
                             who,
@@ -504,7 +623,14 @@ impl Agent {
                     if run.lead() && run.board.has_messages() {
                         continue;
                     }
-                    if run.lead() && run.mode != Mode::Swarm && run.board.pool.pending() {
+                    if run.lead() && run.board.decision.pending() && !run.board.has_queued_turn() {
+                        self.observer.phase(who, RunPhase::WaitingForAnswer);
+                        self.wait_for_input(&run).await;
+                        if !run.board.has_queued_turn() {
+                            continue;
+                        }
+                    }
+                    if run.lead() && !run.mode.is_swarm() && run.board.pool.pending() {
                         run.board
                             .pool
                             .wait_for_report(run.board, &*self.observer)
@@ -515,7 +641,7 @@ impl Agent {
                         history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete or blocked.".into()));
                         continue;
                     }
-                    if run.mode == Mode::Swarm {
+                    if run.mode.is_swarm() {
                         // Messages may arrive during generation. Never finalize over an
                         // unread update or while another worker is still active.
                         run.board.deliver(self, false);
@@ -534,7 +660,7 @@ impl Agent {
                         }
                         if run.lead() && run.board.pool.active() {
                             let mut cursor = run.cursor;
-                            let _ = run.board.wait(who, &mut cursor, 30).await;
+                            let _ = run.board.wait(who, &mut cursor, 30, &*self.observer).await;
                             if run.board.read(who, run.cursor).1.is_empty() {
                                 history.push(Message::User(format!(
                                     "Continue coordinating. {}",
@@ -553,6 +679,21 @@ impl Agent {
                         }
                         continue;
                     }
+                    if run.lead()
+                        && run.mode.is_persistent()
+                        && remaining > 1
+                        && !run.board.has_queued_turn()
+                    {
+                        if remaining > 2 {
+                            persistence.follow_up(self, &run, history).await;
+                        } else if !run.mode.is_swarm() {
+                            // SwarmReport supplies its own final instruction.
+                            history.push(Message::User(
+                                "[rupi] The step limit leaves only a report. Summarize verified results and unfinished work.".into()
+                            ));
+                        }
+                        continue;
+                    }
                     if run.lead() && !run.board.seal_if_empty() {
                         continue;
                     }
@@ -562,7 +703,7 @@ impl Agent {
                 let mut results = vec![];
                 let mut finish = None;
                 for call in &reply.calls {
-                    if run.mode == Mode::Swarm && !run.lead() {
+                    if run.mode.is_swarm() && !run.lead() {
                         run.board.pool.activity(who, Some(&call.name));
                     }
                     self.observer.event(who, Event::Tool(call));
@@ -574,6 +715,19 @@ impl Agent {
                         }))
                     } else if call.name == "subagent" {
                         self.delegate(&run, stage, &call.args).await
+                    } else if call.name == "continue_solo" {
+                        persistent::solo(&call.args, reply.calls.len())
+                    } else if call.name == "finish_persistent" {
+                        persistence
+                            .finish(
+                                &run,
+                                &call.args,
+                                reply.calls.len(),
+                                objective,
+                                &turn_input,
+                                history,
+                            )
+                            .inspect(|s| finish = Some(s.clone()))
                     } else if call.name == "finish_goal" {
                         if run.board.pool.pending() {
                             Err(anyhow::anyhow!(
@@ -597,7 +751,10 @@ impl Agent {
                         self.observer.event(who, Event::Error(&result.content))
                     }
                     self.observer.event(who, Event::Result(&result));
-                    if run.mode == Mode::Swarm {
+                    if run.mode.is_persistent() && run.lead() {
+                        persistence.record(call, &result);
+                    }
+                    if run.mode.is_swarm() || run.mode.is_persistent() {
                         run.board
                             .progress
                             .lock()
@@ -606,7 +763,7 @@ impl Agent {
                     }
                     if let Some(progress) = &mut run.progress
                         && let Some(path) = progress.record(&self.workspace, call, &result)
-                        && run.mode == Mode::Swarm
+                        && run.mode.is_swarm()
                     {
                         let post = Post {
                             from: who.into(),
@@ -634,19 +791,25 @@ impl Agent {
                     self.observer
                         .event(who, Event::Next("Retrying rejected assignments once."));
                 }
-                if run.lead() && run.mode == Mode::Swarm {
+                if run.lead() && run.mode.is_swarm() {
+                    // A full wait already paid the polling backoff. Never
+                    // park for another interval before returning control.
                     let empty_poll = results.len() == 1
                         && results[0].name == "board"
                         && !results[0].error
+                        && reply.calls[0].args["wait"].as_u64().unwrap_or(0) < LEAD_BOARD_WAIT
                         && run.cursor == cursor_before_tools;
                     quiet_polls = if empty_poll { quiet_polls + 1 } else { 0 };
                 }
                 history.push(Message::Results(results));
+                if run.lead() && run.mode.is_persistent() && remaining > 2 && finish.is_none() {
+                    persistence.after_step(self, &run, history).await;
+                }
                 if stage == Stage::Inspect {
                     stage = Stage::Assign;
                     history.push(Message::User(LAUNCH.into()));
                 }
-                if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {
+                if run.lead() && run.mode.is_swarm() && run.board.pool.active() {
                     if reply
                         .calls
                         .iter()
@@ -684,10 +847,7 @@ impl Agent {
                     return Ok(answer);
                 }
             }
-            bail!(
-                "{who} reached the {} step limit without finishing",
-                self.max_steps
-            )
+            bail!("{who} reached the {} step limit without finishing", limit)
         })
     }
     fn worker_failure(

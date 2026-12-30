@@ -510,7 +510,7 @@ fn only_background_launches_show_success_details_and_failure_labels_follow_the_m
 #[tokio::test]
 async fn review_activity_and_user_notifications_have_independent_lifetimes() {
     let mut u = ui();
-    testing::mark_busy(&mut u, Mode::Persistent);
+    testing::mark_busy(&mut u, Mode::Reviewed);
     u.update("lead".into(), Update::Review);
     assert!(render(&mut u, 98, 6).contains("reviewing"));
     let _review = infer(&mut u, "review");

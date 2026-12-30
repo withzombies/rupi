@@ -185,6 +185,104 @@ async fn escaped_commands_and_absolute_paths_queue_without_a_command_warning() {
 }
 
 #[tokio::test]
+async fn persistent_finish_shows_the_full_summary_once() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/persistent monitor and stop after this check");
+    model.next(&mut ui).await.call(
+        "finish_persistent",
+        serde_json::json!({"status":"user_limit","limit":"stop after this check","summary":"Monitor verified","evidence":"One check complete"}),
+    );
+    model
+        .finish(
+            &mut ui,
+            "Monitor verified\nUser limit reached: stop after this check\nOne check complete",
+        )
+        .await;
+    let shown = testing::shown(&ui);
+    assert_eq!(shown.matches("Monitor verified").count(), 1, "{shown}");
+    assert!(shown.contains("One check complete"), "{shown}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn persistent_rest_shows_the_next_check_and_wakes_for_enter_or_tab() -> Result<()> {
+    for queue in [false, true] {
+        let (_root, mut ui, mut model) = testing::project()?;
+        ui.submit("/persistent watch the build");
+        model.next(&mut ui).await.call(
+            "sleep",
+            serde_json::json!({"duration_ms":60000,"next":"Check build results"}),
+        );
+        assert!(
+            model
+                .pump_until(&mut ui, |u| {
+                    u.members.get("lead").is_some_and(|m| m.action.is_some())
+                })
+                .await
+                .is_none()
+        );
+        let interval = ui.tick().await.expect("refresh countdown while sleeping");
+        assert!(interval >= Duration::from_millis(200), "{interval:?}");
+        let screen = testing::render(&mut ui, 96, 8);
+        assert!(
+            screen.contains("resting")
+                && screen.contains("60s left")
+                && screen.contains("Check build results"),
+            "{screen}"
+        );
+        let timing = ui.members["lead"].timing();
+        assert!(
+            timing.contains("60s left") && timing.contains("Check build results"),
+            "{timing}"
+        );
+        ui.edit = editor("new request");
+        key(&mut ui, if queue { K::Tab } else { K::Enter }, Mod::NONE);
+        let lead = model.next(&mut ui).await;
+        assert_eq!(lead.agent, "lead");
+        assert!(lead.results[0].content.contains("input"));
+        if queue {
+            assert!(
+                lead.tools.is_empty(),
+                "the lead should give a final report before starting queued work"
+            );
+            lead.answer("paused monitor");
+            let queued = model.next(&mut ui).await;
+            assert_eq!(ui.mode(), Mode::Chat);
+            assert_eq!(queued.users.last().unwrap(), "new request");
+            queued.answer("finished");
+            model.finish(&mut ui, "finished").await;
+        } else {
+            assert_eq!(lead.users.last().unwrap(), "new request");
+            assert!(lead.tools.iter().any(|t| t == "sleep"));
+            ui.cancel();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn persistent_toggles_without_starting_work_and_combines_with_swarm() -> Result<()> {
+    let (_root, mut ui, _model) = testing::project()?;
+    ui.submit("/persistent");
+    assert!(!ui.busy() && ui.hint.contains("send a task"));
+    assert_eq!(ui.mode(), Mode::Persistent);
+    ui.submit("/swarm improve the code");
+    assert_eq!(ui.mode(), Mode::PersistentSwarm);
+    assert_eq!(ui.queued_mode(), Mode::Chat);
+    assert_eq!(ui.default_mode, Mode::Persistent);
+    ui.cancel();
+    ui.submit("/persistent");
+    assert_eq!(ui.mode(), Mode::Chat);
+    ui.submit("/swarm");
+    ui.submit("/persistent");
+    assert_eq!(ui.mode(), Mode::PersistentSwarm);
+    ui.submit("/persistent");
+    assert_eq!(ui.mode(), Mode::Swarm);
+    assert!(!ui.busy());
+    Ok(())
+}
+
+#[tokio::test]
 async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
     let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.submit("/persistent");
@@ -501,9 +599,9 @@ async fn remove_and_recall_clear_pause_and_checkpoint_the_empty_queue_the_same_w
 }
 
 #[tokio::test]
-async fn enter_during_a_stalled_persistent_review_returns_to_the_lead() -> Result<()> {
+async fn enter_during_a_stalled_review_returns_to_the_lead() -> Result<()> {
     let (_root, mut ui, mut model) = testing::project()?;
-    ui.submit("/persistent original");
+    ui.submit("/reviewed original");
     model.next(&mut ui).await.answer("draft");
     let mut reviewer = model.next(&mut ui).await;
     assert_eq!(reviewer.agent, "review");

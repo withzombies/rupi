@@ -6,6 +6,8 @@ use super::*;
 pub(super) enum Stage {
     Inspect,
     Assign,
+    /// Reconsider assignments between rounds of a persistent swarm.
+    Regroup,
     Work,
     Integrate,
     Report,
@@ -15,10 +17,10 @@ pub(super) enum Stage {
 
 impl Stage {
     pub async fn opening(agent: &Agent, run: &Run<'_>, history: &mut Vec<Message>) -> Result<Self> {
-        if run.mode != Mode::Swarm || !run.lead() {
+        if !run.mode.is_swarm() || !run.lead() {
             return Ok(Self::Work);
         }
-        if agent.max_steps >= 3 {
+        if agent.step_limit(run) >= 3 {
             let ws = agent.workspace.clone();
             let names = tokio::task::spawn_blocking(move || ws.overview())
                 .await?
@@ -68,13 +70,13 @@ impl Stage {
         if remaining == 1 {
             return Ok(match run.mode {
                 _ if !run.lead() => Self::Report,
-                Mode::Plan | Mode::Persistent => Self::Report,
-                Mode::Swarm => Self::SwarmReport,
+                Mode::Plan | Mode::Persistent | Mode::Reviewed => Self::Report,
+                Mode::Swarm | Mode::PersistentSwarm => Self::SwarmReport,
                 Mode::Goal => Self::FinishGoal,
                 Mode::Chat => Self::Work,
             });
         }
-        if run.mode == Mode::Swarm && run.lead() && remaining <= (limit / 8).clamp(1, 6) {
+        if run.mode.is_swarm() && run.lead() && remaining <= (limit / 8).clamp(1, 6) {
             return Ok(Self::Integrate);
         }
         Ok(Self::Work)

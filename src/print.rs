@@ -70,7 +70,7 @@ impl Observer for Print {
     }
     fn event(&self, who: &str, event: Event<'_>) {
         if let Event::Tool(call) = &event
-            && self.json
+            && (self.json || matches!(call.name.as_str(), "finish_goal" | "finish_persistent"))
         {
             self.outcomes.lock().unwrap().start(who, call);
         }

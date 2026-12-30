@@ -5,6 +5,7 @@ pub(super) enum Update {
     Changes(String),
     Context(context::HistorySize, u64),
     Inference(Instant, oneshot::Sender<()>),
+    Phase(Phase),
     Lead(LeadInput),
     Swarm(SwarmInput),
     Shell(tools::ShellControl),
@@ -61,6 +62,15 @@ impl Bridge {
 #[async_trait::async_trait]
 impl Observer for Bridge {
     fn phase(&self, who: &str, phase: RunPhase) {
+        let display = match phase {
+            RunPhase::PlanningAssignments => Some(Phase::Assigning),
+            RunPhase::Resting(d) => Some(Phase::Resting(Instant::now() + d)),
+            RunPhase::WaitingForBoard(d) => Some(Phase::BoardWait(Instant::now() + d)),
+            _ => None,
+        };
+        if let Some(display) = display {
+            let _ = self.0.send((who.into(), Update::Phase(display)));
+        }
         self.record(who, self.1.phase(who, phase));
     }
     fn lead_input(&self, input: LeadInput) {
@@ -100,10 +110,20 @@ impl Observer for Bridge {
     fn can_ask(&self) -> bool {
         true
     }
-    async fn ask(&self, who: &str, q: &str, opts: &[String]) -> Option<String> {
+    async fn ask_with_recommendation(
+        &self,
+        who: &str,
+        q: &str,
+        opts: &[String],
+        recommendation: Option<Recommendation>,
+    ) -> Option<String> {
         self.input(
             who,
-            Prompt::question(clean(q), opts.iter().map(|s| clean(s)).collect()),
+            Prompt::question(
+                clean(q),
+                opts.iter().map(|s| clean(s)).collect(),
+                recommendation,
+            ),
         )
         .await
         .flatten()

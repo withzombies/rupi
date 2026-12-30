@@ -1,0 +1,325 @@
+//! The lead keeps one conversation. Prose is a progress report while there
+//! is time to work. External waits are interruptible and use no inference.
+use super::*;
+use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use tokio::time::Instant;
+
+const MAX_SLEEP_MS: u64 = 12 * 60 * 60 * 1_000;
+// Allow a short integration cycle (test, reproduce, fix, verify) before
+// asking for assignments again, even if the lead never sends a report.
+const SOLO_STEPS: u8 = 4;
+
+pub(super) const GUIDANCE: &str = "In persistent mode, continue after progress reports. Answer questions, apply corrections and resume the user's goal. \
+After the original task, pursue one useful improvement at a time within scope and permissions. \
+Repeat passing checks only for new changes or unresolved risks. Use sleep for external waits. \
+Use finish_persistent only for an explicit user limit or evidence that all useful work is blocked.";
+
+pub(super) fn tools() -> [Tool; 3] {
+    let string = json!({"type":"string"});
+    [
+        Tool::new(
+            "current_time",
+            "Read the current UTC time for a deadline or monitoring task.",
+            json!({}),
+            &[],
+        ),
+        Tool::new(
+            "sleep",
+            "Rest until the next check without polling. New input, worker reports and background results wake you early. Do independent work first.",
+            json!({
+                "duration_ms":{"type":"integer","minimum":1,"maximum":MAX_SLEEP_MS},
+                "next":{"type":"string","description":"Briefly say what you will check after waking."}
+            }),
+            &["duration_ms"],
+        ),
+        Tool::new(
+            "finish_persistent",
+            "Call alone only if every useful avenue is blocked or an explicit user limit was reached. Finishing a task or passing tests is progress. Continue improving.",
+            json!({
+                "status":{"type":"string","enum":["blocked","user_limit"]},
+                "summary":string, "evidence":string,
+                "alternatives":{"type":"string","description":"For blocked, explain which other useful improvements you tried and what prevents them."},
+                "limit":{"type":"string","description":"For user_limit, quote the user's exact stopping condition."}
+            }),
+            &["status", "summary", "evidence"],
+        ),
+    ]
+}
+
+pub(super) fn solo(args: &Value, count: usize) -> Result<String> {
+    ensure!(count == 1, "call continue_solo alone");
+    let reason = field(args, "reason")?.trim();
+    ensure!(
+        !reason.is_empty(),
+        "explain the serial dependency or lead-only instruction"
+    );
+    Ok(format!(
+        "Continue this step yourself. Reassess independent work within {SOLO_STEPS} steps."
+    ))
+}
+
+impl Board {
+    pub(super) fn has_queued_turn(&self) -> bool {
+        self.queued_turn.as_ref().is_some_and(|q| *q.borrow())
+    }
+
+    pub(super) async fn queued(&self) {
+        if let Some(mut rx) = self.queued_turn.clone()
+            && rx.wait_for(|pending| *pending).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
+    }
+}
+
+impl Agent {
+    /// A question's deadline belongs to the interface displaying it. There
+    /// may be earlier questions or permissions in front of this one.
+    pub(super) async fn wait_for_input(&self, run: &Run<'_>) -> &'static str {
+        let board = run.board;
+        let wake = board.wake.notified();
+        if board.pool.has_reports()
+            || (run.mode.is_swarm() && !board.read(run.who, run.cursor).1.is_empty())
+        {
+            return "team update";
+        }
+        tokio::select! {
+            biased;
+            _ = board.steering() => "new user input",
+            _ = board.queued() => "queued input, wrap up now",
+            _ = board.decision.wait() => "question answered",
+            _ = board.jobs.completion() => "background job completed",
+            _ = wake => "team update",
+        }
+    }
+
+    pub(super) async fn rest(&self, run: &Run<'_>, millis: u64) -> Result<String> {
+        ensure!(
+            (1..=MAX_SLEEP_MS).contains(&millis),
+            "duration_ms must be between 1 and {MAX_SLEEP_MS}"
+        );
+        let start = Instant::now();
+        let wait = Duration::from_millis(millis);
+        self.observer.phase(run.who, RunPhase::Resting(wait));
+        let reason = tokio::select! {
+            biased;
+            reason = self.wait_for_input(run) => reason,
+            _ = tokio::time::sleep(wait) => "timer elapsed",
+        };
+        Ok(format!(
+            "Woke after {} ms ({reason}). UTC {}",
+            start.elapsed().as_millis(),
+            time::OffsetDateTime::now_utc()
+        ))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Work {
+    reports: usize,
+    solo_steps: u8,
+    idle: u32,
+    recent: VecDeque<u64>,
+    progressed: bool,
+    checked: bool,
+}
+
+impl Work {
+    pub(super) fn finish(
+        &mut self,
+        run: &Run<'_>,
+        args: &Value,
+        count: usize,
+        objective: &str,
+        input: &overflow::TurnInput,
+        history: &[Message],
+    ) -> Result<String> {
+        ensure!(count == 1, "call finish_persistent alone");
+        ensure!(
+            !run.board.decision.pending(),
+            "wait for the pending answer before finishing"
+        );
+        ensure!(
+            !run.board.has_messages()
+                && (!run.mode.is_swarm() || run.board.read(run.who, run.cursor).1.is_empty()),
+            "review the new input and results before finishing"
+        );
+        let required = |name| -> Result<&str> {
+            let s = field(args, name)?.trim();
+            ensure!(!s.is_empty(), "expected nonempty {name}");
+            Ok(s)
+        };
+        let summary = required("summary")?;
+        let evidence = required("evidence")?;
+        match required("status")? {
+            "blocked" => {
+                ensure!(
+                    !run.board.pool.pending() && run.board.jobs.running() == 0,
+                    "wait for outstanding workers and background jobs before declaring a blocker"
+                );
+                let tried = required("alternatives")?;
+                // Challenge a bare assertion once. Sometimes even inspection
+                // is impossible or the user explicitly ruled it out.
+                if !self.checked {
+                    self.checked = true;
+                    bail!(
+                        "No checks recorded yet. Try a relevant permitted investigation or alternative. If even inspection is blocked, explain why before confirming."
+                    );
+                }
+                Ok(format!(
+                    "{summary}\nBlocked: {evidence}\nAlternatives: {tried}"
+                ))
+            }
+            "user_limit" => {
+                let limit = required("limit")?;
+                // Ask for a complete phrase. A lone word like 'stop' inside
+                // 'nonstop' or 'do not stop' cannot act as a user instruction.
+                let quoted = |text: &str| {
+                    text.trim() == limit
+                        || (limit.contains(char::is_whitespace) || limit.contains(char::is_numeric))
+                            && text.match_indices(limit).any(|(i, _)| {
+                                !text[..i].ends_with(char::is_alphanumeric)
+                                    && !text[i + limit.len()..].starts_with(char::is_alphanumeric)
+                            })
+                };
+                ensure!(
+                    quoted(objective) || input.any_steer(history, quoted),
+                    "quote the full explicit stopping condition from the user, or continue working"
+                );
+                Ok(format!(
+                    "{summary}\nUser limit reached: {limit}\n{evidence}"
+                ))
+            }
+            _ => bail!("continue improving the project until a user limit or an evidenced blocker"),
+        }
+    }
+
+    pub(super) fn regroup(&mut self, run: &Run<'_>, remaining: usize) -> bool {
+        if !run.lead() || run.mode != Mode::PersistentSwarm || remaining <= 2 {
+            return false;
+        }
+        let board = run.board;
+        if board.pool.active()
+            || board.has_messages()
+            || board.decision.pending()
+            || board.has_queued_turn()
+        {
+            self.solo_steps = 0;
+            return false;
+        }
+        if self.solo_steps == SOLO_STEPS {
+            return true;
+        }
+        self.solo_steps += 1;
+        false
+    }
+
+    pub(super) fn record(&mut self, call: &Call, result: &ToolResult) {
+        if !result.error
+            && matches!(
+                call.name.as_str(),
+                "subagent" | "continue_solo" | "sleep" | "ask_user_async" | "ask_user"
+            )
+        {
+            self.solo_steps = 0;
+        }
+        self.checked |= !matches!(
+            call.name.as_str(),
+            "finish_persistent" | "sleep" | "current_time" | "update_plan"
+        );
+        // Ignore changing call IDs. A different result for the same request
+        // is new evidence. Keep only small fingerprints of recent operations.
+        if result.error || matches!(call.name.as_str(), "current_time" | "update_plan") {
+            return;
+        }
+        let mut hash = DefaultHasher::new();
+        (&call.name, &call.args, &result.content).hash(&mut hash);
+        let fingerprint = hash.finish();
+        self.progressed |= !self.recent.contains(&fingerprint);
+        self.recent.push_back(fingerprint);
+        if self.recent.len() > 16 {
+            self.recent.pop_front();
+        }
+    }
+
+    pub(super) async fn after_step(
+        &mut self,
+        agent: &Agent,
+        run: &Run<'_>,
+        history: &mut Vec<Message>,
+    ) {
+        if std::mem::take(&mut self.progressed) || run.board.has_messages() {
+            self.idle = 0;
+            return;
+        }
+        self.idle = self.idle.saturating_add(1);
+        if self.idle < 3 || run.board.has_queued_turn() {
+            return;
+        }
+        if self.idle == 3 || self.idle.is_multiple_of(8) {
+            history.push(Message::User(
+                "[Persistent follow-up] Avoid repeating the same calls or reports. Choose a different test, research question or concrete improvement. If all useful paths are blocked, explain the evidence and alternatives with finish_persistent.".into()
+            ));
+        }
+        let delay = 1_000 << (self.idle - 3).min(6);
+        agent.observer.event(
+            "lead",
+            Event::Next(&format!(
+                "No new evidence. Resting {}s before retrying.",
+                delay / 1000
+            )),
+        );
+        let _ = agent.rest(run, delay).await;
+    }
+
+    pub(super) async fn follow_up(
+        &mut self,
+        agent: &Agent,
+        run: &Run<'_>,
+        history: &mut Vec<Message>,
+    ) {
+        let next = self.reports % if agent.search.is_some() { 4 } else { 3 };
+        let suggestion = match (agent.current_access(), next) {
+            (_, 3) => {
+                "Use web_search for an open design question if relevant. Apply the evidence within your permissions."
+            }
+            (Access::Read, _) => {
+                "Stay read-only. Check the next unresolved question and report specific evidence and file locations."
+            }
+            (_, 0) => "For requested changes, turn a finding into a failing test and fix it now.",
+            (_, 1) => {
+                "For requested changes, fix one robustness or code quality gap and verify it."
+            }
+            _ => {
+                "For requested changes, build one useful feature or usability improvement and verify it."
+            }
+        };
+        self.reports += 1;
+        self.after_step(agent, run, history).await;
+        if run.mode.is_swarm() {
+            self.solo_steps = SOLO_STEPS;
+        } else if self.reports == 1 || self.idle <= 1 {
+            agent.observer.event(
+                "lead",
+                Event::Next("Checking for more work · persistent mode"),
+            );
+        }
+        let open = run
+            .board
+            .todos
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.status != Status::Completed)
+            .take(6)
+            .map(|t| t.step.chars().take(160).collect::<String>())
+            .collect::<Vec<_>>();
+        history.push(Message::User(format!(
+            "[Persistent follow-up] Honor user constraints, including review-only scope. Finish open requirements first. \
+             Remaining checklist: {}. Choose one useful improvement. {suggestion} Update the plan with the result.",
+            json!(open)
+        )));
+    }
+}

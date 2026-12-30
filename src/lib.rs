@@ -273,6 +273,15 @@ pub enum RunPhase {
     WaitingForAnswer,
     #[cfg(feature = "coding")]
     WaitingForWorkers,
+    /// A swarm member is parked until a post arrives or the wait expires.
+    #[cfg(feature = "coding")]
+    WaitingForBoard(std::time::Duration),
+    /// The persistent lead is deciding how to use the idle workers again.
+    #[cfg(feature = "coding")]
+    PlanningAssignments,
+    /// A persistent lead is parked. Input can wake it before the deadline.
+    #[cfg(feature = "coding")]
+    Resting(std::time::Duration),
     /// Ordinary delegation reports included in the lead's next step.
     #[cfg(feature = "coding")]
     WorkerReports(usize),
@@ -300,6 +309,26 @@ pub trait Observer: Send + Sync {
     }
     async fn ask(&self, _agent: &str, _question: &str, _options: &[String]) -> Option<String> {
         None
+    }
+    /// Queued interfaces can start the timeout when the question reaches
+    /// the front. Existing observers can keep implementing only `ask`.
+    #[cfg(feature = "coding")]
+    async fn ask_with_recommendation(
+        &self,
+        agent: &str,
+        question: &str,
+        options: &[String],
+        recommendation: Option<Recommendation>,
+    ) -> Option<String> {
+        let answer = self.ask(agent, question, options);
+        if let Some(rec) = recommendation
+            && let Some(wait) = rec.timeout
+        {
+            return tokio::time::timeout(wait, answer)
+                .await
+                .unwrap_or_else(|_| options.get(rec.index).map(|s| rec.automatic_answer(s)));
+        }
+        answer.await
     }
     #[cfg(feature = "coding")]
     async fn approve_preview(&self, agent: &str, call: &Call, _preview: &tools::Preview) -> bool {

@@ -42,6 +42,11 @@ impl Outcomes {
         if result.error {
             self.failed.insert((who.into(), id.clone()), call);
         } else if let Some(call) = call {
+            // The model can include any words in its summary. Only a
+            // validated finish call can set the process exit status.
+            if who == "lead" && matches!(call.name.as_str(), "finish_goal" | "finish_persistent") {
+                self.blocked = call.args["status"].as_str().map(str::trim) == Some("blocked");
+            }
             self.failed.retain(|(owner, prior), old| {
                 let matched = owner == who
                     && old
@@ -52,9 +57,6 @@ impl Outcomes {
                 }
                 !matched
             });
-        }
-        if !result.error && result.name == "finish_goal" && who == "lead" {
-            self.blocked = result.content.starts_with("blocked:");
         }
         (id, resolves)
     }

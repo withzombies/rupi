@@ -36,7 +36,18 @@ impl Ui {
         if self.queue.needs_checkpoint() {
             self.sync_queue();
         }
-        if self.busy() || self.user_shell.is_some() || watching_jobs {
+        // Resting needs only a countdown. A key still wakes the event loop
+        // immediately. Keep normal frame pacing while anyone is streaming.
+        if self.user_shell.is_none()
+            && !watching_jobs
+            && self.members.get("lead").is_some_and(Member::resting)
+            && self
+                .members
+                .iter()
+                .all(|(name, m)| name == "lead" || m.done())
+        {
+            Some(Duration::from_millis(250))
+        } else if self.busy() || self.user_shell.is_some() || watching_jobs {
             Some(Duration::from_millis(50))
         } else if self.commands.next.pending() {
             Some(Duration::from_millis(200))

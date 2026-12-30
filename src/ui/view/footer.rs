@@ -112,8 +112,13 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
         Activity::Shell(_, shell) => shell.elapsed(),
         _ => ui.meter.time(),
     };
-    let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
     let lead = ui.members.get("lead");
+    let resting = matches!(activity, Activity::Turn) && lead.is_some_and(Member::resting);
+    let spin = if resting {
+        "◷"
+    } else {
+        SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()]
+    };
     let mut text = vec![format!(" {spin} ").fg(MINT)];
     let owner = match *activity {
         Activity::Shell(name, shell) => {
@@ -135,36 +140,43 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
             } else {
                 name
             };
-            if label != "lead" || ui.mode() == Mode::Swarm {
+            if label != "lead" || ui.mode().is_swarm() {
                 text.push(label.to_owned().fg(LILAC));
             }
             Some(name)
         }
         Activity::Request(name, ref progress) => {
-            if name != "lead" || ui.mode() == Mode::Swarm {
+            if name != "lead" || ui.mode().is_swarm() {
                 text.push(format!("{name} ").fg(LILAC));
             }
             text.push(progress.as_str().bold());
             Some(name)
         }
         Activity::Turn => {
-            let mut state = lead.map(Member::state).unwrap_or("working");
-            if ui.mode() == Mode::Swarm && lead.is_none_or(Member::coordinating) {
+            let state = if ui.mode().is_swarm() && lead.is_none_or(Member::coordinating) {
                 let mut workers = ui
                     .members
                     .iter()
                     .filter(|(name, _)| name.as_str() != "lead");
-                state = if ui.members.len() <= 1 {
+                if ui.members.len() <= 1
+                    || lead.is_some_and(|m| matches!(m.phase, Phase::Assigning))
+                {
                     "lead assigning"
                 } else if workers.any(|(_, m)| !m.done()) {
                     "lead coordinating"
                 } else {
                     "lead integrating"
                 }
-            }
+                .to_owned()
+            } else {
+                lead.map(Member::activity)
+                    .unwrap_or_else(|| "working".to_owned())
+            };
 
             text.push(format!(" {state}  ").bold());
-            text.push(format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED));
+            if !resting {
+                text.push(format!("{:.0}s", elapsed.as_secs_f64()).fg(MUTED));
+            }
             None
         }
     };
@@ -204,6 +216,8 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
 fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
     if !ui.hint.is_empty() {
         Line::from(ui.hint.clone()).fg(GOLD)
+    } else if let Some(timer) = ui.inputs.front().and_then(Prompt::countdown) {
+        Line::from(format!(" F2 question · {timer} · Enter steer · Tab queue")).fg(GOLD)
     } else if matches!(ui.plan, plan::PlanPrompt::Deferred(_)) && ui.shell_draft().is_none() {
         Line::from(" Plan ready · F2 review").fg(GOLD)
     } else if let Some(sharing) = ui.shell_draft() {

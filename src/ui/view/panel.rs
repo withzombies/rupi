@@ -77,7 +77,13 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
     } else {
         String::new()
     };
-    let name = format!("{name}{pending}");
+    let name = if ui.panel == Panel::Question
+        && let Some(timer) = ui.inputs[0].countdown()
+    {
+        format!("{timer} · {name}{pending}")
+    } else {
+        format!("{name}{pending}")
+    };
     if narrow {
         f.render_widget(
             Line::from(format!(" {name}  {}", ui.query)).fg(MINT).bold(),
@@ -332,6 +338,8 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
                     .map(|(i, o)| {
                         Line::from(if p.permission() {
                             o.clone()
+                        } else if p.recommendation().is_some_and(|rec| rec.index == i) {
+                            format!("{}  ★ {o} (recommended)", i + 1)
                         } else {
                             format!("{}  {o}", i + 1)
                         })

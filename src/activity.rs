@@ -34,6 +34,7 @@ pub(crate) struct Action {
 
 enum Kind {
     Background,
+    Rest(String),
     Coordination,
     Other,
 }
@@ -43,6 +44,7 @@ impl Action {
         Self {
             label: summary(call, root),
             kind: match call.name.as_str() {
+                "sleep" => Kind::Rest(short(call.args["next"].as_str().unwrap_or_default(), 96)),
                 "board" | "subagent" => Kind::Coordination,
                 _ if call.is_background_shell() => Kind::Background,
                 _ => Kind::Other,
@@ -56,6 +58,13 @@ impl Action {
 
     pub fn coordinating(&self) -> bool {
         matches!(self.kind, Kind::Coordination)
+    }
+
+    pub fn next_check(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Rest(next) if !next.is_empty() => Some(next),
+            _ => None,
+        }
     }
 
     pub fn finish(self, who: &str, result: &ToolResult) -> Option<String> {
@@ -100,6 +109,7 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             }
         }
         "shell_status" => text("id").to_owned(),
+        "sleep" => text("next").to_owned(),
         "bash" if c.is_background_shell() => format!("background · {}", text("command")),
         "bash" => {
             let cmd = text("command");
@@ -124,6 +134,7 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             .as_u64()
             .map(|n| format!("wait {n}s"))
             .unwrap_or_default(),
+        "continue_solo" => a["reason"].as_str().unwrap_or_default().to_owned(),
         _ => ["query", "question", "status", "message"]
             .iter()
             .find_map(|k| a[k].as_str())

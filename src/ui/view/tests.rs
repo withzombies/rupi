@@ -79,6 +79,41 @@ fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
     assert!(frame.contains("● dev") && frame.contains("working"));
 }
 #[tokio::test(start_paused = true)]
+async fn persistent_swarm_keeps_the_live_worker_count_and_failures_visible() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::PersistentSwarm);
+    u.settings.access = Access::All;
+    u.settings.workspace.set_shell_sandbox(true);
+    for name in ["implementation", "checks"] {
+        u.update(name.into(), Update::Start("inspect".into()));
+    }
+    u.update(
+        "checks".into(),
+        Update::WorkerFailed("connection lost".into()),
+    );
+    for width in [40, 64, 96] {
+        let screen = render(&mut u, width, 6);
+        for label in ["Persistent swarm", "yolo", "sandbox", "1/2"] {
+            assert!(
+                screen.contains(label),
+                "{width}: missing {label} in {screen}"
+            );
+        }
+        assert!(
+            screen.contains("!1") || screen.contains("1 failed"),
+            "{screen}"
+        );
+    }
+    u.update("checks".into(), Update::Start("new assignment".into()));
+    let renewed = render(&mut u, 40, 6);
+    assert!(
+        renewed.contains("2/2w") && !renewed.contains("!1"),
+        "{renewed}"
+    );
+    u.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
     let mut u = ui();
     testing::mark_busy(&mut u, Mode::Swarm);
@@ -121,6 +156,34 @@ async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
     );
     u.cancel();
 }
+#[tokio::test(start_paused = true)]
+async fn assignment_status_survives_slow_requests_and_streaming_for_one_step() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::PersistentSwarm);
+    u.update("dev".into(), Update::Start("inspect".into()));
+    u.update("dev".into(), Update::Done);
+    u.update("lead".into(), Update::Phase(Phase::Assigning));
+    u.update(
+        "lead".into(),
+        Update::Inference(Instant::now(), tokio::sync::oneshot::channel().0),
+    );
+    tokio::time::advance(Duration::from_secs(17)).await;
+    let slow = render(&mut u, 40, 6);
+    assert!(
+        slow.contains("lead assigning") && slow.contains("17s"),
+        "{slow}"
+    );
+    u.update("lead".into(), Update::text("internal".into(), true));
+    let streaming = render(&mut u, 40, 6);
+    assert!(
+        streaming.contains("lead assigning") && !streaming.contains("internal"),
+        "{streaming}"
+    );
+    u.update("lead".into(), Update::usage(Some(40), 0));
+    assert!(!render(&mut u, 40, 6).contains("lead assigning"));
+    u.cancel();
+}
+
 #[tokio::test(start_paused = true)]
 async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reasoning() {
     let mut u = ui();
@@ -199,8 +262,11 @@ fn panels_render_and_switch_at_small_sizes() {
 #[test]
 fn approvals_and_user_questions_queue_separately() {
     let mut u = ui();
-    let (prompt, mut one) =
-        Prompt::question("Question".into(), vec!["Deny".into(), "Allow once".into()]);
+    let (prompt, mut one) = Prompt::question(
+        "Question".into(),
+        vec!["Deny".into(), "Allow once".into()],
+        None,
+    );
     u.update("worker".into(), Update::Input(prompt));
     let mut two = testing::approval(&mut u, "worker", "Continue?");
     u.key(KeyEvent::new(K::Char('y'), Mod::NONE));

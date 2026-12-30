@@ -43,7 +43,7 @@ async fn queued_turn_is_persisted_while_the_agent_waits_for_an_answer() -> Resul
     ui.key(KeyEvent::new(K::Tab, Mod::NONE));
     first.call(
         "ask_user",
-        json!({"question":"Which color?","options":["red","blue"]}),
+        json!({"question":"Which color?","options":["red","blue"],"recommended":1}),
     );
     script.prompt(&mut ui).await;
     assert!(!ui.inputs[0].permission());

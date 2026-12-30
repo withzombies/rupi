@@ -490,7 +490,7 @@ async fn a_clarification_during_planning_waits_for_input_before_offering_impleme
     assert_eq!(next.results[0].content, "local only\nport 8080");
     next.call(
         "ask_user",
-        serde_json::json!({"question":"Choose","options":["first","second"]}),
+        serde_json::json!({"question":"Choose","options":["first","second"],"recommended":1}),
     );
     model.prompt(&mut ui).await;
     key(&mut ui, K::Char('2'), Mod::NONE);

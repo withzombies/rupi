@@ -209,6 +209,95 @@ fn assert_approval(body: &serde_json::Value, proposal: &str) {
 }
 
 #[tokio::test]
+async fn persistent_progress_is_visible_and_steering_wakes_the_same_lead() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"content":"First check done."})),
+        reply(
+            json!({"tool_calls":[{"id":"rest","function":{"name":"sleep",
+                "arguments":{"duration_ms":3_600_000,"next":"Inspect build results"}
+            }}]}),
+        ),
+        reply(
+            json!({"tool_calls":[{"id":"end","function":{"name":"finish_persistent",
+                "arguments":{"status":"user_limit","limit":"stop here","summary":"Stopped after the check.","evidence":"Report verified"}
+            }}]}),
+        ),
+    ]);
+    let mut terminal = Terminal::launch(
+        root.path(),
+        &base,
+        &["--no-log", "--persistent", "watch the build"],
+    )?;
+    terminal.expect("First check done.")?;
+    terminal.expect("Checking for more work")?;
+    terminal.expect("resting")?;
+    terminal.send("stop here\r")?;
+    terminal.expect("Stopped after the check.")?;
+    terminal.quit().await?;
+    let requests = provider.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    let messages = requests[3].1["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| m["content"] == "First check done."));
+    assert_eq!(messages.last().unwrap()["content"], "stop here");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_resting_lead_keeps_the_edit_and_recovers_context_for_chat() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(
+            json!({"tool_calls":[{"id":"edit","function":{"name":"write",
+                "arguments":{"path":"progress.txt","content":"ready"}
+            }}]}),
+        ),
+        reply(
+            json!({"tool_calls":[{"id":"wait","function":{"name":"sleep",
+                "arguments":{"duration_ms":3_600_000,"next":"Check deployment"}
+            }}]}),
+        ),
+        reply(json!({"content":"Recovered the last action."})),
+    ]);
+    let mut term = Terminal::launch(
+        root.path(),
+        &base,
+        &[
+            "--session-dir",
+            "logs",
+            "--access",
+            "auto",
+            "--persistent",
+            "write a progress update",
+        ],
+    )?;
+    term.expect("resting")?;
+    term.send("/stop\r")?;
+    term.expect("completed edits remain")?;
+    term.expect("! shell")?;
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("progress.txt"))?,
+        "ready"
+    );
+    term.send("/chat what was done?\r")?;
+    term.expect("Recovered the last action.")?;
+    term.quit().await?;
+    let requests = provider.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    let messages = requests[3].1["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| {
+        m["role"] == "assistant"
+            && m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("interrupted") && s.contains("progress.txt"))
+    }));
+    assert!(messages.iter().all(|m| m["role"] != "tool"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn up_repeats_a_one_shot_goal_instead_of_starting_a_chat() -> Result<()> {
     let root = tempfile::tempdir()?;
     let finish = |summary| {

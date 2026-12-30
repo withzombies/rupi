@@ -26,7 +26,7 @@ impl Model for Questions {
             Message::Results(_) => say("done"),
             _ => call(
                 "ask_user",
-                json!({"question":"Which?","options":["red","blue"]}),
+                json!({"question":"Which?","options":["red","blue"],"recommended":1}),
             ),
         })
     }
@@ -40,6 +40,128 @@ async fn interactive_question_and_todo() {
     let mut s = Session::default();
     a.run(&mut s, "ask", Mode::Plan).await.unwrap();
     assert_eq!(s.todos[0].step, "choose");
+}
+
+#[tokio::test]
+async fn persistent_questions_require_a_valid_recommendation_before_asking() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.max_steps = 2;
+    a.observer = Arc::new(Questions);
+    a.model = respond(|r| {
+        assert_eq!(r.agent, "lead");
+        if r.tools.is_empty() {
+            let Some(Message::Results(v)) = r.messages.last() else {
+                panic!()
+            };
+            assert_eq!(v.len(), 7);
+            for result in &v[..6] {
+                assert!(result.error, "{result:?}");
+            }
+            assert_eq!(v[6].content, "blue");
+            return Ok(say("done"));
+        }
+        let ask = r.tools.iter().find(|t| t.name == "ask_user").unwrap();
+        assert!(r.system.contains("recommend") && r.system.contains("60 seconds"));
+        assert_eq!(
+            ask.schema["required"],
+            json!(["question", "options", "recommended"])
+        );
+        assert_eq!(ask.schema["properties"]["recommended"]["minimum"], 1);
+        Ok(calls([
+            ("ask_user", json!({"question":"Missing options"})),
+            (
+                "ask_user",
+                json!({"question":"Invisible","options":["\u{1b}"],"recommended":1}),
+            ),
+            (
+                "ask_user",
+                json!({"question":"Missing choice","options":["a","b"]}),
+            ),
+            (
+                "ask_user",
+                json!({"question":"Out of range","options":["a"],"recommended":2}),
+            ),
+            (
+                "ask_user",
+                json!({"question":"Zero","options":["a"],"recommended":0}),
+            ),
+            (
+                "ask_user",
+                json!({"question":"Blank","options":["a","  "],"recommended":2}),
+            ),
+            (
+                "ask_user",
+                json!({"question":"Which?","options":["red","blue"],"recommended":2}),
+            ),
+        ]))
+    });
+    let mut s = Session::default();
+    assert_eq!(
+        a.run(&mut s, "choose", Mode::Persistent).await.unwrap(),
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn a_list_of_options_always_needs_a_recommendation() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.observer = Arc::new(Questions);
+    a.model = respond(|r| {
+        if let Message::Results(v) = r.messages.last().unwrap() {
+            assert!(v[0].error && v[0].content.contains("recommended"), "{v:?}");
+            return Ok(say("done"));
+        }
+        Ok(call(
+            "ask_user",
+            json!({"question":"Which?","options":["red","blue"]}),
+        ))
+    });
+    a.run(&mut Session::default(), "choose", Mode::Chat)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn persistent_questions_time_out_for_an_observer_that_only_implements_ask() {
+    struct Waiting;
+    #[async_trait::async_trait]
+    impl Observer for Waiting {
+        fn can_ask(&self) -> bool {
+            true
+        }
+        async fn ask(&self, _: &str, _: &str, _: &[String]) -> Option<String> {
+            std::future::pending().await
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.max_steps = 2;
+    a.observer = Arc::new(Waiting);
+    a.model = respond(|r| {
+        assert_eq!(r.agent, "lead");
+        if let Message::Results(v) = r.messages.last().unwrap() {
+            assert!(
+                !v[0].error && v[0].content.contains("automatic") && v[0].content.ends_with("blue")
+            );
+            return Ok(say("done"));
+        }
+        Ok(call(
+            "ask_user",
+            json!({"question":"Which?","options":["red","blue"],"recommended":2}),
+        ))
+    });
+    let mut session = Session::default();
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(61),
+        a.run(&mut session, "choose", Mode::Persistent),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(start.elapsed().as_secs(), 60);
 }
 
 #[derive(Default)]
@@ -98,12 +220,16 @@ async fn messages_sent_during_inference_reach_only_the_lead_before_completion() 
         Mode::Plan,
         Mode::Goal,
         Mode::Persistent,
+        Mode::Reviewed,
         Mode::Swarm,
     ] {
         let dir = tempfile::tempdir()?;
         let mut a = agent(&dir);
         let model = Arc::new(MidTurn::default());
         a.workers = 1;
+        if mode == Mode::Persistent {
+            a.max_steps = 2;
+        }
         a.model = model.clone();
         a.observer = model.clone();
         let mut session = Session::default();
@@ -274,7 +400,7 @@ async fn a_correction_sent_with_a_failing_review_takes_priority_without_a_queue(
     a.model = Arc::new(CorrectDuringReview(input.clone()));
     a.observer = input;
     let mut session = Session::default();
-    let answer = a.run(&mut session, "start", Mode::Persistent).await?;
+    let answer = a.run(&mut session, "start", Mode::Reviewed).await?;
     assert_eq!(answer, "adjusted\ncomplete: verified");
     assert!(matches!(&session.messages[..],
         [_, Message::Assistant(first), Message::User(s), Message::Assistant(last)]

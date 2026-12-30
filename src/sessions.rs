@@ -649,7 +649,7 @@ impl Journal {
                 closed: false,
             })),
             start: state.messages.len(),
-            swarm: mode == Mode::Swarm,
+            swarm: mode.is_swarm(),
         });
         Ok(())
     }

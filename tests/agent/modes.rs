@@ -241,7 +241,7 @@ async fn one_remaining_step_offers_only_actions_the_current_mode_can_finish() ->
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
             let names = r.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>();
             if r.agent == "review" {
-                assert_eq!(self.0, Mode::Persistent);
+                assert_eq!(self.0, Mode::Reviewed);
                 assert_eq!(names, ["recommend", "stop"]);
                 return Ok(call(
                     "stop",
@@ -263,12 +263,12 @@ async fn one_remaining_step_offers_only_actions_the_current_mode_can_finish() ->
                     assert!(names.contains(&"write") && names.contains(&"update_plan"));
                     assert!(!names.contains(&"subagent"));
                 }
-                Mode::Plan | Mode::Persistent => {
+                Mode::Plan | Mode::Persistent | Mode::Reviewed => {
                     assert!(names.is_empty(), "{names:?}");
                     assert_eq!(r.options.prefer_direct, self.0 == Mode::Plan);
                     assert!(!r.system.contains("subagent"));
                 }
-                Mode::Swarm => panic!("no budget to launch a swarm"),
+                Mode::Swarm | Mode::PersistentSwarm => panic!("no budget to launch a swarm"),
             }
             Ok(say("final answer"))
         }
@@ -282,12 +282,14 @@ async fn one_remaining_step_offers_only_actions_the_current_mode_can_finish() ->
         Mode::Plan,
         Mode::Goal,
         Mode::Persistent,
+        Mode::Reviewed,
+        Mode::PersistentSwarm,
         Mode::Swarm,
     ] {
         a.model = Arc::new(LastStep(mode));
         let mut state = Session::default();
         let result = a.run(&mut state, "check", mode).await;
-        if mode == Mode::Swarm {
+        if mode.is_swarm() {
             assert!(result.unwrap_err().to_string().contains("Too few steps"));
             assert!(state.messages.is_empty());
         } else {

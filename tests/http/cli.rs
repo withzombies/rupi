@@ -241,7 +241,96 @@ fn image_only_invocations_use_the_same_caption_with_empty_stdin_or_print() -> an
 }
 
 #[test]
-fn verbose_persistent_runs_explain_why_they_stopped_without_polluting_json() -> anyhow::Result<()> {
+fn persistent_can_run_on_a_swarm_and_honors_a_user_limit_without_a_reviewer() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let (url, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(
+            json!({"tool_calls":[{"id":"s","function":{"name":"subagent","arguments":{"tasks":[{"name":"dev","task":"check"}]}}}]}),
+        ),
+        reply(json!({"content":"Worker report."})),
+        reply(json!({"content":"Combined report."})),
+    ]);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(dir.path())
+        .args([
+            "--base-url",
+            &url,
+            "--no-stream",
+            "--no-log",
+            "--swarm",
+            "--persistent",
+            "--workers",
+            "1",
+            "--max-steps",
+            "2",
+            "-p",
+            "check this",
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Combined report."));
+    assert_eq!(provider.join().unwrap().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn persistent_blockers_have_a_distinct_exit_status_in_text_and_json() -> anyhow::Result<()> {
+    for json in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let (url, provider) = server(vec![
+            json!({"data":[{"id":"mock"}]}).to_string(),
+            reply(
+                json!({"tool_calls":[{"id":"list","function":{"name":"ls","arguments":{"path":"."}}}]}),
+            ),
+            reply(
+                json!({"tool_calls":[{"id":"end","function":{"name":"finish_persistent","arguments":{
+                    "status":"blocked","summary":"Need a project","evidence":"No files present","alternatives":"No alternate project specified"
+                }}}]}),
+            ),
+        ]);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd
+            .current_dir(dir.path())
+            .args([
+                "--base-url",
+                &url,
+                "--no-stream",
+                "--no-log",
+                "--persistent",
+                "-p",
+                "improve the project",
+            ])
+            .output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        if json {
+            let record: Value = serde_json::from_str(stdout.lines().last().unwrap())?;
+            assert_eq!(record["status"], "blocked");
+            assert!(
+                record["answer"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No files present")
+            );
+        } else {
+            assert!(stdout.contains("No files present"), "{stdout}");
+        }
+        assert_eq!(provider.join().unwrap().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn verbose_reviewed_runs_explain_why_they_stopped_without_polluting_json() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (url, provider) = server(vec![
         json!({"data":[{"id":"mock"}]}).to_string(),
@@ -256,7 +345,7 @@ fn verbose_persistent_runs_explain_why_they_stopped_without_polluting_json() -> 
             "--base-url",
             &url,
             "--no-stream",
-            "--persistent",
+            "--reviewed",
             "--json",
             "--verbose",
             "-p",

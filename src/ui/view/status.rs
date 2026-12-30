@@ -19,7 +19,9 @@ pub(super) fn status(ui: &Ui, width: u16) -> Line<'static> {
         " rupi ".fg(MINT).bold(),
         format!(" {label} ").fg(INK).bg(color).bold(),
     ];
-    if mode != Mode::Plan {
+    if mode == Mode::PersistentSwarm {
+        spans.push(" Persistent swarm".fg(LILAC));
+    } else if mode != Mode::Plan {
         spans.push(format!(" {mode:?}").fg(LILAC));
     }
     if mode != Mode::Plan && matches!(ui.settings.access, Access::Ask | Access::All) {
@@ -35,11 +37,7 @@ pub(super) fn status(ui: &Ui, width: u16) -> Line<'static> {
         let pct = budget.percent;
         if budget.warn() {
             if narrow {
-                let warning = " /compact".fg(Color::LightRed);
-                if spans.iter().map(Span::width).sum::<usize>() + warning.width() > width as usize {
-                    spans.remove(0); // The application name can give way to a warning.
-                }
-                spans.push(warning);
+                spans.push(" /compact".fg(Color::LightRed));
             } else {
                 spans.push(format!(" ~{pct}% ctx · /compact").fg(Color::LightRed));
             }
@@ -70,6 +68,16 @@ pub(super) fn status(ui: &Ui, width: u16) -> Line<'static> {
     }
     let before_progress = spans.len();
     progress(ui, narrow, &mut spans);
+    // Preserve the worker count and failures even before any tokens arrive.
+    // The application name is the first thing a small terminal can drop.
+    if spans.iter().map(Span::width).sum::<usize>() > width as usize {
+        if narrow {
+            spans.remove(0);
+        } else if ui.busy() {
+            spans.truncate(before_progress);
+            progress(ui, true, &mut spans);
+        }
+    }
     if (!narrow || ui.busy())
         && let Some(rates) = ui.output_rates()
     {

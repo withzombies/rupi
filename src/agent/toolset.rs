@@ -18,7 +18,8 @@ impl Run<'_> {
         if stage.report() {
             return (access, vec![]);
         }
-        let delegate = |slots| self.delegation_tool(stage.minimum_tasks(agent.workers), slots);
+        let delegate =
+            |slots| self.delegation_tool(stage.minimum_tasks(agent.workers), slots, access);
         if stage == Stage::Assign {
             return (access, vec![delegate(agent.workers)]);
         }
@@ -31,6 +32,25 @@ impl Run<'_> {
                 )
             }),
             Stage::FinishGoal => tools.retain(|tool| tool.name == "finish_goal"),
+            Stage::Regroup => {
+                tools.retain(|t| {
+                    matches!(
+                        t.name.as_str(),
+                        "finish_persistent"
+                            | "sleep"
+                            | "current_time"
+                            | "ask_user"
+                            | "ask_user_async"
+                    )
+                });
+                tools.push(delegate(agent.workers));
+                tools.push(Tool::new(
+                    "continue_solo",
+                    "Only for a serial dependency or explicit lead-only instruction. Call alone and explain why no independent work is available. Reconsider assignments after a few steps.",
+                    json!({"reason":{"type":"string","minLength":1}}),
+                    &["reason"],
+                ));
+            }
             Stage::Integrate => {
                 tools.retain(|tool| !matches!(tool.name.as_str(), "board" | "post"))
             }
@@ -45,13 +65,21 @@ impl Run<'_> {
         (access, tools)
     }
 
-    fn delegation_tool(&self, min: usize, max: usize) -> Tool {
-        let string = json!({"type":"string"});
+    fn delegation_tool(&self, min: usize, max: usize, access: Access) -> Tool {
+        // Workers receive this assignment, not the lead's conversation.
+        let task_hint = if access == Access::Read {
+            "Give the question, relevant user constraints and evidence to check. Request findings only."
+        } else {
+            "Include the deliverable, owned files, user constraints and a check. For requested changes, assign a specific behavior to implement or test."
+        };
         let task = json!({
-            "type":"object","properties":{"name":string,"task":string},
+            "type":"object","properties":{
+                "name":{"type":"string","description":"Short stable name for the area of work."},
+                "task":{"type":"string","description":task_hint}
+            },
             "required":["name","task"]
         });
-        let description = if self.mode == Mode::Swarm {
+        let description = if self.mode.is_swarm() {
             "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
         } else {
             "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
@@ -88,6 +116,13 @@ impl Run<'_> {
         }
         let string = json!({"type":"string"});
         if self.lead() {
+            if self.mode.is_persistent() {
+                ts.extend(
+                    persistent::tools()
+                        .into_iter()
+                        .filter(|tool| tool.name != "sleep" || !self.board.has_queued_turn()),
+                );
+            }
             if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
                 bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify the lead when done. Do not use a trailing &."});
             }
@@ -95,7 +130,7 @@ impl Run<'_> {
                 ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
                     json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
             }
-            if self.mode != Mode::Swarm && self.board.pool.pending() {
+            if !self.mode.is_swarm() && self.board.pool.pending() {
                 ts.push(Tool::new(
                     "wait_for_workers",
                     "Yield until any worker finishes or new input arrives. Reports arrive automatically before your next step.",
@@ -121,7 +156,7 @@ impl Run<'_> {
                 ));
             }
         }
-        if self.mode == Mode::Swarm {
+        if self.mode.is_swarm() {
             ts.push(Tool::new(
                 "post",
                 "Send a finding, its impact and the next step to an affected worker or lead. Omit to only for team-wide updates.",
@@ -139,13 +174,29 @@ impl Run<'_> {
                 &[],
             ));
         }
-        if agent.observer.can_ask() {
-            ts.push(Tool::new(
-                    "ask_user",
-                    "Ask the user when a decision is needed. Optionally suggest a few answers.",
-                    json!({"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}),
+        if agent.observer.can_ask() && (!self.lead() || !self.board.decision.pending()) {
+            let question = Tool::new(
+                "ask_user",
+                "Ask a blocking question. Recommend one safe option and briefly explain why in the question. Never use this to grant permission.",
+                json!({
+                    "question":{"type":"string"},
+                    "options":{"type":"array","minItems":1,"maxItems":9,"items":{"type":"string","minLength":1}},
+                    "recommended":{"type":"integer","minimum":1,"maximum":9,"description":"Required with options. Number of the option you recommend (1 = first option)."}
+                }),
+                if self.mode.is_persistent() {
+                    &["question", "options", "recommended"]
+                } else {
                     &["question"]
-                ));
+                },
+            );
+            if self.lead() && self.mode.is_persistent() {
+                ts.push(Tool {
+                    name: "ask_user_async".into(),
+                    description: "Ask while doing independent work. Include a safe recommendation and explain why. The answer arrives automatically. Only one outstanding question.".into(),
+                    schema: question.schema.clone(),
+                });
+            }
+            ts.push(question);
         }
         if agent.search.is_some() {
             ts.push(Tool::new(

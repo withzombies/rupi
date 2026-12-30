@@ -60,9 +60,22 @@ impl Ui {
             }
             "/model" | "/models" => self.select_model(arg),
             _ if cmd.starts_with('/') => {
-                let mode = mode_command(cmd).context("Unknown command · /help")?;
+                let requested = mode_command(cmd).context("Unknown command · /help")?;
+                let mode = match (requested, self.default_mode) {
+                    (Mode::Persistent, Mode::Persistent) if arg.is_empty() => Mode::Chat,
+                    (Mode::Persistent, Mode::PersistentSwarm) if arg.is_empty() => Mode::Swarm,
+                    (Mode::Persistent, current) if current.is_swarm() => Mode::PersistentSwarm,
+                    (Mode::Swarm, current) if current.is_persistent() => Mode::PersistentSwarm,
+                    _ => requested,
+                };
                 if arg.is_empty() {
-                    self.default_mode = mode
+                    self.default_mode = mode;
+                    if mode.is_persistent() {
+                        self.hint =
+                            "Persistent ready · send a task to start · /stop to cancel".into();
+                    } else if requested == Mode::Persistent {
+                        self.hint = format!("Persistent off · {mode:?}");
+                    }
                 } else {
                     self.start_command(Turn::command(arg, mode), Some(draft))
                 }

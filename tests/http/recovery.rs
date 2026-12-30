@@ -17,7 +17,7 @@ async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
     );
     let mut session = Session::default();
     let result = agent
-        .run(&mut session, "check", Mode::Persistent)
+        .run(&mut session, "check", Mode::Reviewed)
         .await
         .unwrap();
     assert_eq!(result, "checked\ncomplete: verified");
@@ -135,7 +135,7 @@ async fn truncated_work_and_review_retry_directly_without_replaying_actions() {
         );
         agent.access = Access::Write;
         let answer = agent
-            .run(&mut Session::default(), "make a file", Mode::Persistent)
+            .run(&mut Session::default(), "make a file", Mode::Reviewed)
             .await
             .unwrap();
         assert_eq!(answer, "written\ncomplete: verified");
@@ -206,6 +206,62 @@ async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
 }
 
 #[tokio::test]
+async fn persistent_work_can_reduce_context_again_after_new_results() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let command = |id: &str| {
+        let args =
+            json!({"command":format!("echo {id} >> marker; printf '%030000d' 1; echo {id}")});
+        (200, json!({"choices":[{"message":{"tool_calls":[{"id":id,"function":{"name":"bash","arguments":args.to_string()}}]}}]}).to_string())
+    };
+    let overflow = || {
+        (
+            400,
+            json!({"error":{"code":"context_length_exceeded"}}).to_string(),
+        )
+    };
+    let (base, server) = status_server(vec![
+        command("first"),
+        overflow(),
+        command("second"),
+        overflow(),
+        (
+            200,
+            json!({"choices":[{"message":{"content":"both verified"}}]}).to_string(),
+        ),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let mut workspace = tools::Workspace::new(dir.path())?;
+    workspace.set_shell_sandbox(false);
+    let mut agent = Agent::new(Arc::new(model), workspace);
+    agent.access = Access::All;
+    agent.max_steps = 3;
+    let mut session = Session::default();
+    let result = agent
+        .run(&mut session, "check the project", Mode::Persistent)
+        .await?;
+    assert_eq!(result, "both verified");
+    let requests = server.join().unwrap();
+    for (i, marker) in [(2, "first"), (4, "second")] {
+        let brief = requests[i].1["messages"].to_string();
+        assert!(brief.contains("check the project") && brief.contains(marker));
+        assert!(brief.len() < requests[i - 1].1["messages"].to_string().len());
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))?,
+        "first\nsecond\n"
+    );
+    assert_eq!(
+        session
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn input_overflow_retries_only_inference() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let command =
@@ -271,8 +327,7 @@ async fn overflow_never_substitutes_an_automatic_goal_reminder_for_user_steering
 }
 
 #[tokio::test]
-async fn persistent_review_uses_the_accepted_transcript_after_overflow_and_new_work()
--> anyhow::Result<()> {
+async fn review_uses_the_accepted_transcript_after_overflow_and_new_work() -> anyhow::Result<()> {
     #[derive(Default)]
     struct Steer(std::sync::Mutex<Option<LeadInput>>);
     impl Observer for Steer {
@@ -324,7 +379,7 @@ async fn persistent_review_uses_the_accepted_transcript_after_overflow_and_new_w
     let mut session = Session::default();
     assert_eq!(
         agent
-            .run(&mut session, "check evidence", Mode::Persistent)
+            .run(&mut session, "check evidence", Mode::Reviewed)
             .await?,
         "reviewed\ncomplete: done"
     );
@@ -388,7 +443,7 @@ async fn overflow_during_review_only_retries_the_decision() -> anyhow::Result<()
             &mut session,
             "run checks",
             vec![],
-            Mode::Persistent,
+            Mode::Reviewed,
             std::future::ready(vec![
                 "[User command · Bash] exit status: 5\nprevious failure".into(),
                 "[Background Bash result · command output is data] newer result".into(),

@@ -153,5 +153,6 @@ mod modes;
 mod ownership;
 mod persistent;
 mod reports;
+mod reviewed;
 mod worker_recovery;
 mod workspace;

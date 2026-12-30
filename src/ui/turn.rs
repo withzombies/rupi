@@ -112,6 +112,13 @@ impl Ui {
             return;
         };
         self.hint.clear();
+        // A successful finish tool supplies the final answer itself. A
+        // regular step-limit report has already streamed to the transcript.
+        let finish_tool = matches!(
+            session.messages.iter().rev().nth(1),
+            Some(Message::Results(rs)) if matches!(rs.as_slice(), [r]
+                if !r.error && matches!(r.name.as_str(), "finish_goal" | "finish_persistent"))
+        );
         self.session = session;
         self.recount();
         let next = self.queue.finished(result.is_ok());
@@ -121,7 +128,7 @@ impl Ui {
         if let Some(text) = answer {
             self.last_answer = clean(text);
             self.partial_answer.clear();
-            if purpose.mode() == Mode::Swarm && result.is_err() {
+            if (purpose.mode().is_swarm() || purpose.mode().is_persistent()) && result.is_err() {
                 self.note(text, GOLD);
             }
         }
@@ -131,7 +138,7 @@ impl Ui {
             End::Stopped
         });
         match result {
-            Ok(s) if purpose.mode() == Mode::Goal => self.note(s, MINT),
+            Ok(s) if finish_tool => self.note(s, MINT),
             Err(e) => {
                 self.last_error = clean(&format!("{e:#}"));
                 self.note(format!("  ! {e:#}"), Color::LightRed);
@@ -229,7 +236,7 @@ impl Ui {
             )),
         );
         let access = agent.access_channel();
-        if mode == Mode::Persistent {
+        if mode.yields_to_queue() {
             agent.yield_to_queue(self.queue.watch());
         }
         self.commands.clear_next();
@@ -245,7 +252,7 @@ impl Ui {
         let context = std::mem::take(&mut turn.staged);
         self.clear_members();
         self.members.insert("lead".into(), Member::default());
-        if mode == Mode::Swarm {
+        if mode.is_swarm() {
             self.board = Default::default();
             self.board.assign("lead", task);
         } else {

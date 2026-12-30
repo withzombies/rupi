@@ -60,6 +60,27 @@ impl Recorder {
             RunPhase::WaitingForWorkers => "waiting for workers",
             RunPhase::WaitingForApproval => "waiting for approval",
             RunPhase::WaitingForAnswer => "waiting for an answer",
+            RunPhase::PlanningAssignments => {
+                return log.notice(
+                    who,
+                    Checkpoint::Worker,
+                    "planning the next swarm assignments",
+                );
+            }
+            RunPhase::WaitingForBoard(duration) => {
+                return log.notice(
+                    who,
+                    Checkpoint::Activity,
+                    &format!("waiting for board posts for up to {}s", duration.as_secs()),
+                );
+            }
+            RunPhase::Resting(duration) => {
+                return log.notice(
+                    who,
+                    Checkpoint::Activity,
+                    &format!("resting for up to {} ms", duration.as_millis()),
+                );
+            }
             RunPhase::WorkerReports(count) => {
                 let noun = if count == 1 { "report" } else { "reports" };
                 return log.notice(
@@ -131,14 +152,22 @@ impl Recorder {
                         None => counts,
                     });
                 }
-                if let Some(log) = self.log.upgrade()
-                    && let Some(mut summary) = active.action.finish(who, r)
-                {
-                    if let Some(paths) = &active.recap {
-                        summary.push_str(" · ");
-                        summary.push_str(paths);
+                if let Some(log) = self.log.upgrade() {
+                    if r.name == "continue_solo" && !r.error {
+                        // This explains an idle roster. It is not an effect
+                        // to replay into the conversation after interruption.
+                        log.lock().unwrap().notice(
+                            who,
+                            Checkpoint::Worker,
+                            &active.action.label,
+                        )?;
+                    } else if let Some(mut summary) = active.action.finish(who, r) {
+                        if let Some(paths) = &active.recap {
+                            summary.push_str(" · ");
+                            summary.push_str(paths);
+                        }
+                        log.lock().unwrap().record(Checkpoint::Work, summary)?;
                     }
-                    log.lock().unwrap().record(Checkpoint::Work, summary)?;
                 }
                 return Ok(active.recap);
             }

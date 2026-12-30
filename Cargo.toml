@@ -6,8 +6,8 @@ description = "A local-first coding agent and composable Rust library"
 
 [features]
 default = ["cli"]
-cli = ["dep:time", "dep:similar", "dep:strsim", "dep:arboard", "dep:image", "dep:shlex", "coding", "tokio/signal", "dep:clap", "dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rpassword", "ratatui/unstable-rendered-line-info"]
-coding = ["dep:git2", "tokio/process", "tokio/io-util", "dep:cap-std", "dep:cap-tempfile", "dep:globset", "dep:ignore", "dep:nix", "dep:regex", "dep:tempfile"]
+cli = ["dep:similar", "dep:strsim", "dep:arboard", "dep:image", "dep:shlex", "coding", "tokio/signal", "dep:clap", "dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rpassword", "ratatui/unstable-rendered-line-info"]
+coding = ["dep:time", "dep:git2", "tokio/process", "tokio/io-util", "dep:cap-std", "dep:cap-tempfile", "dep:globset", "dep:ignore", "dep:nix", "dep:regex", "dep:tempfile"]
 
 [[bin]]
 name = "rupi"

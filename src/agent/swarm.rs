@@ -82,16 +82,10 @@ impl Progress {
             };
             self.shell = Some(format!("Last bash result ({status}): {}", brief(command)));
         }
-        if result.error || !matches!(call.name.as_str(), "write" | "edit") || self.files.len() >= 6
-        {
+        if self.files.len() >= 6 {
             return None;
         }
-        let path = std::path::Path::new(call.args["path"].as_str()?);
-        if path.starts_with("$TMPDIR")
-            || (path.is_absolute() && !ws.roots().iter().any(|root| path.starts_with(root)))
-        {
-            return None;
-        }
+        let path = project_change(ws, call, result)?;
         let label = brief(
             &path
                 .strip_prefix(ws.root())
@@ -117,6 +111,24 @@ impl Progress {
         }
         details.join("\n")
     }
+}
+
+// The original workspace excludes each worker's private scratch directory.
+pub(super) fn project_change<'a>(
+    ws: &Workspace,
+    call: &'a Call,
+    result: &ToolResult,
+) -> Option<&'a std::path::Path> {
+    if result.error || !matches!(call.name.as_str(), "write" | "edit") {
+        return None;
+    }
+    let path = std::path::Path::new(call.args["path"].as_str()?);
+    if path.starts_with("$TMPDIR")
+        || (path.is_absolute() && !ws.roots().iter().any(|root| path.starts_with(root)))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 fn excerpt(text: &mut String) -> usize {
@@ -251,6 +263,7 @@ impl Board {
     // or let it erase the work the whole team just finished.
     pub(super) fn final_report(
         &self,
+        mode: Mode,
         history: &mut Vec<Message>,
         reply: Result<Reply>,
     ) -> Result<Reply> {
@@ -262,9 +275,31 @@ impl Board {
             Ok(r) => return Ok(r),
             Err(e) => e,
         };
-        let mut answer = self.progress.lock().unwrap().summary(
-            "Swarm incomplete. The lead could not give a final report at the step limit.".into(),
-        );
+        let (heading, reason) = if mode.is_swarm() {
+            ("Swarm incomplete", "swarm final report failed")
+        } else {
+            (
+                "Persistent work incomplete",
+                "persistent final report failed",
+            )
+        };
+        let message = format!("{heading}. The lead could not give a final report.");
+        Err(cause.context(self.partial_answer(history, &message, reason)))
+    }
+
+    pub(super) fn partial_answer(
+        &self,
+        history: &mut Vec<Message>,
+        heading: &str,
+        reason: &'static str,
+    ) -> PartialAnswer {
+        let mut answer = self.progress.lock().unwrap().summary(heading.into());
+        if self.pool.active() {
+            answer.push_str(&format!(
+                "\nWorker status at interruption: {}",
+                self.pool.status()
+            ));
+        }
         for todo in self
             .todos
             .lock()
@@ -279,15 +314,23 @@ impl Board {
             text: answer.clone(),
             ..Default::default()
         }));
-        Err(cause.context(PartialAnswer {
-            answer,
-            reason: "swarm final report failed",
-        }))
+        PartialAnswer { answer, reason }
     }
 
     pub(super) fn has_messages(&self) -> bool {
+        self.pending_message().is_some()
+    }
+    pub(super) fn pending_message(&self) -> Option<&'static str> {
         let pending = self.inbox.pending.lock().unwrap();
-        !pending.messages.is_empty() || (!pending.closed && self.jobs.pending())
+        if !pending.messages.is_empty() {
+            Some("New user message")
+        } else if self.decision.ready() {
+            Some("Question answered")
+        } else if !pending.closed && self.jobs.pending() {
+            Some("Background shell finished")
+        } else {
+            None
+        }
     }
     pub(super) fn has_steering(&self) -> bool {
         !self.inbox.pending.lock().unwrap().messages.is_empty()
@@ -379,7 +422,7 @@ impl Run<'_> {
     // A peer can send the answer before a worker calls board, or the lead
     // can post a reminder immediately afterwards. Keep a small, explicitly
     // labelled recap without replaying old messages as unread ones.
-    pub(super) async fn check_board(&mut self, mut wait: u64) -> String {
+    pub(super) async fn check_board(&mut self, mut wait: u64, observer: &dyn Observer) -> String {
         let mut recent = Vec::new();
         if !self.lead() {
             let posts = self.board.posts.lock().unwrap();
@@ -396,7 +439,10 @@ impl Run<'_> {
                 }
             }
         }
-        let posts = self.board.wait(self.who, &mut self.cursor, wait).await;
+        let posts = self
+            .board
+            .wait(self.who, &mut self.cursor, wait, observer)
+            .await;
         self.last_check = self.cursor;
         let mut result = format!("{}\n{posts}", self.board.pool.status());
         if !recent.is_empty() {
@@ -429,6 +475,14 @@ struct State {
 impl State {
     fn available(&self, limit: usize) -> usize {
         limit.saturating_sub(self.active.len())
+    }
+    // A queued follow-up is active immediately. Its previous conversation
+    // stays in idle until the worker future first runs.
+    fn idle_names(&self) -> impl Iterator<Item = &str> {
+        self.idle
+            .keys()
+            .filter(|name| !self.active.contains_key(*name))
+            .map(String::as_str)
     }
 }
 struct Activity {
@@ -480,16 +534,12 @@ impl Pool {
     pub fn active(&self) -> bool {
         !self.state.lock().unwrap().active.is_empty()
     }
+    pub fn has_idle(&self) -> bool {
+        self.state.lock().unwrap().idle_names().next().is_some()
+    }
     pub fn status(&self) -> String {
         let state = self.state.lock().unwrap();
-        // A queued follow-up is active immediately. Its previous conversation
-        // stays in idle until the worker future first runs.
-        let mut idle = state
-            .idle
-            .keys()
-            .filter(|name| !state.active.contains_key(*name))
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
         let active = state
             .active
@@ -541,7 +591,7 @@ impl Pool {
         }
         drop(state);
         self.launch.notify_one();
-        if mode != Mode::Swarm {
+        if !mode.is_swarm() {
             return Ok(format!(
                 "Started {}. Continue independent work. Reports arrive automatically.",
                 names.join(", ")
@@ -559,6 +609,9 @@ impl Pool {
         let state = self.state.lock().unwrap();
         !state.active.is_empty() || !state.reports.is_empty()
     }
+    pub(super) fn has_reports(&self) -> bool {
+        !self.state.lock().unwrap().reports.is_empty()
+    }
     pub async fn wait_for_report(&self, board: &Board, observer: &dyn Observer) {
         let mut announced = false;
         loop {
@@ -567,7 +620,7 @@ impl Pool {
                 let state = self.state.lock().unwrap();
                 state.active.is_empty() || !state.reports.is_empty()
             };
-            if ready {
+            if ready || board.decision.ready() {
                 return;
             }
             if !announced {
@@ -600,7 +653,7 @@ impl Pool {
         let mut running = FuturesUnordered::new();
         loop {
             let queued = std::mem::take(&mut self.state.lock().unwrap().jobs);
-            let roster: Arc<[String]> = if mode == Mode::Swarm {
+            let roster: Arc<[String]> = if mode.is_swarm() {
                 Arc::default()
             } else {
                 queued.iter().map(|j| j.name.clone()).collect()
@@ -633,7 +686,7 @@ impl Pool {
         agent.observer.event(&name, Event::Start(&job.task));
         // Keep the system prefix stable across peer changes and follow-ups.
         // Model-authored assignments belong in the conversation.
-        history.push(Message::User(if mode == Mode::Swarm {
+        history.push(Message::User(if mode.is_swarm() {
             format!("{}\n\n[Team] {}", job.task, self.status())
         } else {
             job.task
@@ -652,7 +705,7 @@ impl Pool {
         };
         let result = agent.turn(run, &mut history).await;
         let mut report = match result {
-            Ok(text) if mode == Mode::Swarm => format!("Report: {text}"),
+            Ok(text) if mode.is_swarm() => format!("Report: {text}"),
             Ok(text) => text,
             Err(e) => {
                 // Don't replay a failed request with an incomplete tool exchange.
@@ -665,7 +718,7 @@ impl Pool {
         {
             let mut state = self.state.lock().unwrap();
             state.active.remove(&name);
-            if mode == Mode::Swarm {
+            if mode.is_swarm() {
                 state.idle.insert(name.clone(), (history, cursor));
             } else {
                 state.reports.push(crate::context::with_marker(
@@ -680,7 +733,7 @@ impl Pool {
                 self.owners.lock().unwrap().clear();
             }
         }
-        if mode != Mode::Swarm {
+        if !mode.is_swarm() {
             agent.observer.event(&name, Event::Done);
             board.wake.notify_waiters();
             return;

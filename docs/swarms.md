@@ -46,6 +46,8 @@ Type and press Enter to send a user message directly to the lead. This wakes a l
 
 The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`. To change a task owned by an idle worker, message the lead.
 
+When an agent is waiting for posts, Activity shows the time remaining. The lead can wait up to 120 seconds per check and a worker can wait up to 30 seconds. The journal records the wait separately from model activity. A message wakes its recipient early.
+
 A worker checking the board also gets a short recap of its last four direct messages when space permits. The first check after automatic delivery returns immediately. Further waits block for new messages. This lets a worker find an earlier decision even after a newer instruction arrives.
 
 If an update arrives while a worker uses its last step to report, the lead gets the worker's report and a warning about the unhandled update. When the lead reaches its own last step, the board delivers queued messages and closes to new posts. Send any remaining requests as a new turn.
@@ -79,13 +81,21 @@ Agent transcripts show tool summaries and diagnostics for the current turn. Whil
 
 The board keeps the last swarm's posts when you switch to another task. If the author's transcript is unavailable, **o** expands the selected post. A new swarm starts with a fresh board.
 
+## How persistent swarms stay active
+
+Use `/persistent-swarm TASK` or `rupi --persistent --swarm "TASK"` for ongoing teamwork. The lead can give available workers new assignments as reports arrive. Reusing a name keeps the worker's earlier conversation. The board and permissions stay in effect across rounds.
+
+An idle roster gives the lead time to integrate the last round. After a progress report or four lead-only work steps, Rupi shows **Planning the next swarm assignments**. The footer says **lead assigning** while the lead decides which tasks can run independently. If work must proceed serially, the lead can use `continue_solo` with a reason visible in the transcript and session journal. This leaves room for another four work steps before Rupi checks again.
+
+The lead can still ask a question, wait for an external event or report an explicit limit or blocker. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment. A regular `/swarm` turn can end once the task is verified.
+
 ## How much parallelism?
 
 `--workers` limits active workers. The lead is separate. An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 
-`--max-steps` defaults to 48 per agent. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
+A regular swarm defaults to 48 steps per agent. With `--persistent --swarm` or `/persistent-swarm TASK`, the lead continues after its first report. Workers retain their 48-step default. Set `--max-steps` to bound every agent, including the persistent lead. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
 
 To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 

@@ -209,7 +209,7 @@ impl Ui {
 
     pub(super) fn queued_mode(&self) -> Mode {
         // Only a manual prompt should start another persistent run.
-        if self.mode() == Mode::Persistent || self.default_mode == Mode::Persistent {
+        if self.mode().yields_to_queue() || self.default_mode.yields_to_queue() {
             Mode::Chat
         } else {
             self.default_mode

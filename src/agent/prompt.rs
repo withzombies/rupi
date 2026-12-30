@@ -2,6 +2,37 @@
 use super::*;
 
 impl Agent {
+    fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
+        let abilities = match access {
+            Access::Read => "inspect and report (read-only)",
+            Access::Write => "inspect, write and edit files",
+            Access::Ask | Access::All => "inspect, implement and run checks",
+        };
+        let split = if access == Access::Read {
+            "Assign distinct questions and combine the evidence yourself."
+        } else if self.workers == 1 {
+            "For changes, assign the missing implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
+        } else {
+            "For changes, assign missing implementation and runnable regression tests this round. Give each worker separate files and a shared expected behavior. Trust existing code over stale docs. For review-only work, request findings without edits. Example for a boundary fix: one worker corrects the comparison, another adds a failing test at the boundary."
+        };
+        if stage == Stage::Regroup {
+            return format!(
+                "You lead a persistent swarm. All workers are idle. They can {abilities}. {split} \
+                 Use subagent for the next independent tasks (1–{} workers). Reuse idle names and act on existing findings. \
+                 Respect stop conditions and external waits. If only serial or lead-only work remains, call continue_solo with the specific reason.",
+                self.workers
+            );
+        }
+        let count = match self.workers {
+            1 => "one named worker".to_string(),
+            2 => "two named workers".to_string(),
+            n => format!("2–{n} named workers"),
+        };
+        format!(
+            "You are rupi, the swarm lead. Call subagent once now with {count}. They can {abilities}. {split} Integrate and verify."
+        )
+    }
+
     pub(super) fn prompt(
         &self,
         run: &Run<'_>,
@@ -11,33 +42,17 @@ impl Agent {
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
         let role = if stage == Stage::Inspect {
-            "You are rupi, the swarm lead. This step is for inspection only. Use one batch of up to four targeted reads to check the code, interfaces and build. Worker assignment comes next.".to_owned()
-        } else if stage == Stage::Assign {
-            let abilities = match access {
-                Access::Read => "inspect and report (read-only)",
-                Access::Write => "inspect, write and edit files",
-                Access::Ask | Access::All => "inspect, implement and run checks",
-            };
-            let count = match self.workers {
-                1 => "one named worker".to_string(),
-                2 => "two named workers".to_string(),
-                n => format!("2–{n} named workers"),
-            };
-            let split = if access == Access::Read {
-                "Split the investigation into distinct questions. Combine the findings yourself."
-            } else if self.workers == 1 {
-                "For coding, trust existing code over stale docs. Assign missing implementation and own the regression tests. Integrate and verify."
-            } else {
-                "For coding, trust existing code over stale docs. Unless directed otherwise, give missing implementation and runnable project regression tests separate owners, even without a test suite. Integrate and verify."
-            };
-            format!(
-                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. {split}"
-            )
+            "You are rupi, the swarm lead. Use one batch of up to four targeted reads to locate the relevant code and nearest test. Assign work next.".to_owned()
+        } else if matches!(stage, Stage::Assign | Stage::Regroup) {
+            self.assignment_prompt(stage, access)
         } else if run.lead() && run.mode == Mode::Plan && stage.report() {
             "You are rupi. Give your plan now. State any assumptions you could not check.".into()
         } else if stage == Stage::FinishGoal {
             "You are rupi. This is the final step. Report only verified results.".into()
-        } else if run.lead() && run.mode == Mode::Persistent && stage.report() {
+        } else if run.lead()
+            && matches!(run.mode, Mode::Persistent | Mode::Reviewed)
+            && stage.report()
+        {
             "You are rupi. Report the changes, checks and unfinished work. No more actions are available this turn.".into()
         } else if !run.lead() && stage.report() {
             format!(
@@ -51,30 +66,41 @@ impl Agent {
             )
         } else if !run.lead() {
             format!(
-                "You are {}, a rupi worker. Complete your assignment. Preserve behavior and interfaces outside the requested change. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
+                "You are {}, a rupi worker. Your latest assignment sets scope. Deliver the requested behavior in your files. Preserve other interfaces. For review-only work, report findings without editing. Report checks and blockers briefly.",
                 run.who
             )
-        } else if run.mode == Mode::Swarm && run.board.finishing() {
+        } else if run.mode.is_swarm() && run.board.finishing() {
             if stage.report() {
                 "You are rupi, the swarm lead. Give the final report now. State what was verified and any remaining failures or blockers.".into()
             } else {
                 "You are rupi, the swarm lead. Workers have finished. Integrate, check for regressions and report verified results in your last few steps.".into()
             }
-        } else if run.mode == Mode::Swarm && !run.board.pool.active() {
+        } else if run.mode == Mode::PersistentSwarm && !run.board.pool.active() {
+            "You lead a persistent swarm. Integrate reports. Act on findings now. Give independent work to idle workers via subagent. Verify the combined result.".into()
+        } else if run.mode.is_swarm() && !run.board.pool.active() {
             "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate, verify the original request and check for regressions. Use subagent only for unfinished worker tasks.".into()
-        } else if run.mode == Mode::Swarm {
-            let more = if has("subagent") {
+        } else if run.mode.is_swarm() {
+            let more = if has("subagent") && run.mode.is_persistent() && run.board.pool.has_idle() {
+                " Before waiting again, give idle workers any ready independent follow-ups via subagent. Reuse the worker who found a gap to fix it when permitted. Keep active files with their owners. Wait only on a real dependency."
+            } else if has("subagent") && run.mode.is_persistent() {
+                " Give free workers new independent tasks as reports arrive. Reuse idle names for related work."
+            } else if has("subagent") {
                 " Reuse idle names via subagent only for unfinished work."
             } else {
                 " Team at capacity."
             };
+            let wait = if run.mode.is_persistent() {
+                "Do useful independent work first, such as investigating a separate risk or preparing integration checks. When only a worker dependency remains, wait with board(wait=120). Use sleep for external events."
+            } else {
+                "Wait with board(wait=120). Avoid sleep and polling."
+            };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Use post to settle decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Wait with board(wait=120). Avoid sleep and polling. Integrate, verify and check for regressions.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Use post to settle decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. {wait} Integrate, verify and check for regressions.{more}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
         } else {
-            "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()
+            "You are rupi. Implement requested changes. Keep questions and review-only work read-only.".into()
         };
         let mut lines = vec![
             role,
@@ -92,10 +118,10 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Inspect first. Prefer write for new files and edit for changes.".into());
+            lines.push("Read the target and nearest test. Use edit for changes, write for new files. Verify.".into());
             if run.lead() {
                 lines.push(
-                    "Check build files, tests, AGENTS.md and README.md for moved or renamed code."
+                    "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
                         .into(),
                 );
             }
@@ -104,21 +130,23 @@ impl Agent {
         }
         if has("git_status") {
             lines.push(
-                "Inspect staged and unstaged edits separately with git_status and git_diff.".into(),
+                "For dirty targets, check git_status and git_diff. Preserve unrelated work.".into(),
             );
             if let Some(count @ 1..) = run.board.staged_at_start {
                 lines.push(format!("Already staged at turn start: {count} changed path(s). Preserve that work unless explicitly requested."));
             }
         }
         if run.lead() && has("bash") {
-            lines.push("Long Bash: background=true. Completion is automatic. Verify with shell_status(id, wait=120).".into());
+            lines.push(
+                "Long commands support background=true with automatic completion reports.".into(),
+            );
         }
         if has("bash") {
             lines.push(format!(
-                "Use bash for checks ({}). Keep temporary work under $TMPDIR. Avoid /tmp.",
+                "Run bash checks ({}). Reserve $TMPDIR for probes and builds. Avoid /tmp.",
                 self.workspace.network_scope()
             ));
-            lines.push("Stage or commit only if requested for the current task or by standing instruction. Completed tasks grant no permission.".into());
+            lines.push("Stage or commit only with current task authorization or standing instruction. Completed tasks grant none.".into());
         } else if has("write") {
             lines.push(
                 "Command execution unavailable. Verify edits with read and mention unrun tests."
@@ -132,9 +160,9 @@ impl Agent {
             ));
         } else if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
-            if run.mode != Mode::Swarm && has("subagent") {
+            if !run.mode.is_swarm() && has("subagent") {
                 lines.push(format!(
-                    "Use subagent for independent tasks (up to {} workers). Assign separate files and keep working.",
+                    "Use subagent for independent files (up to {} workers). Keep working.",
                     self.workers
                 ));
             }
@@ -143,24 +171,37 @@ impl Agent {
             lines.push("Worker reports arrive privately as each finishes. Do independent work now. Call wait_for_workers until the relevant workers finish before running checks that depend on their files. Avoid polling. Review their reports and verify the integrated result.".into());
         }
         if has("ask_user") {
-            lines.push("Use ask_user for blocking decisions.".into());
+            lines.push(if run.mode.is_persistent() {
+                "For blocking decisions use ask_user with options and a safe recommendation. After 60 seconds without an answer rupi uses it automatically. This never grants permission.".into()
+            } else {
+                "Use ask_user for blocking decisions. Recommend an option when offering choices.".into()
+            });
+        }
+        if has("ask_user_async") {
+            lines.push("Prefer ask_user_async when you can work on unrelated parts while the decision is pending.".into());
+        } else if run.lead() && run.board.decision.pending() && !stage.report() {
+            lines.push("A decision is pending. Continue only independent work. If none remains, wait with sleep.".into());
         }
         if has("web_search") {
             lines.push(
-                "For design decisions, use web_search to compare open-source implementations and find edge cases. \
-                 Check official docs or standards for compatibility. Use the findings to refine the plan and tests. \
-                 Skip searches for routine local edits unless asked."
+                "For open design questions, use web_search to compare official docs and implementations. Apply findings to the plan and tests. Skip web_search for routine local edits unless asked."
                     .into(),
             );
         }
+        if has("finish_persistent") {
+            lines.push(persistent::GUIDANCE.into());
+            if run.board.has_queued_turn() {
+                lines.push("A user task is queued. Wrap up the current action and give a progress report now.".into());
+            }
+        }
         match run.mode {
             Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),
-            Mode::Persistent if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
+            Mode::Reviewed if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete only with evidence. Otherwise use blocked and explain what remains.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
-            Mode::Swarm if stage.report() => (),
-            Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
-            Mode::Swarm if !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs immediately when they change next steps. Tell affected peers or lead. The lead sees every post. Skip routine updates.".into()),
+            m if m.is_swarm() && stage.report() => (),
+            m if m.is_swarm() && !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
+            m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs immediately when they change next steps. Tell affected peers or lead. The lead sees every post. Skip routine updates.".into()),
             _ => (),
         }
         if !run.roster.is_empty() {

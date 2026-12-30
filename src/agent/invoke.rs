@@ -12,6 +12,8 @@ impl Agent {
     ) -> Result<String> {
         let a = &call.args;
         match call.name.as_str() {
+            "current_time" => Ok(time::OffsetDateTime::now_utc().to_string()),
+            "sleep" => self.rest(run, count(a, "duration_ms", 0)?).await,
             "update_plan" => {
                 let todos: Vec<Todo> = serde_json::from_value(a["plan"].clone())?;
                 ensure!(
@@ -28,7 +30,11 @@ impl Agent {
                 *run.board.todos.lock().unwrap() = todos;
                 Ok("Plan updated".into())
             }
-            "ask_user" => {
+            "ask_user" | "ask_user_async" => {
+                ensure!(
+                    !run.lead() || !run.board.decision.pending(),
+                    "a question is already pending"
+                );
                 let question = field(a, "question")?;
                 let options: Vec<String> = a
                     .get("options")
@@ -36,13 +42,41 @@ impl Agent {
                     .map(serde_json::from_value)
                     .transpose()?
                     .unwrap_or_default();
+                // The terminal strips control characters before displaying
+                // a choice. A recommendation must still have visible text.
+                let has_text = |s: &str| s.chars().any(|c| !c.is_whitespace() && !c.is_control());
+                ensure!(has_text(question), "expected a nonempty question");
                 ensure!(
-                    !question.trim().is_empty() && options.len() <= 9,
-                    "expected a question and at most nine options"
+                    options.len() <= 9 && options.iter().all(|s| has_text(s)),
+                    "expected at most nine nonempty options"
                 );
+                let persistent = run.mode.is_persistent();
+                let recommendation = if persistent
+                    || !options.is_empty()
+                    || a.get("recommended").is_some()
+                {
+                    let n = count(a, "recommended", 0usize)?;
+                    ensure!(
+                        (1..=options.len()).contains(&n),
+                        "supply options and set recommended to the number of your preferred answer (1 = first option)"
+                    );
+                    Some(Recommendation {
+                        index: n - 1,
+                        timeout: persistent.then(|| Duration::from_secs(60)),
+                    })
+                } else {
+                    None
+                };
+                if call.name == "ask_user_async" {
+                    return run.board.decision.request(
+                        question.into(),
+                        options,
+                        recommendation.context("provide a recommendation")?,
+                    );
+                }
                 self.observer.phase(run.who, RunPhase::WaitingForAnswer);
                 self.observer
-                    .ask(run.who, question, &options)
+                    .ask_with_recommendation(run.who, question, &options, recommendation)
                     .await
                     .ok_or_else(|| anyhow::anyhow!("user dismissed the question"))
             }
@@ -104,7 +138,7 @@ impl Agent {
                     _=run.board.steering()=>run.board.jobs.wait(id, 0).await,
                 }
             }
-            "board" => Ok(run.check_board(count(a, "wait", 0)?).await),
+            "board" => Ok(run.check_board(count(a, "wait", 0)?, &*self.observer).await),
             _ => self.workspace_tool(run, call, files).await,
         }
     }

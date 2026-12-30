@@ -22,7 +22,7 @@ mod sessions;
 mod ui;
 mod workspace;
 #[derive(Parser)]
-#[command(version,about="A small local-first coding agent",group=clap::ArgGroup::new("mode").args(["plan","goal","swarm","persistent"]))]
+#[command(version,about="A small local-first coding agent",group=clap::ArgGroup::new("mode").args(["plan","goal","swarm","reviewed"]))]
 struct Cli {
     /// Run a single prompt and print the final answer
     #[arg(short, long, conflicts_with = "prompt")]
@@ -133,18 +133,21 @@ struct Cli {
     /// Coordinate parallel workers on a message board
     #[arg(long)]
     swarm: bool,
-    /// Review and automatically act on useful follow-ups
-    #[arg(long)]
+    /// Keep improving until stopped, limited or blocked. Can combine with --swarm
+    #[arg(long, conflicts_with_all = ["plan", "goal", "reviewed", "sandbox_check"])]
     persistent: bool,
+    /// Ask a separate reviewer for a decision after each answer
+    #[arg(long)]
+    reviewed: bool,
     /// Enable Exa search. Prefer EXA_API_KEY or the private prompt
     #[arg(long, value_name="EXA_KEY",num_args=0..=1)]
     web: Option<Option<String>>,
     /// Maximum concurrently active workers
     #[arg(long, default_value_t = 8)]
     workers: usize,
-    /// Model work steps per agent, per turn
-    #[arg(long, default_value_t = 48)]
-    max_steps: usize,
+    /// Steps per agent (default 48, unlimited for persistent leads)
+    #[arg(long)]
+    max_steps: Option<usize>,
     /// Override maximum output tokens per request
     #[arg(long)]
     max_tokens: Option<u32>,
@@ -161,10 +164,14 @@ impl Cli {
             Mode::Plan
         } else if self.goal {
             Mode::Goal
+        } else if self.swarm && self.persistent {
+            Mode::PersistentSwarm
         } else if self.swarm {
             Mode::Swarm
         } else if self.persistent {
             Mode::Persistent
+        } else if self.reviewed {
+            Mode::Reviewed
         } else {
             Mode::Chat
         }
@@ -326,7 +333,7 @@ async fn main() -> std::process::ExitCode {
 }
 async fn run(mut cli: Cli, outcomes: OutcomeLog) -> Result<()> {
     ensure!(
-        cli.max_steps > 0 && cli.workers > 0,
+        cli.max_steps != Some(0) && cli.workers > 0,
         "worker and step limits must be positive"
     );
     if cli.sandbox_check {
@@ -531,7 +538,7 @@ fi"#;
         workspace: cli.workspace()?,
         access,
         workers: cli.workers,
-        max_steps: cli.max_steps,
+        max_steps: cli.max_steps.unwrap_or(usize::MAX),
         search,
     };
     let startup = Startup {

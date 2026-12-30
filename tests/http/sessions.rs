@@ -227,7 +227,7 @@ fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() 
         assert!(turn("--swarm", "auto", "implement").contains("integrated"));
         let file = root.join("answer");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "draft");
-        assert!(turn("--persistent", "auto", "finish").contains("reviewed result"));
+        assert!(turn("--reviewed", "auto", "finish").contains("reviewed result"));
         assert_eq!(std::fs::read_to_string(file).unwrap(), "final");
         assert!(turn("--goal", "yolo", "verify").contains("read final"));
 
@@ -250,7 +250,7 @@ fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() 
         assert!(messages(3).contains("unavailable"));
         assert!(messages(4).contains("scouted"));
         for step in [7, 13] {
-            // auto swarm writer and persistent lead
+            // auto swarm writer and reviewed lead
             assert!(has_tool(step, "edit") && !has_tool(step, "bash"));
         }
         assert!(messages(9).contains("wrote draft"));
@@ -274,7 +274,7 @@ fn both_dialects_resume_a_plan_swarm_review_and_goal_with_current_permissions() 
 }
 
 #[test]
-fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
+fn a_failed_review_reports_an_error_and_resumes_the_finished_work() {
     use std::process::Command;
     let (url, server) = server(vec![
         json!({"data":[{"id":"mock"}]}).to_string(),
@@ -301,7 +301,7 @@ fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
             .output()
             .unwrap()
     };
-    let result = run(&["--persistent", "-p", "create note"]);
+    let result = run(&["--reviewed", "-p", "create note"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("review"));
     let answer = String::from_utf8(result.stdout).unwrap();

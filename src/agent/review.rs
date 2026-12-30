@@ -1,4 +1,4 @@
-//! Persistent mode uses a separate, decision-only model call. A failed
+//! Reviewed mode uses a separate, decision-only model call. A failed
 //! review must never replay the work it was reviewing.
 use super::*;
 
@@ -44,7 +44,7 @@ pub(super) struct Reviewer<'a> {
 
 impl<'a> Reviewer<'a> {
     pub fn for_run(agent: &'a Agent, run: &Run<'a>, objective: &'a str) -> Option<Self> {
-        (run.lead() && run.mode == Mode::Persistent).then(|| Self {
+        (run.lead() && run.mode == Mode::Reviewed).then(|| Self {
             agent,
             board: run.board,
             objective,
@@ -101,10 +101,10 @@ impl<'a> Reviewer<'a> {
         // Write a single answer for the user, journal and resumed thread.
         let answer = last_answer(history);
         let note = stop.map_err(|cause| {
-            answer.push_str("\n[unreviewed · persistent review failed]");
+            answer.push_str("\n[unreviewed · review failed]");
             cause.context(PartialAnswer {
                 answer: answer.clone(),
-                reason: "persistent review failed",
+                reason: "review failed",
             })
         })?;
         observer.event(
@@ -207,7 +207,7 @@ impl<'a> Reviewer<'a> {
                 Ok(reply) => match parse(reply) {
                     Ok(decision) => return Ok(decision),
                     Err(error) if attempt > 0 => {
-                        return Err(error.context("invalid persistent review"));
+                        return Err(error.context("invalid review decision"));
                     }
                     Err(_) => (),
                 },

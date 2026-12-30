@@ -46,7 +46,7 @@ impl Step<'_> {
             observer: &*self.agent.observer,
             launching: self.stage.launching(),
         };
-        if run.mode == Mode::Swarm && !run.lead() {
+        if run.mode.is_swarm() && !run.lead() {
             run.board.pool.activity(run.who, None);
         }
         loop {
@@ -67,7 +67,7 @@ impl Step<'_> {
             )
             .await;
             if let Err(e) = &result
-                && input.retry_overflow(history, e)
+                && input.retry_overflow(history, e, run.lead() && run.mode.is_persistent())
             {
                 self.agent.observer.event(run.who, Event::Next(
                     "Context full. Retrying inference once with local excerpts. Full transcript retained."

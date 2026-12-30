@@ -20,6 +20,7 @@ pub(super) struct TurnInput {
 struct Reduced {
     messages: Vec<Message>,
     copied: usize,
+    reduced_at: usize,
 }
 
 impl TurnInput {
@@ -44,13 +45,26 @@ impl TurnInput {
         &reduced.messages
     }
 
-    pub fn retry_overflow(&mut self, history: &[Message], error: &anyhow::Error) -> bool {
-        if self.reduced.is_some() || !error.is::<http::InputOverflow>() {
+    pub fn retry_overflow(
+        &mut self,
+        history: &[Message],
+        error: &anyhow::Error,
+        persistent: bool,
+    ) -> bool {
+        // An open-ended turn can fill the window repeatedly. Never retry
+        // the same rejected prefix twice, even when reduction changed nothing.
+        if !error.is::<http::InputOverflow>()
+            || self
+                .reduced
+                .as_ref()
+                .is_some_and(|r| !persistent || r.reduced_at == history.len())
+        {
             return false;
         }
         self.reduced = Some(Reduced {
             messages: self.reduce(history),
             copied: history.len(),
+            reduced_at: history.len(),
         });
         true
     }
@@ -58,6 +72,12 @@ impl TurnInput {
     pub fn steer(&mut self, history: &mut Vec<Message>, message: String) {
         self.steering.push(history.len());
         history.push(Message::User(message));
+    }
+
+    pub(super) fn any_steer(&self, history: &[Message], matches: impl Fn(&str) -> bool) -> bool {
+        self.steering
+            .iter()
+            .any(|&i| matches!(&history[i], Message::User(s) if matches(s)))
     }
 
     pub fn reduce(&self, history: &[Message]) -> Vec<Message> {
@@ -70,6 +90,9 @@ impl TurnInput {
         let mut failure = None;
         let mut worker = None;
         let mut automatic = None;
+        let mut decision = None;
+        let mut plan = None;
+        let mut change = None;
         let mut answer = None;
         let mut last = None;
         for (i, m) in history.iter().enumerate() {
@@ -82,6 +105,9 @@ impl TurnInput {
                         continue;
                     }
                     match context::notice(s) {
+                        _ if i > task_index && s.starts_with("[Question response]") => {
+                            decision = Some(excerpt(s))
+                        }
                         Some(Notice::Automatic) if i > task_index => automatic = Some(excerpt(s)),
                         Some(Notice::Worker) => worker = Some(excerpt(s)),
                         Some(Notice::Tool) => {
@@ -94,12 +120,25 @@ impl TurnInput {
                         _ => (),
                     }
                 }
-                Message::Assistant(r) if !r.text.is_empty() => answer = Some(excerpt(&r.text)),
+                Message::Assistant(r) => {
+                    if !r.text.is_empty() {
+                        answer = Some(excerpt(&r.text));
+                    }
+                    if i > task_index
+                        && let Some(call) = r.calls.iter().rev().find(|c| c.name == "update_plan")
+                    {
+                        plan = Some(excerpt(&call.args["plan"].to_string()));
+                    }
+                }
                 Message::Results(results) => {
                     for r in results {
                         let entry = format!("{} · {}", r.name, excerpt(&r.content));
                         if r.error {
                             failure = Some(entry.clone());
+                        } else if i > task_index && matches!(r.name.as_str(), "write" | "edit") {
+                            change = Some(entry.clone());
+                        } else if i > task_index && r.name == "ask_user" {
+                            decision = Some(entry.clone());
                         }
                         if matches!(r.name.as_str(), "subagent" | "board" | "post") {
                             worker = Some(entry.clone());
@@ -107,7 +146,6 @@ impl TurnInput {
                         last = Some(entry);
                     }
                 }
-                _ => (),
             }
         }
         let mut summary = format!(
@@ -115,6 +153,9 @@ impl TurnInput {
         );
         for (label, text) in [
             ("Last answer", answer),
+            ("Last proposed plan", plan),
+            ("Question response", decision),
+            ("Latest file change", change),
             ("Latest failure", failure),
             ("Worker report", worker),
             ("Latest result", last),

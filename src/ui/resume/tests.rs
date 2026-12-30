@@ -274,6 +274,241 @@ async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits(
     Ok(())
 }
 
+async fn start_persistent_swarm(
+    ui: &mut Ui,
+    model: &mut testing::Script,
+) -> (testing::Inference, testing::Inference) {
+    ui.settings.workers = 1;
+    ui.start("inspect", Mode::PersistentSwarm);
+    let mut lead = model.next(ui).await;
+    if !lead.tools.iter().any(|s| s == "subagent") {
+        lead.call("ls", serde_json::json!({"path":"."}));
+        lead = model.next(ui).await;
+    }
+    lead.call(
+        "subagent",
+        serde_json::json!({"tasks":[{"name":"dev","task":"inspect"}]}),
+    );
+    let a = model.next(ui).await;
+    let b = model.next(ui).await;
+    if a.agent == "lead" { (a, b) } else { (b, a) }
+}
+
+#[tokio::test]
+async fn persistent_swarm_returns_to_assignment_after_reporting_or_four_solo_steps() -> Result<()> {
+    for progress_report in [true, false] {
+        let (_root, mut ui, mut model) = testing::project()?;
+        ui.settings.max_steps = 20;
+        ui.submit("/auto");
+        let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+        lead.call("board", serde_json::json!({"wait":120}));
+        worker.answer("Inspection complete");
+        let mut lead = model.next(&mut ui).await;
+        assert_eq!(lead.agent, "lead");
+        assert!(lead.tools.iter().any(|s| s == "write"));
+        if progress_report {
+            lead.answer("The first change is verified.");
+            lead = model.next(&mut ui).await;
+        } else {
+            for n in 1..=4 {
+                assert!(lead.tools.iter().any(|s| s == "write"));
+                lead.call(
+                    "write",
+                    serde_json::json!({"path":format!("result{n}"),"content":"ok"}),
+                );
+                lead = model.next(&mut ui).await;
+            }
+        }
+        assert!(lead.tools.iter().any(|t| t == "subagent"));
+        assert!(lead.tools.iter().any(|t| t == "finish_persistent"));
+        assert!(!lead.tools.iter().any(|t| t == "write"), "{:?}", lead.tools);
+        assert!(testing::shown(&ui).contains("Planning the next swarm assignments"));
+        let saved = ui.journal.as_ref().unwrap().load("latest")?;
+        assert!(
+            saved.turns[0]
+                .details()
+                .any(|s| s.contains("lead · planning the next swarm assignments"))
+        );
+        if progress_report {
+            let screen = testing::render(&mut ui, 40, 6);
+            assert!(screen.contains("lead assigning"), "{screen}");
+            lead.call(
+                "subagent",
+                serde_json::json!({"tasks":[{"name":"dev","task":"add regression tests"}]}),
+            );
+            let a = model.next(&mut ui).await;
+            let b = model.next(&mut ui).await;
+            let (lead, worker) = if a.agent == "lead" { (a, b) } else { (b, a) };
+            assert_eq!(worker.agent, "dev");
+            assert!(!testing::render(&mut ui, 40, 6).contains("lead assigning"));
+            assert!(worker.users.iter().any(|s| s.contains("inspect")));
+            assert!(
+                worker
+                    .users
+                    .last()
+                    .unwrap()
+                    .contains("add regression tests")
+            );
+            assert!(lead.tools.iter().any(|t| t == "post"));
+            lead.call("board", serde_json::json!({"wait":120}));
+            worker.answer("Regression tests pass");
+            let next = model.next(&mut ui).await;
+            assert!(next.results[0].content.contains("Regression tests pass"));
+        } else {
+            lead.call(
+                "continue_solo",
+                serde_json::json!({"reason":"Only the lead can finish this merge"}),
+            );
+            let next = model.next(&mut ui).await;
+            assert!(next.tools.iter().any(|t| t == "write"));
+            assert!(!next.tools.iter().any(|t| t == "continue_solo"));
+            assert!(testing::shown(&ui).contains("Only the lead can finish this merge"));
+            assert!(!testing::render(&mut ui, 40, 6).contains("lead assigning"));
+            let saved = ui.journal.as_ref().unwrap().load("latest")?;
+            let reason = "Only the lead can finish this merge";
+            assert!(saved.turns[0].details().any(|s| s.contains(reason)));
+            assert!(!saved.turns[0].actions.iter().any(|s| s.contains(reason)));
+        }
+        ui.cancel();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lead_read_without_a_path_can_be_retried_while_a_worker_is_active() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, _worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call("read", serde_json::json!({"offset":230}));
+    let retry = model.next(&mut ui).await;
+    assert!(
+        retry.results[0].error && retry.results[0].content.contains("every read"),
+        "{:?}",
+        retry.results
+    );
+    assert!(testing::shown(&ui).contains("read  [missing path] · line 230"));
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_async_answer_wakes_the_board_without_claiming_new_user_steering() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, _worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call(
+        "ask_user_async",
+        serde_json::json!({
+            "question":"Which implementation?", "options":["Local","Remote"], "recommended":1
+        }),
+    );
+    let lead = model.next(&mut ui).await;
+    lead.call("board", serde_json::json!({"wait":120}));
+    model
+        .pump_until(&mut ui, |ui| {
+            !ui.inputs.is_empty() && matches!(ui.members["lead"].phase, Phase::BoardWait(_))
+        })
+        .await;
+    testing::key(&mut ui, K::Enter, Mod::NONE);
+    let resumed = model.next(&mut ui).await;
+    assert!(
+        resumed.results[0].content.contains("Question answered"),
+        "{:?}",
+        resumed.results
+    );
+    assert!(
+        resumed
+            .users
+            .iter()
+            .any(|s| s.starts_with("[Question response]") && s.contains("Local"))
+    );
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_blocked_claim_cannot_hide_an_unread_worker_report() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    worker.answer("I found an alternate route");
+    model
+        .pump_until(&mut ui, |ui| ui.members["dev"].done())
+        .await;
+    lead.call("finish_persistent", serde_json::json!({
+        "status":"blocked","summary":"unable to continue","evidence":"missing file","alternatives":"no other inputs"
+    }));
+    let retry = model.next(&mut ui).await;
+    assert!(retry.results[0].error);
+    assert!(
+        retry
+            .users
+            .iter()
+            .any(|s| s.contains("I found an alternate route"))
+    );
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_chat_ends_a_persistent_board_wait_and_collects_the_worker_report() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call("board", serde_json::json!({"wait":120}));
+    model
+        .pump_until(&mut ui, |ui| {
+            matches!(ui.members["lead"].phase, Phase::BoardWait(_))
+        })
+        .await;
+    ui.edit = editor("new priority");
+    testing::key(&mut ui, K::Tab, Mod::NONE);
+    let waiting = model
+        .pump_until(&mut ui, |ui| ui.members["lead"].action.is_none())
+        .await;
+    assert!(waiting.is_none(), "collect the pending worker first");
+    worker.answer("completed the check");
+    let report = model.next(&mut ui).await;
+    assert!(report.tools.is_empty());
+    assert!(
+        report
+            .users
+            .iter()
+            .any(|s| s.contains("completed the check"))
+    );
+    report.answer("stopped monitoring");
+    let queued = model.next(&mut ui).await;
+    assert_eq!(queued.users.last().unwrap(), "new priority");
+    assert_eq!(ui.mode(), Mode::Chat);
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn swarm_board_waits_show_a_countdown_and_journal_the_effective_timeout() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call("board", serde_json::json!({"wait":800}));
+    model
+        .pump_until(&mut ui, |ui| ui.members["lead"].action.is_some())
+        .await;
+    ui.tick().await;
+    let frame = testing::render(&mut ui, 100, 8);
+    assert!(frame.contains("waiting for posts · 120s left"), "{frame}");
+    let journal = ui.journal.as_ref().unwrap().load("latest")?;
+    let details = journal.turns[0]
+        .details()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        details.contains("lead · waiting for board posts for up to 120s"),
+        "{details}"
+    );
+    worker.answer("ready");
+    let next = model.next(&mut ui).await;
+    assert!(next.results[0].content.contains("ready"));
+    assert!(!ui.members["lead"].activity().contains("waiting for posts"));
+    ui.cancel();
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_outside_reader_can_distinguish_inference_worker_wait_and_report_receipt() -> Result<()>
 {
