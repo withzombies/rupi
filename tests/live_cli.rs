@@ -14,6 +14,8 @@ async fn turn(project: &Path, mode: &str, access: &str, task: &str) -> Result<St
     command
         .current_dir(project)
         .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .args(["--provider", "superalloy", "--session-dir"])
         .arg(project.parent().unwrap().join("sessions"))
@@ -33,12 +35,12 @@ async fn turn(project: &Path, mode: &str, access: &str, task: &str) -> Result<St
         command.arg("--continue");
     }
     let start = Instant::now();
-    let output = tokio::time::timeout(
-        Duration::from_secs(300),
-        command.args(["-p", task]).output(),
-    )
-    .await
-    .with_context(|| format!("{mode} took more than five minutes"))??;
+    // Command::output also captures stderr, hiding the agent and tool events
+    // that explain a slow turn or timeout during a live run.
+    let child = command.args(["-p", task]).spawn()?;
+    let output = tokio::time::timeout(Duration::from_secs(300), child.wait_with_output())
+        .await
+        .with_context(|| format!("{mode} took more than five minutes"))??;
     eprintln!("{mode} {access} in {:.1}s", start.elapsed().as_secs_f64());
     ensure!(
         output.status.success(),
