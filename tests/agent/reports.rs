@@ -1,5 +1,68 @@
 use super::*;
 
+#[tokio::test]
+async fn final_swarm_report_sees_successful_edits_across_assignments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.workers = 2;
+    a.max_steps = 3;
+    a.access = Access::Write;
+    a.model = respond(|r| {
+        if r.agent != "lead" {
+            if r.messages.len() == 1 {
+                return Ok(calls([
+                    (
+                        "write",
+                        json!({"path":format!("{}.cpp", r.agent), "content":"code"}),
+                    ),
+                    (
+                        "edit",
+                        json!({"path":"absent.cpp","oldText":"none","newText":"x"}),
+                    ),
+                ]));
+            }
+            return Ok(say("My assignment is done. I left the other file alone."));
+        }
+        if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"fee", "task":"fix the boundary"},
+                    {"name":"test", "task":"add the regression"}
+                ]}),
+            ));
+        }
+        if !r.tools.is_empty() {
+            return Ok(call("board", json!({"wait":5})));
+        }
+        let Some(Message::User(instruction)) = r.messages.last() else {
+            panic!()
+        };
+        assert!(instruction.contains("whole turn"), "{instruction}");
+        for file in ["fee.cpp", "test.cpp"] {
+            assert_eq!(instruction.matches(file).count(), 1, "{instruction}");
+        }
+        assert!(!instruction.contains("absent.cpp"));
+        Ok(say(
+            "Fixed the fee and added the regression. Checks remain.",
+        ))
+    });
+    let mut session = Session::default();
+    a.run(
+        &mut session,
+        "fix the fee and add a test",
+        Mode::PersistentSwarm,
+    )
+    .await?;
+    assert!(
+        !session
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::User(s) if s.contains("whole turn")))
+    );
+    Ok(())
+}
+
 struct IncompleteWorker(Mode);
 #[async_trait::async_trait]
 impl Model for IncompleteWorker {

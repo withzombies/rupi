@@ -30,7 +30,9 @@ The harness enforces delegation, file ownership for edits and writes, and waitin
 
 The first successful `write` or `edit` to a project file in each assignment wakes the lead with a **[Progress]** post. The lead can check integration while the worker continues. Private scratch files don't trigger a post. If an assignment fails, the report includes up to six changed paths from file tools and the last Bash command's result when available. The lead still needs to verify the files and run any missing checks.
 
-After project edits, a worker or lead may have read hundreds of kilobytes by its last step. For that report alone, rupi can drop previous reasoning and preview the beginning and end of long file inspection results when doing so saves at least 64 KiB. The report keeps every tool call, shell result, error and message from the team. Follow-up assignments still use the full conversation.
+At the step limit, Rupi asks the lead to cover the whole turn. It includes up to six paths from successful team writes and edits. A later edit can change or undo the work, so the lead still needs to check the final diff. The instruction applies only to the reporting step. A reassigned worker starts with its usual tools.
+
+After project edits, a worker or lead may have read hundreds of kilobytes by its last step. For that report alone, Rupi can drop previous reasoning and preview the beginning and end of long file inspection results when doing so saves at least 64 KiB. The report keeps every tool call, shell result, error and message from the team. Follow-up assignments still use the full conversation.
 
 If the lead's final reporting request at the step limit fails, comes back empty or tries to run more tools, rupi marks the swarm **incomplete**. It lists up to six changed paths, the last Bash result and up to six open tasks from the run. The CLI exits with an error. The saved conversation includes completed work and the board, so you can resume with `-c` to check the result.
 

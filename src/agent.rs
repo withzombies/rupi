@@ -542,12 +542,13 @@ impl Agent {
                         self.observer.phase(who, RunPhase::WorkerReports(count));
                     }
                 }
-                if stage.report() && (!run.lead() || final_swarm_report) {
-                    history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
-                }
                 let step = self.step(&run, &files, stage, remaining, &mut recovery);
                 // Leave fresh instructions, answers and worker reports last.
-                let reminder = if remaining > 2
+                let reminder = if final_swarm_report {
+                    Some(run.board.progress.lock().unwrap().swarm_report_hint())
+                } else if stage.report() && !run.lead() {
+                    Some(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()))
+                } else if remaining > 2
                     && step.allows("edit")
                     && !run.board.has_queued_turn()
                     && matches!(history.last(), Some(Message::Results(_)))

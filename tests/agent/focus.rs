@@ -292,37 +292,37 @@ async fn mixed_shell_git_and_file_checks_trigger_one_actionable_reminder_before_
 }
 
 #[tokio::test]
-async fn a_review_worker_does_not_replay_an_old_progress_check_on_reassignment() -> Result<()> {
+async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
     a.access = Access::Write;
     a.workers = 1;
-    a.max_steps = 14;
+    const READS: usize = 10;
+    a.max_steps = READS + 1;
     a.model = respond(|r| {
         if r.agent == "parser-review" {
-            let editing = r
-                .messages
-                .iter()
-                .any(|m| matches!(m, Message::User(s) if s.starts_with("Apply the fix")));
+            let instruction = |prefix: &str| {
+                r.messages
+                    .iter()
+                    .any(|m| matches!(m, Message::User(s) if s.starts_with(prefix)))
+            };
             let checked = r
                 .messages
                 .iter()
                 .filter(|m| matches!(m, Message::Results(_)))
                 .count();
-            let hint = r
-                .messages
-                .iter()
-                .any(|m| matches!(m, Message::User(s) if s.starts_with("[rupi progress check]")));
-            if editing {
+            let hint = instruction("[rupi progress check]");
+            assert_eq!(instruction("[rupi] No tools remain"), r.tools.is_empty());
+            if instruction("Apply the fix") {
                 assert!(!hint, "a completed assignment's reminder leaked");
-                return Ok(if checked == 8 {
+                return Ok(if checked == READS {
                     call("write", json!({"path":"parser","content":"fixed"}))
                 } else {
                     say("change complete")
                 });
             }
             assert_eq!(hint, checked == 8);
-            return Ok(if checked < 8 {
+            return Ok(if checked < READS {
                 call("ls", json!({}))
             } else {
                 say("gap identified")

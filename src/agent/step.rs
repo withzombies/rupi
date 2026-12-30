@@ -52,18 +52,21 @@ impl Step<'_> {
         }
         loop {
             let messages = input.messages(history);
-            // A progress check is guidance for this request. Keep it out of
-            // saved turns, overflow summaries and the next worker assignment.
-            let view = match self.stage {
+            let mut view = match self.stage {
                 Stage::SwarmReport => run.board.progress.lock().unwrap().report_input(messages),
                 Stage::Report => run.progress.as_ref().and_then(|p| p.report_input(messages)),
-                _ => reminder.as_ref().map(|hint| {
+                _ => None,
+            };
+            // Progress checks and report instructions apply only to this request.
+            // A reassigned worker has tools again and keeps its original history.
+            if let Some(hint) = &reminder {
+                let messages = view.get_or_insert_with(|| {
                     let mut view = Vec::with_capacity(messages.len() + 1);
                     view.extend_from_slice(messages);
-                    view.push(hint.clone());
                     view
-                }),
-            };
+                });
+                messages.push(hint.clone());
+            }
             let result = sdk::infer(
                 &*self.agent.model,
                 &events,

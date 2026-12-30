@@ -19,6 +19,19 @@ impl Progress {
         !self.files.is_empty()
     }
 
+    pub(super) fn swarm_report_hint(&self) -> Message {
+        let mut hint = String::from(
+            "[rupi] No tools remain. Report the whole turn across all assignments. Include verified results and unfinished work.",
+        );
+        if !self.files.is_empty() {
+            hint.push_str(&format!(
+                " Successful write or edit calls across the team touched these paths (up to six): {}. Check each worker's scope. Files may have changed again.",
+                json!(self.files)
+            ));
+        }
+        Message::User(hint)
+    }
+
     pub(super) fn interrupted(&mut self, stop: &tools::ShellInterrupted) {
         self.interruptions += 1;
         self.latest_interruption = stop.summary();
@@ -48,7 +61,8 @@ impl Progress {
             return None;
         }
         let mut saved = 0;
-        let mut report = history.to_vec();
+        let mut report = Vec::with_capacity(history.len() + 1);
+        report.extend_from_slice(history);
         for message in &mut report {
             match message {
                 Message::Assistant(reply) => {
@@ -64,8 +78,9 @@ impl Progress {
                 _ => (),
             }
         }
-        // Leave ordinary short assignments alone.
-        (saved >= 64 * 1024).then_some(report)
+        // Only excerpt when it saves enough. An unchanged copy can still
+        // hold the final instruction without cloning the conversation again.
+        (saved == 0 || saved >= 64 * 1024).then_some(report)
     }
 
     pub(super) fn record(
