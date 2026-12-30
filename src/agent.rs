@@ -140,6 +140,7 @@ struct Job {
 }
 type Owners = Mutex<HashMap<PathBuf, String>>;
 struct Run<'a> {
+    progress: Option<&'a mut swarm::Progress>,
     owners: Option<&'a Owners>,
     mode: Mode,
     board: &'a Board,
@@ -300,6 +301,7 @@ impl Agent {
         let mut history = session.messages.clone();
         history.push(Message::user(prompt, images));
         let run = Run {
+            progress: None,
             owners: (mode == Mode::Swarm).then_some(&board.pool.owners),
             mode,
             board: &board,
@@ -456,6 +458,9 @@ impl Agent {
                 }
                 if run.mode == Mode::Swarm && !run.lead() {
                     run.board.pool.activity(who, None);
+                }
+                if tools.is_empty() && remaining == 1 {
+                    history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let system = self.prompt(&run, &tools, launching, access);
                 let options = if launching {
@@ -622,6 +627,20 @@ impl Agent {
                         self.observer.event(who, Event::Error(&result.content))
                     }
                     self.observer.event(who, Event::Result(&result));
+                    if let Some(progress) = &mut run.progress
+                        && let Some(path) = progress.record(&self.workspace, call, &result)
+                        && run.mode == Mode::Swarm
+                    {
+                        let post = Post {
+                            from: who.into(),
+                            to: Some("lead".into()),
+                            message: format!(
+                                "[Progress] Changed {path}. Work is still in progress."
+                            ),
+                        };
+                        self.observer.event(who, Event::Post(&post));
+                        run.board.post(post);
+                    }
                     results.push(result);
                 }
                 if run.lead() && run.mode == Mode::Swarm {
@@ -806,8 +825,13 @@ impl Agent {
             }
         }
     }
-    fn worker_failure(&self, who: &str, error: anyhow::Error) -> String {
-        let reason = format!("{error:#}");
+    fn worker_failure(
+        &self,
+        who: &str,
+        error: anyhow::Error,
+        progress: &swarm::Progress,
+    ) -> String {
+        let reason = progress.failure(error);
         self.observer.event(who, Event::WorkerFailed(&reason));
         format!("FAILED: {reason}")
     }
@@ -845,7 +869,9 @@ impl Agent {
                 let who = &job.name;
                 self.observer.event(who, Event::Start(&job.task));
                 let mut history = vec![Message::User(job.task)];
+                let mut progress = swarm::Progress::default();
                 let child = Run {
+                    progress: Some(&mut progress),
                     owners: Some(owners),
                     who,
                     mode: run.mode,
@@ -857,7 +883,7 @@ impl Agent {
                 let result = self
                     .turn(child, &mut history)
                     .await
-                    .unwrap_or_else(|e| self.worker_failure(who, e));
+                    .unwrap_or_else(|e| self.worker_failure(who, e, &progress));
                 self.observer.event(who, Event::Done);
                 let report = format!("[{who}] {result}");
                 let room = budget.saturating_sub(1);
@@ -913,6 +939,7 @@ mod tests {
         send("docs", "separate task");
         let mut client = Run {
             who: "client",
+            progress: None,
             board: &board,
             owners: None,
             mode: Mode::Swarm,

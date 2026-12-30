@@ -5,6 +5,72 @@ use futures_util::stream::FuturesUnordered;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Weak;
 
+/// Effects observed by the harness during one assignment. A model may fail
+/// during a large generation or ignore its final request for a report.
+#[derive(Default)]
+pub(super) struct Progress {
+    files: Vec<String>,
+    shell: Option<String>,
+}
+impl Progress {
+    // Use the original grants, which exclude a worker's private scratch root.
+    pub(super) fn record(
+        &mut self,
+        ws: &Workspace,
+        call: &Call,
+        result: &ToolResult,
+    ) -> Option<String> {
+        if call.name == "bash" {
+            let command = call.args["command"].as_str()?;
+            let status = if result.error { "error" } else { "succeeded" };
+            self.shell = Some(format!("Last bash result ({status}): {}", brief(command)));
+        }
+        if result.error || !matches!(call.name.as_str(), "write" | "edit") || self.files.len() >= 6
+        {
+            return None;
+        }
+        let path = std::path::Path::new(call.args["path"].as_str()?);
+        if path.starts_with("$TMPDIR")
+            || (path.is_absolute() && !ws.roots().iter().any(|root| path.starts_with(root)))
+        {
+            return None;
+        }
+        let label = brief(
+            &path
+                .strip_prefix(ws.root())
+                .unwrap_or(path)
+                .to_string_lossy(),
+        );
+        if self.files.contains(&label) {
+            return None;
+        }
+        self.files.push(label.clone());
+        (self.files.len() == 1).then_some(label)
+    }
+    pub(super) fn failure(&self, error: anyhow::Error) -> String {
+        let mut details = vec![format!("{error:#}")];
+        if !self.files.is_empty() {
+            details.push(format!(
+                "File changes before failure (up to six): {}",
+                self.files.join(", ")
+            ));
+        }
+        if let Some(shell) = &self.shell {
+            details.push(shell.clone());
+        }
+        details.join("\n")
+    }
+}
+
+fn brief(s: &str) -> String {
+    let mut escaped = s.escape_debug();
+    let mut out: String = escaped.by_ref().take(180).collect();
+    if escaped.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 #[derive(Default)]
 pub(super) struct Inbox {
     pending: Mutex<Pending>,
@@ -280,7 +346,9 @@ impl Pool {
             job.task,
             self.status()
         )));
+        let mut progress = Progress::default();
         let run = Run {
+            progress: Some(&mut progress),
             owners: Some(&self.owners),
             who: &name,
             mode: Mode::Swarm,
@@ -295,7 +363,7 @@ impl Pool {
             Err(e) => {
                 // Don't replay a failed request with an incomplete tool exchange.
                 history.clear();
-                agent.worker_failure(&name, e)
+                agent.worker_failure(&name, e, &progress)
             }
         };
         let cursor = board.posts.lock().unwrap().len();

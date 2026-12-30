@@ -1464,7 +1464,16 @@ async fn sixteen_workers_exchange_direct_posts_share_code_and_isolate_scratch() 
     .unwrap()
     .unwrap();
     assert_eq!(report, "integrated");
-    assert_eq!(session.posts.len(), 2 * TEAM_SIZE);
+    assert_eq!(session.posts.len(), 3 * TEAM_SIZE);
+    let changes = session
+        .posts
+        .iter()
+        .filter(|p| p.message.starts_with("[Progress]"))
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), TEAM_SIZE);
+    assert!(changes.iter().all(|p| p.to.as_deref() == Some("lead")
+        && p.message.contains(&format!("workers/{}.txt", p.from))
+        && !p.message.contains("token")));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("lead")).unwrap(),
         "working too"
@@ -1475,6 +1484,79 @@ async fn sixteen_workers_exchange_direct_posts_share_code_and_isolate_scratch() 
             std::fs::read_to_string(dir.path().join(format!("workers/w{i}.txt"))).unwrap(),
             format!("w{} delivered to w{i}\n", (i + TEAM_SIZE - 1) % TEAM_SIZE)
         );
+    }
+}
+
+struct IncompleteWorker;
+#[async_trait::async_trait]
+impl Model for IncompleteWorker {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let step = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        if r.agent == "lead" {
+            if step == 0 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"implement"}]}),
+                ));
+            }
+            if format!("{:?}", r.messages).contains("FAILED:") {
+                return Ok(say("I can check the partial work"));
+            }
+            return Ok(call("board", json!({"wait":2})));
+        }
+        Ok(match step {
+            0 => call("write", json!({"path":"$TMPDIR/scratch","content":"local"})),
+            1 => call("write", json!({"path":"backend.cpp","content":"partial"})),
+            2 => call(
+                "edit",
+                json!({"path":"backend.cpp","oldText":"partial","newText":"finished"}),
+            ),
+            3 => call("bash", json!({"command":"test -s backend.cpp"})),
+            _ => {
+                assert!(r.tools.is_empty());
+                // Some local models still emit a tool call on the report-only step.
+                call("write", json!({"path":"should-not-run","content":"late"}))
+            }
+        })
+    }
+}
+#[tokio::test]
+async fn partial_work_reaches_the_lead_even_if_the_worker_ignores_the_report_step() {
+    for mode in [Mode::Swarm, Mode::Chat] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = agent(&dir);
+        a.model = Arc::new(IncompleteWorker);
+        a.workers = 1;
+        a.max_steps = 5;
+        a.access = Access::All;
+        let mut s = Session::default();
+        a.run(&mut s, "work", mode).await.unwrap();
+        let report = if mode == Mode::Swarm {
+            assert_eq!(s.posts.len(), 2);
+            assert!(s.posts[0].message.contains("backend.cpp"));
+            s.posts[1].message.clone()
+        } else {
+            let Message::Results(results) = &s.messages[2] else {
+                panic!()
+            };
+            results[0].content.clone()
+        };
+        assert!(report.contains("FAILED:"), "{report}");
+        assert_eq!(report.matches("backend.cpp").count(), 2, "{report}");
+        assert!(
+            report.contains("succeeded") && report.contains("test -s"),
+            "{report}"
+        );
+        assert!(!report.contains("scratch") && !report.contains("should-not-run"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("backend.cpp")).unwrap(),
+            "finished"
+        );
+        assert!(!dir.path().join("should-not-run").exists());
     }
 }
 
