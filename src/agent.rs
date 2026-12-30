@@ -1,6 +1,7 @@
 mod overflow;
 mod ownership;
 mod prompt;
+mod recovery;
 mod review;
 mod swarm;
 use crate::{
@@ -495,9 +496,7 @@ impl Agent {
             let mut inspections = 0;
             let mut reminded = false;
             let mut reduced = None;
-            let mut retried_length = false;
-            let mut retried_invalid = false;
-            let mut prefer_direct = false;
+            let mut recovery = recovery::Recovery::default();
             let mut retried_launch = false;
             let mut retried_assignment = false;
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
@@ -617,21 +616,7 @@ impl Agent {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let system = self.prompt(&run, &tools, launching, access);
-                let mut options = StepOptions {
-                    // Planning can spend more time deliberating over the same
-                    // evidence than the implementation. Let automatic profiles
-                    // answer directly, with ordinary effort for a bad batch.
-                    prefer_direct: std::mem::take(&mut prefer_direct)
-                        || (run.mode == Mode::Plan && !retried_invalid),
-                    ..Default::default()
-                };
-                if launching || final_goal {
-                    // A retry needs room for a larger batch of arguments, not
-                    // an entire coding turn's output budget.
-                    let cap = if inspect { 1024 } else { 2048 };
-                    options.require_tool = true;
-                    options.max_tokens = Some(if retried_length { cap * 2 } else { cap });
-                }
+                let options = recovery.options(run.mode, launching || final_goal, inspect);
                 let events = swarm::InferenceEvents {
                     pool: &run.board.pool,
                     observer: &*self.observer,
@@ -666,29 +651,20 @@ impl Agent {
                             .await;
                     reduced = Some((brief, history.len()));
                 }
-                let mut reply = match result {
-                    result if final_swarm_report => run.board.final_report(history, result)?,
-                    Err(e) if e.is::<sdk::InvalidCall>() && !retried_invalid && remaining > 1 => {
-                        retried_invalid = true;
-                        self.observer.event(
-                            who,
-                            Event::Next(
-                                "Invalid tool calls. Discarding the batch and retrying once.",
-                            ),
-                        );
-                        history.push(Message::User("[rupi] Invalid tool call. No tool from that reply ran. Retry with valid JSON object arguments and unique call IDs.".into()));
+                let result = if final_swarm_report {
+                    Ok(run.board.final_report(history, result)?)
+                } else {
+                    result
+                };
+                let mut reply = match recovery.accept(result, inspect, remaining)? {
+                    recovery::Decision::Ready(reply) => reply,
+                    recovery::Decision::Retry { notice, prompt } => {
+                        self.observer.event(who, Event::Next(&notice));
+                        history.push(Message::User(prompt.into()));
                         continue;
                     }
-                    Err(e)
-                        if inspect
-                            && e.is::<http::OutputLimit>()
-                            && (retried_length || remaining == 3) =>
-                    {
-                        // File names and the user's request still give the lead
-                        // enough context to assign an investigation to workers.
+                    recovery::Decision::Delegate => {
                         inspecting = false;
-                        retried_length = false;
-                        retried_invalid = false;
                         self.observer.event(
                             who,
                             Event::Next(
@@ -698,37 +674,7 @@ impl Agent {
                         history.push(Message::User(LAUNCH.into()));
                         continue;
                     }
-                    Err(e)
-                        if e.is::<http::OutputLimit>()
-                            && !retried_length
-                            && step + 1 < self.max_steps =>
-                    {
-                        retried_length = true;
-                        // On profiles that support it, leave the retry's budget
-                        // for a complete call instead of another long preamble.
-                        prefer_direct = true;
-                        self.observer.event(who,Event::Next("Output limit reached. Discarding incomplete calls and retrying once with a smaller step."));
-                        history.push(Message::User("[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.".into()));
-                        continue;
-                    }
-                    other => other?,
                 };
-                if reply.calls.is_empty() && reply.text.trim().is_empty() {
-                    prefer_direct = !reply.reasoning.trim().is_empty();
-                    let problem = if prefer_direct {
-                        "Model returned only reasoning, with no answer or tool call."
-                    } else {
-                        "Empty response from model."
-                    };
-                    ensure!(!retried_invalid && remaining > 1, "{problem}");
-                    retried_invalid = true;
-                    self.observer
-                        .event(who, Event::Next(&format!("{problem} Retrying once.")));
-                    history.push(Message::User("[rupi] Your response was empty. Return a concrete tool call or a brief final report.".into()));
-                    continue;
-                }
-                retried_invalid = false;
-                retried_length = false;
                 for call in &mut reply.calls {
                     tools::normalize_inspection_keys(call);
                     normalize_assignment(call);
