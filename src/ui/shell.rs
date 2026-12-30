@@ -2,7 +2,6 @@
 //! independent of the agent job, its event channel and its permissions.
 use super::*;
 use futures_util::{FutureExt, future::Shared};
-use std::sync::OnceLock;
 use tokio::sync::oneshot;
 
 /// Capture the commands that preceded a prompt at submission time, even
@@ -34,21 +33,17 @@ impl Staged {
 
 pub(super) struct Running {
     task: JoinHandle<Result<String>>,
-    control: Arc<OnceLock<tools::ShellControl>>,
+    control: tools::ShellControl,
     pub private: bool,
 }
 
 impl Running {
     pub fn control(&self) -> Option<&tools::ShellControl> {
-        self.control.get().filter(|s| s.active())
+        self.control.active().then_some(&self.control)
     }
 
     pub fn stop(&self) {
-        if let Some(control) = self.control.get() {
-            control.cancel();
-        } else {
-            self.task.abort();
-        }
+        self.control.cancel();
     }
 }
 
@@ -79,7 +74,14 @@ impl Ui {
             self.hint = "Your command is still running · Esc stops it · draft kept".into();
             return;
         }
-        let workspace = self.settings.workspace.clone();
+        let workspace = &self.settings.workspace;
+        let (control, run) = match workspace.prepare_bash(&command) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.hint = format!("{error:#}");
+                return;
+            }
+        };
         let scope = if workspace.shell_sandbox() {
             "sandbox"
         } else {
@@ -101,14 +103,8 @@ impl Ui {
             "share with next message"
         };
         self.note(format!("  {draft}  · {scope} · {visibility}"), LILAC);
-        let control = Arc::new(OnceLock::new());
-        let started = control.clone();
         let task = tokio::spawn(async move {
-            let result = workspace
-                .run_bash(&command, |handle| {
-                    let _ = started.set(handle);
-                })
-                .await;
+            let result = run.await;
             if let Some(tx) = shared {
                 let (status, output) = match &result {
                     Ok(output) => ("exit 0", output.clone()),
@@ -165,6 +161,31 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_commands_can_be_retimed_and_stopped_before_launch() -> Result<()> {
+        let (_dir, mut ui, _model) = testing::project()?;
+        ui.settings.workspace.set_shell_sandbox(false);
+        for prefix in ["!", "!!"] {
+            enter(&mut ui, &format!("{prefix}touch should-not-run"));
+            // Current-thread runtime, no yield between Enter and control.
+            ui.bash_command("/timeout", "you 45");
+            assert_eq!(ui.hint, "you · 45s left");
+            assert_eq!(ui.shells().next().unwrap().1.remaining_seconds(), 45);
+            ui.bash_command("/kill", "you");
+            assert_eq!(ui.hint, "Stopping your command");
+            finish(&mut ui).await;
+            assert!(!ui.settings.workspace.root().join("should-not-run").exists());
+            let staged = std::mem::take(&mut ui.staged).resolve().await;
+            if prefix == "!!" {
+                assert!(staged.is_empty());
+            } else {
+                assert_eq!(staged.len(), 1);
+                assert!(staged[0].contains("stopped by user before launch"));
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

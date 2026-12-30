@@ -30,6 +30,23 @@ impl Workspace {
             .await
     }
 
+    /// Prepare a caller-authorized command with the default deadline.
+    /// The control works immediately, even before the returned future runs.
+    /// Drop the future to abandon the command and its process group.
+    pub fn prepare_bash(
+        &self,
+        command: &str,
+    ) -> Result<(
+        ShellControl,
+        impl Future<Output = Result<String>> + Send + use<>,
+    )> {
+        Supervision::schedule(
+            self.clone(),
+            command.to_owned(),
+            self.bash_limits().0 as usize,
+        )
+    }
+
     /// Set the default and maximum duration in seconds for future commands,
     /// including in existing clones. None restores 120s default and 600s max.
     pub fn set_bash_timeout(&self, seconds: Option<u64>) -> Result<()> {
@@ -164,6 +181,18 @@ impl Drop for ProcessGroup {
 }
 
 impl Supervision {
+    pub(super) fn schedule(
+        workspace: Workspace,
+        command: String,
+        seconds: usize,
+    ) -> Result<(ShellControl, impl Future<Output = Result<String>> + Send)> {
+        ensure!(!command.trim().is_empty(), "expected a command");
+        let supervision = Self::new(seconds)?;
+        Ok((supervision.control.clone(), async move {
+            supervision.run(&workspace, &command, |_| {}).await
+        }))
+    }
+
     pub(super) async fn run(
         self,
         workspace: &Workspace,

@@ -190,8 +190,7 @@ impl ShellJobs {
 
     /// Caller must authorize the command first, just like Workspace::execute.
     pub fn start(&self, workspace: Workspace, command: &str, seconds: usize) -> Result<String> {
-        ensure!(!command.trim().is_empty(), "expected a command");
-        let supervision = shell::Supervision::new(seconds)?;
+        let (control, run) = shell::Supervision::schedule(workspace, command.to_owned(), seconds)?;
         let mut table = self.table.lock().unwrap();
         ensure!(
             table.running() < 16,
@@ -203,19 +202,14 @@ impl ShellJobs {
         }
         table.next += 1;
         let id = format!("#{}", table.next);
-        let control = supervision.control.clone();
         control.capture(table.log(&id));
         // Publish the result under the same lock used by status and delivery.
         // A running task must never keep its own job table alive.
         let owner = Arc::downgrade(&self.table);
         let job_id = id.clone();
         let wake = self.changed.clone();
-        let script = command.to_owned();
         let task = tokio::spawn(async move {
-            let result = supervision
-                .run(&workspace, &script, |_| {})
-                .await
-                .map_err(|e| format!("{e:#}"));
+            let result = run.await.map_err(|e| format!("{e:#}"));
             if let Some(owner) = owner.upgrade() {
                 let mut table = owner.lock().unwrap();
                 // Only finished jobs can be evicted.
