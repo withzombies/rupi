@@ -101,6 +101,10 @@ enum Record {
         steering: Vec<String>,
     },
     Complete {
+        // None identifies a legacy turn. An explicit empty list means that
+        // all extra user-role messages came from the harness.
+        #[serde(default)]
+        steering: Option<Vec<String>>,
         #[serde(default)]
         kind: AnswerKind,
         messages: Vec<Message>,
@@ -640,7 +644,13 @@ impl Journal {
         }
         vec![]
     }
-    pub fn finish(&mut self, state: &Session, answer: &str, kind: AnswerKind) -> Result<()> {
+    pub fn finish(
+        &mut self,
+        state: &Session,
+        answer: &str,
+        kind: AnswerKind,
+        steering: Vec<String>,
+    ) -> Result<()> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
@@ -653,6 +663,7 @@ impl Journal {
         let len = append(
             &mut progress.file,
             &Record::Complete {
+                steering: Some(steering),
                 kind,
                 messages: state.messages[pending.start..].to_vec(),
                 todos: state.todos.clone(),

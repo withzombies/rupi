@@ -45,6 +45,7 @@ pub(crate) fn notice(text: &str) -> Option<Notice> {
         "[Automatic follow-up for ",
         "[Swarm] ",
         "[rupi progress check]",
+        "[rupi] ",
         "[Workspace file names, for reference]",
         "Continue toward the goal. Call finish_goal ",
         "Continue coordinating. ",
@@ -56,6 +57,21 @@ pub(crate) fn notice(text: &str) -> Option<Notice> {
     } else {
         None
     }
+}
+
+/// Best effort for journals written before delivered corrections were
+/// recorded separately. Only inspect messages following the actual prompt.
+/// Use for display, never to authorize or dispatch input.
+#[cfg(feature = "cli")]
+pub fn legacy_steering(prompt: &str, messages: &[Message]) -> Vec<String> {
+    messages.iter()
+        .skip_while(|m| !matches!(m, Message::User(text) | Message::UserImages { text, .. } if text == prompt))
+        .skip(1)
+        .filter_map(|m| match m {
+            Message::User(s) if notice(s).is_none() => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Build a local, text-only summary. The byte budget is shared between

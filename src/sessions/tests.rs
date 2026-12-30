@@ -56,7 +56,7 @@ fn resume_keeps_last_chosen_model_in_one_journal() -> Result<()> {
     next.label = "local/new".into();
     for model in [target(), next.clone()] {
         log.begin(&model, "prompt", Mode::Chat, 0, &state)?;
-        log.finish(&state, "ok", AnswerKind::Reply)?;
+        log.finish(&state, "ok", AnswerKind::Reply, vec![])?;
     }
     log.save_queue(Some(vec![("later".into(), Mode::Chat)]))?;
     let entries = log.list()?;
@@ -73,7 +73,7 @@ fn unfinished_first_record_cannot_hide_a_resumable_session() -> Result<()> {
     let mut log = store(temp.path());
     let state = Session::default();
     log.begin(&target(), "valid", Mode::Chat, 0, &state)?;
-    log.finish(&state, "ok", AnswerKind::Reply)?;
+    log.finish(&state, "ok", AnswerKind::Reply, vec![])?;
     let id = log.id().unwrap().to_owned();
     log.reset();
     log.begin(&target(), "partial", Mode::Chat, 0, &state)?;
@@ -124,7 +124,7 @@ fn interrupted_swarm_has_the_same_bounded_history_live_and_after_another_turn() 
         text: "done".into(),
         ..Default::default()
     }));
-    log.finish(&state, "done", AnswerKind::Reply)?;
+    log.finish(&state, "done", AnswerKind::Reply, vec![])?;
     let saved = log.load("latest")?;
     assert_eq!(saved.turns[0].actions.len(), RECENT_ACTIONS + 1);
     assert_eq!(
@@ -174,7 +174,7 @@ fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
         to: Some("lead".into()),
         message: "ok".into(),
     });
-    log.finish(&state, "done", AnswerKind::Reply)?;
+    log.finish(&state, "done", AnswerKind::Reply, vec![])?;
     let id = log.list()?.remove(0).id;
     let path = temp.path().join("logs").join(format!("{id}.jsonl"));
     let bytes = std::fs::read_to_string(&path)?;
@@ -197,7 +197,7 @@ fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
         text: "yes".into(),
         ..Default::default()
     }));
-    other.finish(&state, "yes", AnswerKind::Reply)?;
+    other.finish(&state, "yes", AnswerKind::Reply, vec![])?;
     let saved = log.load(&id)?;
     assert_eq!(saved.state.messages.len(), 6);
     assert_eq!(saved.state.posts.len(), 1);
@@ -224,9 +224,9 @@ fn prompt_recall_budgets_the_prompt_independently_of_waiting_turns() -> Result<(
         &state,
         Some(vec![(long.clone(), Mode::Chat)]),
     )?;
-    log.finish(&state, "ok", AnswerKind::Reply)?;
+    log.finish(&state, "ok", AnswerKind::Reply, vec![])?;
     log.begin(&target(), &long, Mode::Chat, 0, &state)?;
-    log.finish(&state, "done", AnswerKind::Reply)?;
+    log.finish(&state, "done", AnswerKind::Reply, vec![])?;
     assert_eq!(log.prompts()?, ["short prompt"]);
     Ok(())
 }
@@ -240,7 +240,7 @@ fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Re
     writer.begin(&target(), "work", Mode::Chat, 0, &state)?;
     other.resume(other.load("latest")?);
     assert!(other.save_queue(None).is_err());
-    writer.finish(&state, "done", AnswerKind::Reply)?;
+    writer.finish(&state, "done", AnswerKind::Reply, vec![])?;
     assert!(other.save_queue(None).is_err());
     let id = writer.id().unwrap().to_owned();
     let mut file = writer.open(&id, true)?;
@@ -267,7 +267,7 @@ fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
     assert!(entry.turns[0].answer.is_none());
     b.resume(entry);
     assert!(b.begin(&target(), "busy", Mode::Chat, 0, &state).is_err());
-    a.finish(&state, "finished", AnswerKind::Reply)?;
+    a.finish(&state, "finished", AnswerKind::Reply, vec![])?;
     assert!(b.begin(&target(), "stale", Mode::Chat, 0, &state).is_err());
     a.begin(&target(), "interrupted", Mode::Chat, 0, &state)?;
     drop(a);
@@ -282,7 +282,7 @@ fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
     assert_eq!(saved.turns[1].prompt, "interrupted");
     b.resume(saved);
     b.begin(&target(), "recovered", Mode::Chat, 0, &state)?;
-    b.finish(&state, "done", AnswerKind::Reply)?;
+    b.finish(&state, "done", AnswerKind::Reply, vec![])?;
     assert_eq!(b.load(&id)?.turns.len(), 3);
     b.reset();
     b.begin(&target(), "new conversation", Mode::Chat, 0, &state)?;

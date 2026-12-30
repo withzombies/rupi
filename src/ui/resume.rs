@@ -67,10 +67,10 @@ impl Ui {
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);
+                for message in &t.steering {
+                    self.note(format!("› {message}"), MINT);
+                }
                 if t.answer.is_none() {
-                    for message in &t.steering {
-                        self.note(format!("› {message}"), MINT);
-                    }
                     for action in &t.actions {
                         self.note(format!("  · {action}"), GOLD)
                     }
@@ -128,13 +128,16 @@ impl Ui {
         Ok(())
     }
 
-    pub(super) fn log_interruption(&mut self) {
-        let steering: Vec<_> = self
-            .queue
+    fn delivered_input(&mut self) -> Vec<String> {
+        self.queue
             .take_delivered()
             .into_iter()
             .map(|draft| self.pastes.expand(&draft))
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn log_interruption(&mut self) {
+        let steering = self.delivered_input();
         let mut actions = vec![];
         if let Some(log) = &mut self.journal {
             let result = log.interrupted_input(&steering);
@@ -150,10 +153,9 @@ impl Ui {
         let Some(answer) = answer else {
             return self.log_interruption();
         };
-        // The committed transcript already includes these messages.
-        self.queue.take_delivered();
+        let steering = self.delivered_input();
         if let Some(log) = &mut self.journal
-            && let Err(err) = log.finish(&self.session, answer, kind)
+            && let Err(err) = log.finish(&self.session, answer, kind, steering)
         {
             self.queue.pause();
             self.note(

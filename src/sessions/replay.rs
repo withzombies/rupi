@@ -47,6 +47,7 @@ impl Replay {
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
             Record::Action { summary } => self.open_turn()?.actions.push(summary),
             Record::Complete {
+                steering,
                 kind,
                 messages,
                 todos,
@@ -54,6 +55,10 @@ impl Replay {
                 answer,
             } => {
                 let t = self.open_turn()?;
+                // The transcript already contains these messages. Preserve
+                // authorship for the user interface without replaying twice.
+                t.steering =
+                    steering.unwrap_or_else(|| rupi::legacy_steering(&t.prompt, &messages));
                 t.kind = kind.checked(t.mode, &answer);
                 let images = t.images;
                 t.answer = Some(answer);

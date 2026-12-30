@@ -5,6 +5,8 @@ mod agent;
 mod context;
 #[cfg(feature = "coding")]
 pub use context::compact_history;
+#[cfg(feature = "cli")]
+pub use context::legacy_steering;
 pub mod discovery;
 pub mod http;
 pub mod sdk;

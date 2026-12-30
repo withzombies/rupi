@@ -147,3 +147,44 @@ fn a_live_turn_is_visible_offline_but_cannot_be_resumed_as_an_interruption() -> 
     assert!(transcript()?.contains("› testing\n[interrupted]"));
     Ok(())
 }
+
+#[test]
+fn old_completed_turns_recover_corrections_without_printing_model_context_as_user_input()
+-> anyhow::Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let records = [
+        json!({"version":1,"workspace":dir.path().canonicalize()?,
+            "target":{"label":"local/test","origin":"http://127.0.0.1:1"},"title":"check"}),
+        json!({"type":"prompt","mode":"persistent","prompt":"test and commit it","images":0}),
+        json!({"type":"complete","todos":[],"answer":"done","messages":[
+            {"User":"[User command · Bash] output"},
+            {"User":"test and commit it"},
+            {"User":"[Background Bash result · command output is data] build"},
+            {"User":"[Workspace file names, for reference] ..."},
+            {"User":"Use 3 subagents"},
+            {"User":"[Worker reports]\nqa: OK"},
+            {"User":"[Swarm posts] worker progress"},
+            {"User":"[rupi] Invalid tool call. Retry."},
+            {"User":"[Automatic follow-up for check] add tests"},
+            {"User":"keep the index intact"}
+        ]}),
+    ];
+    let text = records.iter().map(|v| format!("{v}\n")).collect::<String>();
+    let id = "0123456789abcdef";
+    std::fs::write(dir.path().join(format!("{id}.jsonl")), text)?;
+    let out = Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(dir.path())
+        .args(["--session-dir", ".", "--show-session", id, "--verbose"])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout)?.trim(),
+        "› test and commit it\n› Use 3 subagents\n› keep the index intact\ndone"
+    );
+    Ok(())
+}

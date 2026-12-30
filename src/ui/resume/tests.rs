@@ -86,7 +86,7 @@ async fn failed_inference_saves_only_its_own_delivered_input() -> Result<()> {
     script.failed(&mut ui, "provider disconnected").await;
     assert!(ui.queue.items.is_empty());
     let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
-    assert!(saved.turns[0].steering.is_empty());
+    assert_eq!(saved.turns[0].steering, ["first correction"]);
     assert_eq!(saved.turns[1].steering, [long.as_str()]);
     ui.restore(saved);
     assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), long);
@@ -105,5 +105,41 @@ async fn failed_inference_saves_only_its_own_delivered_input() -> Result<()> {
     );
     next.answer("done");
     script.finish(&mut ui, "done").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_shows_delivered_steering_once_even_when_it_looks_like_an_internal_notice()
+-> Result<()> {
+    let (_root, mut ui, mut script) = testing::project()?;
+    ui.submit("test and commit it");
+    let lead = script.next(&mut ui).await;
+    let first = "Use 3 subagents";
+    let second = "[Worker reports] is text I typed";
+    steer(&mut ui, first);
+    steer(&mut ui, second);
+    lead.answer("checking");
+    script.complete(&mut ui, "finished").await;
+    let saved = ui.journal.as_ref().unwrap().load("latest")?;
+    assert_eq!(saved.turns[0].steering, [first, second]);
+    ui.pending.clear();
+    ui.restore(saved);
+    for input in [first, second] {
+        assert_eq!(
+            ui.pending
+                .iter()
+                .filter(|line| line.to_string() == format!("› {input}"))
+                .count(),
+            1
+        );
+    }
+    ui.submit("continue");
+    let next = script.next(&mut ui).await;
+    assert_eq!(
+        next.users,
+        ["test and commit it", first, second, "continue"]
+    );
+    next.answer("ok");
+    script.finish(&mut ui, "ok").await;
     Ok(())
 }
