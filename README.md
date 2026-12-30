@@ -299,15 +299,9 @@ The coding tools use Pi-style `read`, `bash`, `edit`, `write`, `grep`, `find` an
 
 For a focused red–green cycle, see the [test-driven development guide](docs/testing.md). It maps behaviors to test commands and shows how to drive a real agent turn with an in-memory model.
 
-Run the full local checks across the CLI, SDK and coding features.
+Run `scripts/check` to check formatting, run Clippy with warnings as errors, and test the CLI, the SDK without default features, and the SDK with only the coding feature.
 
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-cargo test --locked --no-default-features --all-targets
-cargo test --locked --no-default-features --features coding --all-targets
-```
+With `cargo-llvm-cov` and the Rust `llvm-tools-preview` component installed, `scripts/check --coverage` also reports uncovered production lines for the default build.
 
 Tests use local HTTP fixtures, scripted models, temporary workspaces and real sandboxed commands. No provider credentials are required.
 

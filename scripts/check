@@ -1,0 +1,31 @@
+#!/bin/sh
+# Local checks use the lockfile, temporary projects and loopback providers.
+set -eu
+cd "$(dirname "$0")/.."
+
+coverage=false
+if [ "$#" -eq 1 ] && [ "$1" = "--coverage" ]; then
+    coverage=true
+elif [ "$#" -gt 0 ]; then
+    echo 'Usage: scripts/check [--coverage]' >&2
+    exit 2
+fi
+
+check_features() {
+    profile=$1
+    shift
+    echo "Checking $profile"
+    cargo clippy --locked --all-targets "$@" -- -D warnings
+    if [ "$profile" = CLI ] && [ "$coverage" = true ]; then
+        cargo llvm-cov --locked --all-targets --show-missing-lines \
+            --ignore-filename-regex '(^|/)(tests|examples)/|/(tests|testing)\.rs$'
+    else
+        cargo test --locked --all-targets "$@"
+    fi
+    cargo test --locked --doc "$@"
+}
+
+cargo fmt --all --check
+check_features CLI
+check_features SDK --no-default-features
+check_features coding --no-default-features --features coding

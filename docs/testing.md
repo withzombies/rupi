@@ -16,11 +16,15 @@ Run these filters from the repository root. They use no live model or provider c
 | Does implementation wait for explicit approval? | `cargo test --locked --bin rupi ui::plan` | [Plan decisions](../src/ui/plan.rs) and [end-to-end turns](../src/ui/plan/tests.rs) |
 | Does a correction pause the right turns? | `cargo test --locked --bin rupi queue::schedule` | [Scheduling](../src/ui/queue/schedule.rs) |
 | What does the agent actually see after Enter and Tab? | `cargo test --locked --bin rupi enter_and_tab_run` | [Keyboard and journal](../src/ui/queue/tests.rs) |
+| Which part of a request took the time? | `cargo test --locked --bin rupi ui::updates::tests::usage` | [Request timing in /usage](../src/ui/updates/tests.rs) |
+| How do unobserved or ignored paths affect a shell recap? | `cargo test --locked --bin rupi changes::tests` | [Workspace snapshots](../src/changes.rs) |
+| When does resume suggest compaction? | `cargo test --locked --bin rupi tool_heavy_resume` | [Restoring a session](../src/ui/resume/tests.rs) |
 | Can a malformed answer consume the final step? | `cargo test --locked --lib agent::recovery` | [Recovery](../src/agent/recovery.rs) |
 | Can compaction be undone after another turn? | `cargo test --locked --bin rupi ui::context` | [Excerpts](../src/context.rs) and [terminal history](../src/ui/context.rs) |
 | What survives a rejected context? | `cargo test --locked overflow` | [Reduced context](../src/agent/overflow.rs) and [HTTP replay](../tests/http/recovery.rs) |
 | Should a provider request retry? | `cargo test --locked --lib http::retry` | [Backoff and hints](../src/http/retry.rs) |
 | Can a worker write after a denial? | `cargo test --locked --test agent approvals` | [Approvals](../tests/agent/approvals.rs) |
+| Does a background command report completion exactly once? | `cargo test --locked --test agent background::` | [Job notifications and logs](../tests/agent/background.rs) |
 | Which queue and messages survive restart? | `cargo test --locked --bin rupi sessions::` | [Replay](../src/sessions/replay.rs) and [journal I/O](../src/sessions.rs) |
 | Which failures affect the exit code? | `cargo test --locked --bin rupi outcomes::` | [CLI outcomes](../src/outcomes.rs) |
 | How are multiple replacements applied? | `cargo test --locked --lib tools::edit` | [Edit planning](../src/tools/edit.rs) |
@@ -36,6 +40,8 @@ The [interactive fixture](../src/ui/testing.rs) keeps the actual key handler, ag
 2. Submit the first prompt and await `model.next(&mut ui)`. The request is now pending. Send real key events while holding the reply.
 3. Answer that request. Check the user messages on the next request, including which queued prompts are still absent.
 4. Use `model.complete(&mut ui, "answer").await` to finish just one turn, including when a follow-up is queued. For approvals and questions, wait on `model.prompt(&mut ui).await`. The fixture bounds each wait and drives the same updates as the terminal. Finally, reload the journal and check the saved turns.
+
+For agent tests that can answer a request immediately, use [`respond`](../tests/agent/main.rs) with a closure that checks the request and returns the next reply. Implement `Model` directly for a provider that needs to pause or coordinate with another task.
 
 Use a paused Tokio clock for elapsed-time decisions. Keep process supervision tests on real shells in temporary workspaces. For request encoding and stream handling, the [HTTP fixture](../tests/http/fixture.rs) records the actual headers and JSON received over loopback.
 

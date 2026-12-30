@@ -94,7 +94,10 @@ impl Agent {
         if has("write") {
             lines.push("Inspect first. Prefer write for new files and edit for changes.".into());
             if run.lead() {
-                lines.push("Check build files, tests, AGENTS.md and README.md for moved or renamed code.".into());
+                lines.push(
+                    "Check build files, tests, AGENTS.md and README.md for moved or renamed code."
+                        .into(),
+                );
             }
         } else if has("read") && !stage.launching() {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
