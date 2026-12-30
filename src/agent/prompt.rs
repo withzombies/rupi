@@ -118,21 +118,21 @@ impl Agent {
             "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate, verify the original request and check for regressions. Use subagent only for unfinished worker tasks.".into()
         } else if run.mode.is_swarm() {
             let more = if has("subagent") && run.mode.is_persistent() && run.board.pool.has_idle() {
-                " Before waiting again, give idle workers any ready independent follow-ups via subagent. Reuse the worker who found a gap to fix it when permitted. Keep active files with their owners. Wait only on a real dependency."
+                " Before waiting again, give idle workers independent follow-ups via subagent. Let workers fix gaps they found when permitted. Keep active files with their owners."
             } else if has("subagent") && run.mode.is_persistent() {
-                " Give free workers new independent tasks as reports arrive. Reuse idle names for related work."
+                " Assign independent tasks via subagent as reports arrive. Reuse idle names."
             } else if has("subagent") {
-                " Reuse idle names via subagent only for unfinished work."
+                " Reuse idle names via subagent for unfinished work."
             } else {
                 " Team at capacity."
             };
             let wait = if run.mode.is_persistent() {
-                "Do useful independent work first, such as investigating a separate risk or preparing integration checks. When only a worker dependency remains, wait with board(wait=120). Use sleep for external events."
+                "Do independent work first. Use board(wait=120) for worker dependencies and sleep for external events."
             } else {
-                "When only a worker dependency remains, wait with board(wait=120). Avoid sleep and polling."
+                "Use board(wait=120) for dependencies. Avoid sleep and polling."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Use post to settle decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. {wait} Integrate, verify and check for regressions.{more}"
+                "You are rupi, the swarm lead. Coordinate via post. Do your assigned work yourself. Avoid overlap. {wait} Integrate and check for regressions.{more}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
@@ -155,7 +155,7 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Read the target and nearest test. For fixes, reproduce the bug and keep the regression in the project test suite. Use edit for changes, write for new files. Verify.".into());
+            lines.push("Read the target and nearest test. Reproduce bugs. Keep regressions in the project test suite. Use edit for changes, write for new files. Verify.".into());
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."

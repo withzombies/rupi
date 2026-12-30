@@ -104,7 +104,8 @@ async fn plan_and_goal_have_one_last_step_to_report_what_they_actually_checked()
     Ok(())
 }
 
-struct CheckPrompt;
+#[derive(Default)]
+struct CheckPrompt(tokio::sync::Notify);
 #[async_trait::async_trait]
 impl Model for CheckPrompt {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
@@ -139,6 +140,13 @@ impl Model for CheckPrompt {
                 "subagent",
                 json!({"tasks":[{"name":"dev","task":"check"},{"name":"qa","task":"test"}]}),
             ));
+        }
+        // The lead's longest regular swarm prompt requires an active worker
+        // and a free slot. Keep one worker live until the lead sees that step.
+        if r.agent == "dev" {
+            tokio::time::timeout(std::time::Duration::from_secs(4), self.0.notified()).await?;
+        } else if r.agent == "lead" && has("board") {
+            self.0.notify_one();
         }
         if r.agent != "lead" {
             assert!(sys.contains(r.agent) && sys.contains("peers"));
@@ -179,10 +187,10 @@ impl Model for CheckPrompt {
 async fn short_prompt_tracks_role_mode_and_enabled_tools() {
     let d = tempfile::tempdir().unwrap();
     let mut a = agent(&d);
-    a.model = Arc::new(CheckPrompt);
     a.instructions = "TEST INSTRUCTIONS".into();
     for mode in [Mode::Chat, Mode::Swarm, Mode::Plan, Mode::Goal] {
         for access in [Access::All, Access::Write, Access::Read] {
+            a.model = Arc::new(CheckPrompt::default());
             a.access = access;
             a.run(&mut Session::default(), "test", mode).await.unwrap();
         }
