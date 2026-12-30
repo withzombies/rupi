@@ -979,6 +979,44 @@ mod live_tests {
         assert!(!render(&mut u, 40, 24).contains("Roster"));
     }
     #[tokio::test]
+    async fn permissions_cannot_unlock_a_running_plan_and_preserve_other_modes() {
+        let mut u = ui();
+        u.submit("/plan");
+        u.active = u.mode;
+        assert_eq!(u.active, Mode::Plan);
+        u.job = Some(tokio::spawn(std::future::pending()));
+        let (tx, rx) = tokio::sync::watch::channel(Access::Ask);
+        u.commands.control = Some(tx);
+        for c in "/yolo".chars() {
+            u.key(KeyEvent::new(K::Char(c), Mod::NONE));
+        }
+        u.key(KeyEvent::new(K::Enter, Mod::NONE));
+        assert_eq!(*rx.borrow(), Access::Ask);
+        assert_eq!(u.settings.access, Access::Ask);
+        assert!(render(&mut u, 40, 18).contains("plan"));
+        u.cancel();
+
+        u.submit("/auto");
+        assert_eq!((u.mode, u.settings.access), (Mode::Chat, Access::Write));
+        for (command, mode) in [
+            ("/persistent", Mode::Persistent),
+            ("/goal", Mode::Goal),
+            ("/swarm", Mode::Swarm),
+        ] {
+            u.submit(command);
+            for (permission, access) in [("/yolo", Access::All), ("/auto", Access::Write)] {
+                u.submit(permission);
+                assert_eq!((u.mode, u.settings.access), (mode, access));
+                let line = render(&mut u, 40, 18);
+                assert!(
+                    line.contains(&command[1..]) && line.contains(&permission[1..]),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn live_commands_even_during_approval() {
         let mut u = ui();
         u.job = Some(tokio::spawn(std::future::pending()));
