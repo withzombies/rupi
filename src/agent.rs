@@ -497,7 +497,7 @@ impl Agent {
                 } else {
                     None
                 };
-                let reply = match sdk::infer(
+                let mut reply = match sdk::infer(
                     &*self.model,
                     &events,
                     who,
@@ -544,6 +544,9 @@ impl Agent {
                 }
                 retried_invalid = false;
                 retried_length = false;
+                for call in &mut reply.calls {
+                    tools::normalize_inspection_keys(call);
+                }
                 // A failed inference is not the inspection round. Retry with
                 // read tools still available before switching to delegation.
                 inspecting = false;

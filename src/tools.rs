@@ -76,6 +76,29 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
     ));
     tools
 }
+// Some local models emit e.g. " offset", silently restarting a read at
+// line one. Only clean unambiguous inspection keys. Never touch literal
+// values, mutation arguments, or user-defined SDK tools.
+pub(crate) fn normalize_inspection_keys(call: &mut crate::Call) {
+    if !matches!(call.name.as_str(), "read" | "grep" | "find" | "ls") {
+        return;
+    }
+    let Some(args) = call.args.as_object_mut() else {
+        return;
+    };
+    if args.keys().all(|key| key.trim() == key) {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if args.keys().any(|key| !seen.insert(key.trim())) {
+        return;
+    }
+    *args = std::mem::take(args)
+        .into_iter()
+        .map(|(k, v)| (k.trim().to_owned(), v))
+        .collect();
+}
+
 pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .with_context(|| format!("expected string {k}"))

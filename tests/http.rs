@@ -710,6 +710,47 @@ async fn non_object_arguments_are_rejected_in_both_dialects() {
 }
 
 #[tokio::test]
+async fn padded_read_keys_work_without_changing_literals_or_mutation_arguments() {
+    let requests = json!([
+        {"id":"a","function":{"name":"read","arguments":{"path":" sample "," offset":2,"limit":1}}},
+        {"id":"b","function":{"name":"read","arguments":{" path":" sample ","offset":3,"limit ":1}}},
+        {"id":"c","function":{"name":"write","arguments":{" path":"unintended","content":"no"}}},
+        {"id":"d","function":{"name":"read","arguments":{" path":"other","path ":" sample "}}}
+    ]);
+    let (url, server) = server(vec![
+        json!({"choices":[{"message":{"tool_calls":requests}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"done"}}]}).to_string(),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join(" sample "), "first\nsecond\nthird\nfourth").unwrap();
+    let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let mut agent = Agent::new(
+        Arc::new(ep.model("test")),
+        tools::Workspace::new(temp.path()).unwrap(),
+    );
+    agent.access = Access::Write;
+    let mut session = Session::default();
+    agent
+        .run(&mut session, "inspect", Mode::Chat)
+        .await
+        .unwrap();
+    let Message::Results(results) = &session.messages[2] else {
+        panic!()
+    };
+    assert_eq!(results[0].content, "second\n[continue with offset=3]");
+    assert_eq!(results[1].content, "third\n[continue with offset=4]");
+    assert!(results[2].error);
+    assert!(results[3].error && results[3].content.contains("expected string path"));
+    assert!(!temp.path().join("unintended").exists());
+    let next = server.join().unwrap();
+    let args = &next[1].1["messages"][2]["tool_calls"][0]["function"]["arguments"];
+    assert_eq!(
+        serde_json::from_str::<Value>(args.as_str().unwrap()).unwrap(),
+        json!({"path":" sample ","offset":2,"limit":1})
+    );
+}
+
+#[tokio::test]
 async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
     let (url, server) = server(vec![
         json!({"choices":[{"message":{"content":"checked"}}]}).to_string(),
