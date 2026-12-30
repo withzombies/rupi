@@ -226,6 +226,11 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     let area = block.inner(body);
     f.render_widget(block, body);
     let running = ui.shells().min_by_key(|(_, shell)| shell.remaining());
+    let slowest = ui
+        .members
+        .iter()
+        .filter_map(|(name, m)| Some((name, m.request?, m.slow_request()?)))
+        .min_by_key(|(_, started, _)| *started);
     if ui.busy() {
         let [top, bottom] = Layout::vertical([Length(1), Min(0)]).areas(area);
         let elapsed = ui.meter.time();
@@ -251,11 +256,6 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
             }
         }
         let mut text = vec![format!(" {spin} ").fg(MINT)];
-        let slowest = ui
-            .members
-            .iter()
-            .filter_map(|(name, m)| Some((name, m.request?, m.slow_request()?)))
-            .min_by_key(|(_, started, _)| *started);
         if let Some((name, shell)) = running {
             text.push(
                 format!(
@@ -330,6 +330,8 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
             Line::from(ui.hint.clone()).fg(GOLD)
         } else if running.is_some() {
             Line::from(" /kill [name] · /timeout name N · a agents").fg(GOLD)
+        } else if ui.busy() && slowest.is_some() {
+            Line::from(" /retry [name] · a agents · Esc stop").fg(GOLD)
         } else if narrow {
             Line::from(if ui.busy() {
                 " a agents · b board · t tasks · Esc stop"
@@ -408,6 +410,10 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("Board z / o / c", "Zoom message, open worker, copy post"),
     ("/stop", "Cancel a run, keeping completed edits"),
+    (
+        "/retry [name]",
+        "Discard one unfinished model reply and retry with current settings",
+    ),
     (
         "/kill [name]",
         "Stop one bash command and let the agent continue",
@@ -970,7 +976,10 @@ pub(super) mod tests {
         u.update("docs".into(), Update::Start("review docs".into()));
         u.update(
             "docs".into(),
-            Update::Inference(tokio::time::Instant::now()),
+            Update::Inference(
+                tokio::time::Instant::now(),
+                tokio::sync::oneshot::channel().0,
+            ),
         );
         assert!(!render(&mut u, 40, 5).contains("waiting"));
         tokio::time::advance(Duration::from_secs(74)).await;

@@ -48,6 +48,8 @@ If an update arrives while a worker uses its last step to report, the lead gets 
 
 Press **b** while working or enter `/board`. On a narrow terminal, the roster, posts and selected message stack vertically. Press **z** to give the message the whole panel.
 
+If one worker stalls in inference, check its activity with **a**. `/retry NAME` drops that pending model response and resends the same conversation and tool definitions. The automatic NemoChonk profile requests a direct answer for that attempt. A partial file write cannot run. New posts still arrive between steps. Use `/kill NAME` for a running Bash command.
+
 | Key | Action |
 | --- | --- |
 | 1 / 2 / 3 | Focus the roster, posts or details |

@@ -56,6 +56,7 @@ enum Panel {
 struct Member {
     lines: Vec<Line<'static>>,
     request: Option<tokio::time::Instant>,
+    retry: Option<tokio::sync::oneshot::Sender<()>>,
     partial: String,
     last_tool: String,
     shell: Option<tools::ShellControl>,
@@ -120,6 +121,7 @@ struct Ui {
     clipboard: clipboard::Clipboard,
     last_answer: String,
     partial_answer: String,
+    partial_start: usize,
     last_error: String,
     selection: Option<selection::Selection>,
     scrollback: selection::Scrollback,
@@ -170,6 +172,7 @@ impl Ui {
             clipboard: Default::default(),
             last_answer: String::new(),
             partial_answer: String::new(),
+            partial_start: 0,
             last_error: String::new(),
             selection: None,
             scrollback: Default::default(),
@@ -343,14 +346,21 @@ impl Ui {
         self.finish_partial(&who);
         let m = self.members.entry(who.clone()).or_default();
         match u {
-            Update::Inference(started) => {
+            Update::Inference(started, retry) => {
                 // A discarded reply can stream data without a final usage event.
+                if lead {
+                    if m.request.is_some() {
+                        self.partial_answer.truncate(self.partial_start);
+                    }
+                    self.partial_start = self.partial_answer.len();
+                }
                 if m.estimate > 0 {
                     self.meter.tokens += m.estimate.div_ceil(4) as u64;
                     self.meter.estimated = true;
                     m.estimate = 0;
                 }
                 m.request = Some(started);
+                m.retry = Some(retry);
                 m.state = "working".into();
                 m.done = false;
             }
@@ -473,6 +483,7 @@ impl Ui {
             }
             Update::Usage(tokens, bytes) => {
                 m.request = None;
+                m.retry = None;
                 self.meter.estimated |= tokens.is_none();
                 self.meter.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
                 m.estimate = 0;
@@ -510,6 +521,7 @@ impl Ui {
                 self.meter.finish();
                 for m in self.members.values_mut() {
                     m.shell = None;
+                    m.retry = None;
                     if !m.done {
                         m.state = if result.is_err() { "stopped" } else { "done" }.into()
                     }
@@ -544,6 +556,7 @@ impl Ui {
             for m in self.members.values_mut().filter(|m| !m.done) {
                 m.done = true;
                 m.shell = None;
+                m.retry = None;
                 m.state = "cancelled".into()
             }
             self.open(Panel::None);
@@ -691,6 +704,7 @@ impl Ui {
                 }
             }
             "/timeout" | "/kill" => self.bash_command(cmd, arg),
+            "/retry" => self.note("No model request in progress", GOLD),
             "/limits" | "/tokens" | "/effort" => self.model_command(cmd, arg),
             "/vision" => {
                 if let Some(c) = &mut self.choice {

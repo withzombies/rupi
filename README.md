@@ -75,6 +75,8 @@ Use `--access read|ask|auto|yolo` at startup. `/sandbox` shows the current grant
 
 **A build taking too long?** The footer shows the latest output and remaining time. `/timeout` lists running commands. `/timeout lead 300` gives the lead's current command five more minutes from now. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
 
+**A model stuck thinking?** Use `/retry` for a single outstanding model request or `/retry tests` to restart just that worker's current request. Use `lead` or `review` for the coordinator or persistent reviewer. Rupi discards the unfinished reply and uses the latest token and effort settings. Completed tool calls stay in the conversation and other agents continue. The provider may still bill for the discarded response.
+
 ## Connect a model
 
 Model IDs and capabilities come from **HTTP responses only**. Rupi doesn't inspect model files, environment variables, hardware, caches or running processes to discover models. With no endpoint flags, it queries the three local ports below concurrently.

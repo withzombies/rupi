@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::Style,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 type Entry = (&'static str, &'static str);
 const ALWAYS: &[Entry] = &[
@@ -19,6 +19,7 @@ const ALWAYS: &[Entry] = &[
     ("/stop", "Stop this turn"),
     ("/timeout", "Bash limits or timer"),
     ("/kill", "Stop a bash command"),
+    ("/retry", "Restart one model request"),
     ("/todo", "Task progress"),
     ("/effort", "Model reasoning level"),
     ("/limits", "See token limits"),
@@ -88,15 +89,40 @@ struct LiveModel {
 #[async_trait::async_trait]
 impl Model for LiveModel {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
-        let _ = self.updates.send((
-            request.agent.into(),
-            Update::Inference(tokio::time::Instant::now()),
-        ));
-        let model = {
-            let choice = self.choice.borrow();
-            choice.endpoint.model(&choice.id)
-        };
-        model.complete(request).await
+        let mut options = request.options;
+        loop {
+            // The handle belongs to this attempt only. A late keypress must
+            // never cancel the next request or replay an executed tool.
+            let (tx, mut retry) = oneshot::channel();
+            let _ = self.updates.send((
+                request.agent.into(),
+                Update::Inference(tokio::time::Instant::now(), tx),
+            ));
+            let model = {
+                let choice = self.choice.borrow();
+                choice.endpoint.model(&choice.id)
+            };
+            tokio::select! {
+                biased;
+                Ok(()) = &mut retry => (),
+                result = model.complete(Request { options, ..request }) => {
+                    // A restart accepted while polling a completed HTTP body
+                    // must still discard that body's calls before dispatch.
+                    retry.close();
+                    if retry.try_recv().is_err() {
+                        return result;
+                    }
+                }
+            }
+            options.prefer_direct = true;
+            let _ = self.updates.send((
+                request.agent.into(),
+                Update::Note(format!(
+                    "  ↻ {} · discarded partial reply, retrying",
+                    request.agent
+                )),
+            ));
+        }
     }
 }
 
@@ -330,6 +356,28 @@ impl Ui {
             self.hint = message;
         }
     }
+    fn retry_model(&mut self, name: &str) -> Result<String> {
+        let active = self
+            .members
+            .iter()
+            .filter(|(_, m)| m.retry.as_ref().is_some_and(|tx| !tx.is_closed()))
+            .map(|(n, _)| n.clone())
+            .collect::<Vec<_>>();
+        let target = if name.is_empty() {
+            ensure!(!active.is_empty(), "No model request in progress");
+            ensure!(active.len() == 1, "Use /retry name · {}", active.join(" "));
+            &active[0]
+        } else {
+            name
+        };
+        let tx = self
+            .members
+            .get_mut(target)
+            .and_then(|m| m.retry.take())
+            .with_context(|| format!("No model request for {target}"))?;
+        ensure!(tx.send(()).is_ok(), "{target}'s request already finished");
+        Ok(format!("Retrying {target}"))
+    }
     fn live_submit(&mut self, cmd: &str) {
         match cmd.trim() {
             "/auto" | "/yolo" | "/ask" | "/read" => {
@@ -337,6 +385,11 @@ impl Ui {
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
+            s if s.split_whitespace().next() == Some("/retry") => {
+                self.hint = self
+                    .retry_model(s["/retry".len()..].trim())
+                    .unwrap_or_else(|e| e.to_string());
+            }
             s if matches!(
                 s.split_whitespace().next(),
                 Some("/limits" | "/effort" | "/tokens")
@@ -382,7 +435,7 @@ impl Ui {
     pub fn entries(&self) -> Vec<Entry> {
         let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {
-            entries.retain(|(cmd, _)| !matches!(*cmd, "/stop" | "/kill"))
+            entries.retain(|(cmd, _)| !matches!(*cmd, "/stop" | "/kill" | "/retry"))
         }
         if self.commands.swarm.is_none() {
             entries.retain(|(cmd, _)| *cmd != "/post")
@@ -522,6 +575,47 @@ fn fuzzy_and_live() {
     assert!(matches("/persistent", true).is_empty());
     assert!(matches("/tmp/image.png", false).is_empty());
     assert!(matches("/plan do something", false).is_empty());
+}
+
+#[tokio::test]
+async fn retry_targets_one_live_inference_and_ignores_stale_handles() {
+    let mut ui = view::tests::ui();
+    ui.job = Some(tokio::spawn(std::future::pending()));
+    let now = tokio::time::Instant::now();
+    let (lead, mut lead_rx) = oneshot::channel();
+    let (peer, mut peer_rx) = oneshot::channel();
+    ui.update("lead".into(), Update::Inference(now, lead));
+    ui.update("peer".into(), Update::Inference(now, peer));
+    ui.live_submit("/retry");
+    assert!(ui.hint.contains("lead peer"));
+    assert!(peer_rx.try_recv().is_err() && lead_rx.try_recv().is_err());
+    ui.live_submit("/retry peer");
+    assert!(peer_rx.try_recv().is_ok());
+    ui.live_submit("/retry peer");
+    assert!(ui.hint.contains("No model request"));
+    lead_rx.close();
+    ui.live_submit("/retry lead");
+    assert!(ui.hint.contains("finished"));
+    let (fresh, mut fresh_rx) = oneshot::channel();
+    ui.update("lead".into(), Update::Inference(now, fresh));
+    assert!(fresh_rx.try_recv().is_err());
+    ui.live_submit("/retry");
+    assert!(fresh_rx.try_recv().is_ok());
+    ui.cancel();
+}
+
+#[test]
+fn copy_buffer_excludes_discarded_text_but_keeps_the_previous_step() {
+    let mut ui = view::tests::ui();
+    let start = || Update::Inference(tokio::time::Instant::now(), oneshot::channel().0);
+    ui.update("lead".into(), start());
+    ui.update("lead".into(), Update::Text("Verified ✓\n".into(), false));
+    ui.update("lead".into(), Update::Usage(Some(2), 12));
+    ui.update("lead".into(), start());
+    ui.update("lead".into(), Update::Text("unfinished".into(), false));
+    ui.update("lead".into(), start());
+    ui.update("lead".into(), Update::Text("done".into(), false));
+    assert_eq!(ui.partial_answer, "Verified ✓\ndone");
 }
 
 #[tokio::test]
