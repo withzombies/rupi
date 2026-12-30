@@ -397,9 +397,9 @@ async fn reviewing_a_compacted_conversation_still_operates_on_the_complete_plan(
         ui.submit(&format!("/plan {}", "old history ".repeat(1000)));
         model.complete(&mut ui, &plan).await;
         key(&mut ui, K::F(2), Mod::NONE);
-        let used = ui.context.tokens;
+        let used = ui.context.tokens();
         ui.submit("/compact");
-        assert!(ui.context.tokens < used);
+        assert!(ui.context.tokens() < used);
         key(&mut ui, K::F(2), Mod::NONE);
         if !feedback.is_empty() {
             ui.paste_text(feedback);

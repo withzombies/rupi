@@ -3,7 +3,7 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(super) enum Update {
     Changes(String),
-    Context(u64, u64),
+    Context(context::HistorySize, u64),
     Inference(Instant, oneshot::Sender<()>),
     Lead(LeadInput),
     Swarm(SwarmInput),

@@ -259,6 +259,7 @@ impl Ui {
             "Turn · {mark}{tokens} output tokens · {}",
             self.usage_label()
         )];
+        lines.push(self.context.history.breakdown());
         lines.extend(self.meter.recent.iter().cloned());
         let now = Instant::now();
         for (name, member) in &self.members {

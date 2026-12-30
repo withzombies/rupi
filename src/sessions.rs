@@ -200,10 +200,11 @@ pub fn remember_interruption(
     prompt: &str,
     actions: &[String],
     steering: &[String],
-) {
+) -> usize {
     if actions.is_empty() && steering.is_empty() {
-        return;
+        return 0;
     }
+    let start = state.messages.len();
     let recent = &actions[actions.len().saturating_sub(RECENT_ACTIONS)..];
     state.messages.push(Message::User(prompt.to_owned()));
     state
@@ -220,18 +221,22 @@ pub fn remember_interruption(
         },
         ..Default::default()
     }));
+    state.messages.len() - start
 }
 
-fn remember_unfinished(state: &mut Session, turns: &[Turn]) {
+fn remember_unfinished(state: &mut Session, turns: &[Turn]) -> usize {
     if let Some(turn) = turns
         .last()
         .filter(|turn| !turn.active && turn.answer.is_none())
     {
-        remember_interruption(state, &turn.prompt, &turn.actions, &turn.steering);
+        remember_interruption(state, &turn.prompt, &turn.actions, &turn.steering)
+    } else {
+        0
     }
 }
 
 pub struct Saved {
+    pub recovery: usize,
     pub waiting: Option<Vec<(String, Mode)>>,
     pub target: Target,
     pub state: Session,

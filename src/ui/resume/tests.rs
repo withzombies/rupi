@@ -309,3 +309,68 @@ async fn interrupted_goal_explains_how_to_continue_without_changing_mode_or_acce
     ui.cancel();
     Ok(())
 }
+
+#[tokio::test]
+async fn tool_heavy_resume_suggests_reversible_compaction_below_the_context_warning() -> Result<()>
+{
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.choice.as_mut().unwrap().context = Some(1_000_000);
+    ui.settings.access = Access::Write;
+    std::fs::write(
+        ui.settings.workspace.root().join("source"),
+        "x".repeat(40 * 1024),
+    )?;
+    ui.submit("inspect this");
+    for _ in 0..3 {
+        model
+            .next(&mut ui)
+            .await
+            .call("read", serde_json::json!({"path":"source"}));
+    }
+    model.complete(&mut ui, "reviewed").await;
+
+    ui.submit("/goal implement");
+    for i in 0..5 {
+        let path = format!("part-{i}-{}", "a".repeat(70));
+        model
+            .next(&mut ui)
+            .await
+            .call("write", serde_json::json!({"path":path,"content":"work"}));
+    }
+    let active = model.next(&mut ui).await;
+    steer(&mut ui, "keep existing edits");
+    active.answer("checking");
+    let _held = model.next(&mut ui).await;
+    ui.cancel();
+    ui.pending.clear();
+    ui.submit("/restart");
+    let restored = testing::shown(&ui);
+    assert!(!ui.busy());
+    assert!(
+        restored.contains("tool results 120 KiB") && restored.contains("/compact undo"),
+        "{restored}"
+    );
+    assert!(
+        !ui.usage_label().contains("/compact"),
+        "{}",
+        ui.usage_label()
+    );
+    let all = serde_json::to_value(&ui.session.messages)?;
+    let count = ui.session.messages.len();
+    let recovery = &all.as_array().unwrap()[count - 3..];
+    let draft = ui.edit.lines().to_vec();
+    assert_eq!(draft, ["keep existing edits"]);
+    ui.submit("/compact");
+    let smaller = serde_json::to_value(&ui.session.messages)?;
+    assert!(smaller.as_array().unwrap().len() < count);
+    assert!(
+        smaller.as_array().unwrap().ends_with(recovery),
+        "{}",
+        smaller
+    );
+    ui.submit("/compact");
+    ui.submit("/compact undo");
+    assert_eq!(serde_json::to_value(&ui.session.messages)?, all);
+    assert_eq!(ui.edit.lines(), draft);
+    Ok(())
+}

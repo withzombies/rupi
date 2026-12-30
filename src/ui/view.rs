@@ -104,10 +104,10 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             spans.push(" host".fg(GOLD));
         }
     }
-    if ui.context.tokens > 0
+    if ui.context.tokens() > 0
         && let Some((limit, reserve)) = ui.budget()
     {
-        let pct = ui.context.tokens.saturating_mul(100) / limit;
+        let pct = ui.context.tokens().saturating_mul(100) / limit;
         if pct >= 80 {
             spans.push(format!(" ~{pct}% ctx · /compact").fg(Color::LightRed));
         } else if !narrow {

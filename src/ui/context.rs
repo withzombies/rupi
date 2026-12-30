@@ -1,21 +1,92 @@
 //! Approximate text usage and reversible, local transcript compaction.
 use super::*;
 
-pub(super) fn estimate(messages: &[Message]) -> u64 {
-    // Include structured tool arguments and results. Images are provider-specific.
-    let bytes = serde_json::to_vec(messages).map_or(0, |v| v.len());
-    (bytes as u64).div_ceil(4)
+/// Compact JSON size is a reproducible local estimate, independent of the
+/// provider's wire encoding. Count bytes without buffering a second history.
+#[derive(Default)]
+pub(super) struct HistorySize {
+    bytes: usize,
+    tools: usize,
+}
+
+impl HistorySize {
+    pub fn measure(messages: &[Message]) -> Self {
+        let mut count = ByteCount(2 + messages.len().saturating_sub(1)); // brackets and commas
+        let mut tools = 0;
+        for message in messages {
+            let start = count.0;
+            if serde_json::to_writer(&mut count, message).is_err() {
+                return Self::default();
+            }
+            if matches!(message, Message::Results(_)) {
+                tools += count.0 - start;
+            }
+        }
+        Self {
+            bytes: count.0,
+            tools,
+        }
+    }
+
+    fn tokens(&self) -> u64 {
+        (self.bytes as u64).div_ceil(4)
+    }
+
+    pub fn breakdown(&self) -> String {
+        let size = |n: usize| {
+            if n < 1024 {
+                format!("{n} B")
+            } else {
+                format!("{} KiB", n / 1024)
+            }
+        };
+        let pct = self.tools.saturating_mul(100) / self.bytes.max(1);
+        format!(
+            "History {} · tool results {} ({pct}%)",
+            size(self.bytes),
+            size(self.tools)
+        )
+    }
+
+    pub fn resume_hint(&self) -> Option<String> {
+        (self.tools >= 64 * 1024 && self.tools >= self.bytes.div_ceil(2)).then(|| {
+            format!(
+                "{} · /compact to shorten · /compact undo to restore",
+                self.breakdown()
+            )
+        })
+    }
+}
+
+struct ByteCount(usize);
+impl std::io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Context {
-    pub tokens: u64,
+    pub history: HistorySize,
     pub overhead: u64,
     original: Vec<Message>,
     summary_len: usize,
+    // Keep the latest interrupted task, delivered steering and action recap
+    // intact until the next completed response. This count comes from the
+    // journal, never from recognizing a prefix in model-generated text.
+    pub recovery: usize,
 }
 
 impl Context {
+    pub fn tokens(&self) -> u64 {
+        self.history.tokens() + self.overhead
+    }
+
     // On a second compaction, add only the turns since the previous one.
     // Never fold a generated summary back into the source transcript.
     fn replace_summary(&mut self, live: &mut Vec<Message>, summary: Vec<Message>) {
@@ -39,10 +110,10 @@ impl Ui {
         Some((limit.max(1), reserve))
     }
     pub(super) fn recount(&mut self) {
-        self.context.tokens = estimate(&self.session.messages) + self.context.overhead;
+        self.context.history = HistorySize::measure(&self.session.messages);
     }
     pub(super) fn usage_label(&self) -> String {
-        let used = self.context.tokens;
+        let used = self.context.tokens();
         if let Some((limit, reserve)) = self.budget() {
             let percent = used.saturating_mul(100) / limit;
             format!(
@@ -104,14 +175,19 @@ impl Ui {
             .original
             .iter()
             .chain(self.session.messages.iter().skip(self.context.summary_len));
-        let summary = rupi::compact_history(history, &self.session.posts, cap);
-        if estimate(&summary) >= estimate(&self.session.messages) {
+        let live = &self.session.messages;
+        let keep_from = live.len().saturating_sub(self.context.recovery);
+        let count = self.context.original.len() + keep_from - self.context.summary_len;
+        let mut summary = rupi::compact_history(history.take(count), &self.session.posts, cap);
+        summary.extend_from_slice(&live[keep_from..]);
+        let size = HistorySize::measure(&summary);
+        if size.bytes >= HistorySize::measure(live).bytes {
             self.note("History already short · nothing changed", MUTED);
             return;
         }
         self.context
             .replace_summary(&mut self.session.messages, summary);
-        self.recount();
+        self.context.history = size;
         self.note(
             format!("Compacted locally · /compact undo · {}", self.usage_label()),
             MINT,

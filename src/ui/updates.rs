@@ -94,8 +94,8 @@ impl Ui {
         let member = self.members.entry(who.clone());
         match update {
             Update::Changes(diff) => self.changes = diff,
-            Update::Context(tokens, overhead) => {
-                self.context.tokens = tokens + overhead;
+            Update::Context(history, overhead) => {
+                self.context.history = history;
                 self.context.overhead = overhead;
             }
             Update::Lead(input) => {

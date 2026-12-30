@@ -76,7 +76,10 @@ impl Model for LiveModel {
                     .sum::<usize>();
             let _ = self.updates.send((
                 "lead".into(),
-                Update::Context(context::estimate(&messages), (bytes as u64).div_ceil(4)),
+                Update::Context(
+                    context::HistorySize::measure(&messages),
+                    (bytes as u64).div_ceil(4),
+                ),
             ));
         }
         let mut options = request.options;

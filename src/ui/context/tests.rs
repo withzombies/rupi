@@ -71,7 +71,7 @@ fn compact_preserves_results_and_queued_input() {
     ui.compact("");
     let summary = format!("{:?}", ui.session.messages);
     assert!(summary.contains("worker report") && summary.contains("tool diagnostic"));
-    assert!(ui.context.tokens < 1024);
+    assert!(ui.context.tokens() < 1024);
     assert_eq!(ui.queue.items[0].draft, "pending correction");
     ui.session.messages.push(Message::User("later".into()));
     ui.compact("undo");
@@ -146,4 +146,36 @@ async fn document_commands_preview_the_next_turn_without_rewriting_the_last_one(
             .contains("parent rules")
     );
     Ok(())
+}
+
+#[test]
+fn history_bytes_match_the_stored_message_envelope_and_only_count_tool_results() {
+    let mut messages = vec![
+        Message::User("a quote \" and a line\nλ".into()),
+        Message::Assistant(Reply {
+            calls: vec![Call {
+                id: "x".into(),
+                name: "edit".into(),
+                args: serde_json::json!({"patch":"x".repeat(90*1024)}),
+            }],
+            ..Default::default()
+        }),
+        Message::Results(vec![ToolResult {
+            id: "x".into(),
+            name: "edit".into(),
+            content: "\\\n".repeat(17 * 1024),
+            error: false,
+        }]),
+    ];
+    let usage = HistorySize::measure(&messages);
+    assert_eq!(usage.bytes, serde_json::to_vec(&messages).unwrap().len());
+    assert_eq!(usage.tools, serde_json::to_vec(&messages[2]).unwrap().len());
+    assert!(
+        usage.resume_hint().is_none(),
+        "a large non-tool message dominates"
+    );
+    messages.remove(1);
+    assert!(HistorySize::measure(&messages).resume_hint().is_some());
+    assert_eq!(HistorySize::measure(&[]).bytes, 2);
+    assert!(HistorySize::measure(&messages[..1]).resume_hint().is_none());
 }

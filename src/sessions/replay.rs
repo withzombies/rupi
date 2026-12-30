@@ -89,8 +89,9 @@ impl Replay {
 
     pub fn finish(mut self, original: Target, cursor: Cursor) -> Result<Saved> {
         ensure!(!self.turns.is_empty(), "no prompts in session");
-        remember_unfinished(&mut self.state, &self.turns);
+        let recovery = remember_unfinished(&mut self.state, &self.turns);
         Ok(Saved {
+            recovery,
             waiting: self.waiting,
             target: self.target.unwrap_or(original),
             state: self.state,

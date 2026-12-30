@@ -96,12 +96,16 @@ impl Ui {
         if let Some(queue) = saved.waiting.take() {
             self.restore_queue(queue);
         }
+        self.context.recovery = saved.recovery;
         self.session = self
             .journal
             .as_mut()
             .expect("saved session needs a journal")
             .resume(saved);
         self.recount();
+        if let Some(hint) = self.context.history.resume_hint() {
+            self.note(hint, GOLD);
+        }
         for p in &self.session.posts {
             self.board.push(p.clone());
             if p.from == "you" {
@@ -141,13 +145,19 @@ impl Ui {
                 self.note(format!("Could not save corrections · {err:#}"), GOLD);
             }
         }
-        sessions::remember_interruption(&mut self.session, &self.last_prompt, &actions, &steering);
+        self.context.recovery = sessions::remember_interruption(
+            &mut self.session,
+            &self.last_prompt,
+            &actions,
+            &steering,
+        );
         self.recount();
     }
     pub(super) fn log_finish(&mut self, answer: Option<&str>, kind: sessions::AnswerKind) {
         let Some(answer) = answer else {
             return self.log_interruption();
         };
+        self.context.recovery = 0;
         let steering = self.delivered_input();
         if let Some(log) = &mut self.journal
             && let Err(err) = log.finish(&self.session, answer, kind, steering)
