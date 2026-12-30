@@ -78,4 +78,4 @@ opt-level = "s"
 codegen-units = 1
 
 [dev-dependencies]
-tokio = { version = "1.55.1", features = ["test-util"] }
+tokio = { version = "1.55.1", features = ["test-util", "net"] }
