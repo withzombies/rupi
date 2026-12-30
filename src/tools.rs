@@ -340,7 +340,7 @@ impl Workspace {
         };
         let after = match name {
             "write" => field(a, "content")?.to_owned(),
-            "edit" => replace(before.clone().context("file missing")?, a)?,
+            "edit" => replace(before.clone().with_context(|| missing_file(&path))?, a)?,
             _ => bail!("unknown mutation"),
         };
         Ok(Preview::File {
@@ -462,12 +462,20 @@ impl Workspace {
         }
     }
 }
-fn read_text(dir: &Dir, path: &Path) -> Result<String> {
-    ensure!(
-        dir.metadata(path)?.is_file(),
-        "not a regular file: {}",
+fn missing_file(path: &Path) -> String {
+    format!(
+        "{} does not exist. Check the path or use write to create it.",
         path.display()
-    );
+    )
+}
+fn read_text(dir: &Dir, path: &Path) -> Result<String> {
+    let metadata = match dir.metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(e).context(missing_file(path));
+        }
+        other => other?,
+    };
+    ensure!(metadata.is_file(), "not a regular file: {}", path.display());
     let mut s = String::new();
     const LIMIT: u64 = 32 * 1024 * 1024;
     dir.open(path)?.take(LIMIT + 1).read_to_string(&mut s)?;
@@ -481,13 +489,17 @@ fn replace(mut text: String, a: &Value) -> Result<String> {
     };
     ensure!(!edits.is_empty(), "no edits");
     let mut changes = vec![];
-    for e in edits {
+    for (index, e) in edits.iter().enumerate() {
+        let n = index + 1;
         let old = field(e, "oldText")?;
-        ensure!(!old.is_empty(), "empty oldText");
-        let i = text
-            .find(old)
-            .context("oldText missing; read the file again")?;
-        ensure!(Some(i) == text.rfind(old), "oldText not unique");
+        ensure!(!old.is_empty(), "edit {n} has empty oldText");
+        let i = text.find(old).with_context(|| {
+            format!("edit {n} oldText missing. Read the current file and match it exactly.")
+        })?;
+        ensure!(
+            Some(i) == text.rfind(old),
+            "edit {n} oldText is not unique. Include surrounding lines in oldText and newText."
+        );
         changes.push((i, i + old.len(), field(e, "newText")?));
     }
     changes.sort_unstable();

@@ -695,6 +695,11 @@ impl Model for Ownership {
             }
             "lead" => call("board", json!({"wait":1})),
             "first" if steps == 0 => call("write", json!({"path":"shared","content":"first"})),
+            // A failed *later* mutation must leave the first writer's claim intact.
+            "first" if steps == 1 => call(
+                "edit",
+                json!({"path":"shared","oldText":"missing","newText":"unused"}),
+            ),
             "first" => say("first done"),
             "late" if steps == 0 => {
                 self.first_done.notified().await;
@@ -736,6 +741,62 @@ async fn stale_siblings_are_blocked_and_idle_follow_up_keeps_context() {
         std::fs::read_to_string(d.path().join("shared")).unwrap(),
         "fresh"
     );
+}
+
+struct FailedEdit(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl Model for FailedEdit {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let result = r.messages.iter().rev().find_map(|msg| match msg {
+            Message::Results(results) => results.first(),
+            _ => None,
+        });
+        Ok(match (r.agent, result) {
+            ("lead", None) => call(
+                "subagent",
+                json!({"tasks":[{"name":"early","task":"edit shared"},{"name":"writer","task":"write shared"}]}),
+            ),
+            ("lead", _) => say("done"),
+            ("early", None) => call(
+                "edit",
+                json!({"path":"shared","oldText":"missing","newText":"replacement"}),
+            ),
+            ("early", Some(result)) => {
+                assert!(result.error);
+                self.0.notify_one();
+                say("no changes")
+            }
+            ("writer", None) => {
+                self.0.notified().await;
+                call("write", json!({"path":"shared","content":"created"}))
+            }
+            ("writer", Some(result)) => {
+                assert!(!result.error, "{}", result.content);
+                say("created")
+            }
+            _ => unreachable!(),
+        })
+    }
+}
+#[tokio::test]
+async fn failed_first_edit_does_not_claim_a_file_from_its_writer() {
+    for mode in [Mode::Chat, Mode::Swarm] {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = agent(&d);
+        a.model = Arc::new(FailedEdit(tokio::sync::Notify::new()));
+        a.access = Access::Write;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            a.run(&mut Session::default(), "go", mode),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("shared")).unwrap(),
+            "created"
+        );
+    }
 }
 
 struct InvalidBatch;

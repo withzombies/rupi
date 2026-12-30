@@ -789,24 +789,38 @@ impl Agent {
                 } else {
                     None
                 };
-                // Reserve a path for this worker for the lifetime of the batch.
-                if matches!(name, "write" | "edit")
+                // Reserve before dispatch so two concurrent first writes cannot
+                // both succeed. Only successful mutations keep the reservation.
+                let new_claim = if matches!(name, "write" | "edit")
                     && (!run.lead() || run.board.pool.active())
                     && let Some(owners) = run.owners
                 {
                     let path = files.resolve(field(a, "path")?)?;
-                    let mut owners = owners.lock().unwrap();
-                    let owner = owners.entry(path).or_insert_with(|| run.who.to_owned());
-                    ensure!(
-                        owner == run.who,
-                        "file owned by {owner} in this batch; coordinate with the lead"
-                    );
-                }
-                files
+                    let mut claims = owners.lock().unwrap();
+                    if let Some(owner) = claims.get(&path) {
+                        ensure!(
+                            owner == run.who,
+                            "file owned by {owner} in this batch. Coordinate with the lead."
+                        );
+                        None
+                    } else {
+                        claims.insert(path.clone(), run.who.to_owned());
+                        Some((owners, path))
+                    }
+                } else {
+                    None
+                };
+                let result = files
                     .execute_checked(name, a, preview, |control| {
                         self.observer.event(run.who, Event::Shell(control))
                     })
-                    .await
+                    .await;
+                if result.is_err()
+                    && let Some((owners, path)) = new_claim
+                {
+                    owners.lock().unwrap().remove(&path);
+                }
+                result
             }
         }
     }

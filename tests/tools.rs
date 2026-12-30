@@ -2,6 +2,43 @@ use rupi::tools::{Workspace, definitions};
 use serde_json::json;
 use std::fs;
 #[tokio::test]
+async fn file_errors_explain_which_path_or_replacement_to_fix() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    for name in ["read", "edit"] {
+        let error = w
+            .execute(name, &json!({"path":"missing/file.cpp"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("missing/file.cpp") && error.contains("write"),
+            "{error}"
+        );
+    }
+    fs::write(d.path().join("shared"), "start\nAAA\nend\n").unwrap();
+    let error = w
+        .execute(
+            "edit",
+            &json!({"path":"shared","edits":[
+                {"oldText":"start","newText":"begin"},
+                {"oldText":"AA","newText":"B"}
+            ]}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("edit 2") && error.contains("unique") && error.contains("surrounding"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(d.path().join("shared")).unwrap(),
+        "start\nAAA\nend\n"
+    );
+}
+
+#[tokio::test]
 async fn pi_surface_and_atomic_edits() {
     let d = tempfile::tempdir().unwrap();
     let w = Workspace::new(d.path()).unwrap();
