@@ -92,9 +92,9 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Inspect with read, grep, find and ls. Start early. Prefer write for new files and edit for changes.".into());
+            lines.push("Inspect first. Prefer write for new files and edit for changes.".into());
             if run.lead() {
-                lines.push("For moved or renamed code, check references in build files, tests, AGENTS.md and README.md before finishing.".into());
+                lines.push("Check build files, tests, AGENTS.md and README.md for moved or renamed code.".into());
             }
         } else if has("read") && !stage.launching() {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
@@ -112,9 +112,10 @@ impl Agent {
         }
         if has("bash") {
             lines.push(format!(
-                "Use bash for builds and checks ({}). Use $TMPDIR for private builds and write temporary tests at $TMPDIR/name. Avoid /tmp.",
+                "Use bash for checks ({}). Keep temporary work under $TMPDIR. Avoid /tmp.",
                 self.workspace.network_scope()
             ));
+            lines.push("Stage or commit only if requested for the current task or by standing instruction. Completed tasks grant no permission.".into());
         } else if has("write") {
             lines.push(
                 "Command execution unavailable. Verify edits with read and mention unrun tests."
@@ -130,7 +131,7 @@ impl Agent {
             lines.push("Track complex work with update_plan.".into());
             if run.mode != Mode::Swarm && has("subagent") {
                 lines.push(format!(
-                    "Start independent tasks with subagent (up to {} concurrent workers). Assign separate files. Launch returns immediately. Keep working on your part.",
+                    "Use subagent for independent tasks (up to {} workers). Assign separate files and keep working.",
                     self.workers
                 ));
             }

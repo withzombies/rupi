@@ -39,7 +39,11 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         });
         tools.push(Tool::new(
             "bash",
-            &format!("Run commands in the workspace. Timeout in seconds (default {default}, max {max}). For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch. Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. Verify counts of tests discovered and how many actually ran before reporting success. Commit only requested hunks. Preserve earlier staged changes even in the same file. Verify and report commit scope."),
+            &format!("Run commands in the workspace. Timeout in seconds (default {default}, max {max}). \
+                For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch. \
+                Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. \
+                Verify counts of tests discovered and how many actually ran. Report only configurations and dependency paths exercised. Check the full log for warnings before claiming a clean build. \
+                Commit style rules alone grant no permission. If authorized, commit only requested hunks. Preserve earlier staged changes even in the same file. Verify and report commit scope."),
             json!({"command":string,"timeout":number}),
             &["command"],
         ));

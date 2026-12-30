@@ -330,3 +330,71 @@ fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
         "user edit"
     );
 }
+
+#[test]
+fn continuing_a_later_goal_does_not_renew_one_off_commit_instructions() -> anyhow::Result<()> {
+    use std::process::Command;
+    let dir = tempfile::tempdir()?;
+    git2::Repository::init(dir.path())?;
+    std::fs::write(
+        dir.path().join("AGENTS.md"),
+        "Prefer one concern per commit.",
+    )?;
+    let catalog = json!({"data":[{"id":"mock"}]}).to_string();
+    let (base, server) = server(vec![
+        catalog.clone(),
+        reply(json!({"content":"First task completed."})),
+        catalog.clone(),
+        reply(
+            json!({"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"parser.test","content":"draft"}}}]}),
+        ),
+        json!({"error":"interrupted"}).to_string(),
+        catalog,
+        reply(json!({"content":"continued"})),
+    ]);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .args([
+                "--session-dir",
+                "logs",
+                "--base-url",
+                &base,
+                "--access",
+                "yolo",
+            ])
+            .args(args)
+            .output()
+    };
+    assert!(run(&["-p", "test and commit it"])?.status.success());
+    assert!(
+        !run(&["-c", "--goal", "-p", "implement parser tests"])?
+            .status
+            .success()
+    );
+    assert!(run(&["-c", "-p", "continue"])?.status.success());
+    let requests = server.join().unwrap();
+    let body = &requests.last().unwrap().1;
+    let messages = body["messages"].as_array().unwrap();
+    let serialized = body["messages"].to_string();
+    assert!(
+        serialized.contains("test and commit it") && serialized.contains("implement parser tests")
+    );
+    assert!(serialized.contains("parser.test") && serialized.contains("one concern per commit"));
+    assert!(
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("[Current task]\ncontinue")
+    );
+    let system = messages[0]["content"].as_str().unwrap().to_lowercase();
+    for expected in [
+        "stage or commit",
+        "current task",
+        "standing instruction",
+        "completed tasks",
+    ] {
+        assert!(system.contains(expected), "missing {expected} in {system}");
+    }
+    Ok(())
+}

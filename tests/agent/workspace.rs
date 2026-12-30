@@ -165,6 +165,9 @@ async fn a_shell_check_requires_ready_dependencies_and_assertions_that_can_fail(
             "trailing echo",
             "tests discovered",
             "actually ran",
+            "dependency paths",
+            "full log",
+            "warnings",
         ] {
             assert!(
                 guidance.contains(expected),
