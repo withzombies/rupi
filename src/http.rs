@@ -1,4 +1,5 @@
 //! OpenAI Chat Completions and Anthropic Messages transports.
+mod retry;
 use crate::*;
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
@@ -385,21 +386,12 @@ impl HttpModel {
         for attempt in 0..=2 {
             let request = ep.client.post(format!("{}/{path}", ep.base)).json(body);
             let res = ep.auth(request).send().await?;
-            if attempt == 2 || !matches!(res.status().as_u16(), 429 | 503 | 529) {
+            let Some(delay) = retry::delay(
+                res.status().as_u16(),
+                attempt,
+                res.headers().get(reqwest::header::RETRY_AFTER),
+            ) else {
                 return Ok(res);
-            }
-            let delay = if let Some(header) = res.headers().get(reqwest::header::RETRY_AFTER) {
-                let Some(seconds) = header
-                    .to_str()
-                    .ok()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .filter(|s| *s <= 10)
-                else {
-                    return Ok(res);
-                };
-                Duration::from_secs(seconds)
-            } else {
-                Duration::from_millis(200 << attempt)
             };
             drop(res);
             tokio::time::sleep(delay).await;
@@ -759,17 +751,7 @@ impl Model for HttpModel {
         {
             let status = response.status();
             let msg = response.text().await?;
-            let lower = msg.to_ascii_lowercase();
-            if ep.effort.is_none()
-                && body["reasoning_effort"] == "none"
-                && (lower.contains("reasoning_effort") || lower.contains("reasoning effort"))
-            {
-                body["reasoning_effort"] = json!("low");
-            } else if body.get("tool_choice").is_some()
-                && (lower.contains("tool_choice") || lower.contains("tool choice"))
-            {
-                body.as_object_mut().unwrap().remove("tool_choice");
-            } else {
+            if !retry::downgrade(&mut body, ep.effort.is_none(), &msg) {
                 return Err(rejection(status, &msg));
             }
             response = self.send(path, &body).await?;
