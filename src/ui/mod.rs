@@ -1137,7 +1137,7 @@ impl Ui {
             K::Backspace if self.edit.lines().join("\n").is_empty() && !self.images.is_empty() => {
                 self.images.pop();
             }
-            K::Tab if self.shell_draft() => self.complete(),
+            K::Tab if self.shell_draft().is_some() => self.complete(),
             K::Tab if self.busy() && k.modifiers.is_empty() => self.queue_turn(),
             K::Up if alt && !self.queue.items.is_empty() => self.recall_queued(),
             K::Down if alt && self.queue.paused => self.resume_queued(),
@@ -1148,8 +1148,8 @@ impl Ui {
             K::Enter => {
                 self.can_restore = false;
                 let s = self.edit.lines().join("\n");
-                if self.shell_draft() {
-                    self.run_command(&s);
+                if let Some(sharing) = self.shell_draft() {
+                    self.run_command(&s, sharing);
                     return None;
                 }
                 if self.busy() {

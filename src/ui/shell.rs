@@ -4,6 +4,36 @@ use super::*;
 use futures_util::{FutureExt, future::Shared};
 use tokio::sync::oneshot;
 
+/// The prefix controls folding, the preview, history, and delivery. Parse
+/// the longer prefix first so a private command is never treated as shared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sharing {
+    Shared,
+    Private,
+}
+
+impl Sharing {
+    pub(super) fn parse(draft: &str) -> Option<Self> {
+        [Self::Private, Self::Shared]
+            .into_iter()
+            .find(|visibility| draft.starts_with(visibility.prefix()))
+    }
+
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Private => "!!",
+            Self::Shared => "!",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Shared => "share with next message",
+        }
+    }
+}
+
 /// Capture the commands that preceded a prompt at submission time, even
 /// when that prompt will run later. A failed steer can keep the same draft.
 #[derive(Default, Clone)]
@@ -34,7 +64,7 @@ impl Staged {
 pub(super) struct Running {
     task: JoinHandle<Result<String>>,
     control: tools::ShellControl,
-    pub private: bool,
+    pub sharing: Sharing,
 }
 
 impl Running {
@@ -55,17 +85,20 @@ impl Drop for Running {
 }
 
 impl Ui {
-    pub(super) fn shell_draft(&self) -> bool {
-        self.edit.lines()[0].starts_with('!')
+    pub(super) fn shell_draft(&self) -> Option<Sharing> {
+        Sharing::parse(&self.edit.lines()[0])
     }
 
-    pub(super) fn run_command(&mut self, draft: &str) {
-        let (prefix, private) = if draft.starts_with("!!") {
-            ("!!", true)
+    pub(super) fn shell_scope(&self) -> &'static str {
+        if self.settings.workspace.shell_sandbox() {
+            "sandbox"
         } else {
-            ("!", false)
-        };
-        let command = self.pastes.expand(&draft[prefix.len()..]);
+            "host"
+        }
+    }
+
+    pub(super) fn run_command(&mut self, draft: &str, sharing: Sharing) {
+        let command = self.pastes.expand(&draft[sharing.prefix().len()..]);
         if command.trim().is_empty() {
             self.hint = "Type a command after ! or !!".into();
             return;
@@ -82,27 +115,21 @@ impl Ui {
                 return;
             }
         };
-        let scope = if workspace.shell_sandbox() {
-            "sandbox"
-        } else {
-            "host"
-        };
-        let shared = if private {
-            self.history.reset();
-            None
-        } else {
-            let (tx, rx) = oneshot::channel();
-            self.staged.0.push(rx.shared());
-            self.history.push_shell(&command);
-            Some(tx)
+        let scope = self.shell_scope();
+        let shared = match sharing {
+            Sharing::Private => {
+                self.history.reset();
+                None
+            }
+            Sharing::Shared => {
+                let (tx, rx) = oneshot::channel();
+                self.staged.0.push(rx.shared());
+                self.history.push_shell(&command);
+                Some(tx)
+            }
         };
         self.edit = editor("");
-        let visibility = if private {
-            "private"
-        } else {
-            "share with next message"
-        };
-        self.note(format!("  {draft}  · {scope} · {visibility}"), LILAC);
+        self.note(format!("  {draft}  · {scope} · {}", sharing.label()), LILAC);
         let task = tokio::spawn(async move {
             let result = run.await;
             if let Some(tx) = shared {
@@ -119,7 +146,7 @@ impl Ui {
         self.user_shell = Some(Running {
             task,
             control,
-            private,
+            sharing,
         });
     }
 

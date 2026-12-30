@@ -247,11 +247,7 @@ impl Ui {
                 .session
                 .jobs
                 .start(ws.clone(), arg, ws.bash_limits().0 as usize)?;
-            let scope = if ws.shell_sandbox() {
-                "sandbox"
-            } else {
-                "host"
-            };
+            let scope = self.shell_scope();
             return Ok(format!("Background {id} · {scope} · shared · /jobs {id}"));
         }
         if cmd == "/kill" {

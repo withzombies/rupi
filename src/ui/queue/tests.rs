@@ -315,7 +315,7 @@ async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() ->
         key(&mut ui, K::Up, Mod::ALT);
         for source in ["queue", "unfinished prompt", "history"] {
             assert!(
-                !ui.shell_draft(),
+                ui.shell_draft().is_none(),
                 "{source} turned {text} into a shell command"
             );
             let draft = ui

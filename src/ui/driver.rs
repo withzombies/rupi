@@ -119,7 +119,7 @@ pub(crate) async fn run(
             }
         }
         let refresh = ui.tick().await;
-        let command = ui.command_text().starts_with('/') || ui.shell_draft();
+        let command = ui.command_text().starts_with('/') || ui.shell_draft().is_some();
         ui.edit.set_style(if command {
             ratatui::style::Style::default().fg(MINT).bold()
         } else {

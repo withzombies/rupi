@@ -19,14 +19,8 @@ impl Pastes {
         }
         // Keep the action and its visibility visible. Folding a private
         // command into a plain prompt would send it to the model on Enter.
-        let prefix = if text.starts_with("!!") {
-            "!!"
-        } else if text.starts_with('!') {
-            "!"
-        } else {
-            ""
-        };
-        if !prefix.is_empty() {
+        if let Some(sharing) = shell::Sharing::parse(&text) {
+            let prefix = sharing.prefix();
             return format!("{prefix}{}", self.marker(text[prefix.len()..].to_owned()));
         }
         self.marker(text)

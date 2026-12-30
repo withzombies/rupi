@@ -339,7 +339,12 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 )
                 .bold(),
             );
-            let label = if name == "you" && ui.user_shell.as_ref().is_some_and(|s| s.private) {
+            let label = if name == "you"
+                && ui
+                    .user_shell
+                    .as_ref()
+                    .is_some_and(|s| s.sharing == shell::Sharing::Private)
+            {
                 "you · private"
             } else {
                 name
@@ -416,19 +421,11 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     f.render_widget(
         if !ui.hint.is_empty() {
             Line::from(ui.hint.clone()).fg(GOLD)
-        } else if matches!(ui.plan, plan::PlanPrompt::Deferred(_)) && !ui.shell_draft() {
+        } else if matches!(ui.plan, plan::PlanPrompt::Deferred(_)) && ui.shell_draft().is_none() {
             Line::from(" Plan ready · F2 review").fg(GOLD)
-        } else if ui.shell_draft() {
-            let scope = if ui.settings.workspace.shell_sandbox() {
-                "sandbox"
-            } else {
-                "host"
-            };
-            let share = if ui.edit.lines()[0].starts_with("!!") {
-                "private"
-            } else {
-                "share with next message"
-            };
+        } else if let Some(sharing) = ui.shell_draft() {
+            let scope = ui.shell_scope();
+            let share = sharing.label();
             Line::from(format!(
                 " Enter run · {scope} · {share} · Esc {}",
                 if ui.user_shell.is_some() {

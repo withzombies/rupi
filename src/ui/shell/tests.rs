@@ -62,7 +62,7 @@ async fn direct_commands_need_no_model_or_permission_and_only_share_on_submit() 
     assert!(ui.pending.iter().any(|s| s.to_string().contains("hidden")));
     assert!(ui.history.search("hidden").is_empty());
     ui.key(KeyEvent::new(K::Up, Mod::NONE));
-    assert!(ui.shell_draft());
+    assert!(ui.shell_draft().is_some());
     assert_eq!(ui.edit.lines(), ["!printf 'hello' > sample; cat sample"]);
     ui.key(KeyEvent::new(K::Down, Mod::NONE));
     assert!(ui.session.jobs.log("#1", "hidden", 0).is_err());
@@ -86,7 +86,7 @@ async fn a_private_paste_cannot_be_sent_to_the_lead_or_tab_queue() {
     assert!(ui.edit.lines()[0].starts_with("!![pasted "));
     assert!(render(&mut ui, 72, 6).contains("sandbox · private"));
     ui.key(KeyEvent::new(K::Tab, Mod::NONE));
-    assert!(ui.queue.items.is_empty() && ui.shell_draft());
+    assert!(ui.queue.items.is_empty() && ui.shell_draft().is_some());
     ui.key(KeyEvent::new(K::Enter, Mod::NONE));
     finish(&mut ui).await;
     assert!(ui.pending.iter().any(|s| s.to_string() == "private_result"));
@@ -157,4 +157,27 @@ fn a_space_escapes_the_prefix_and_empty_commands_keep_the_draft() {
         ui.key(KeyEvent::new(K::Enter, Mod::NONE)).as_deref(),
         Some(" !literal")
     );
+}
+
+#[tokio::test]
+async fn a_new_shell_draft_always_shows_where_its_output_will_go() -> Result<()> {
+    for (prefix, visibility) in [("!", "share with next message"), ("!!", "private")] {
+        let (_root, mut ui, _model) = testing::project()?;
+        ui.settings.workspace.set_shell_sandbox(false);
+        ui.hint = "Copied".into();
+        let command = format!("{prefix}printf sample # {}", "x".repeat(2000));
+        ui.paste_text(&command);
+        let frame = render(&mut ui, 80, 6);
+        assert!(frame.contains(&format!("host · {visibility}")), "{frame}");
+        testing::key(&mut ui, K::Enter, Mod::NONE);
+        finish(&mut ui).await;
+        assert_eq!(ui.staged.len(), usize::from(prefix == "!"));
+        assert!(
+            ui.pending
+                .iter()
+                .any(|s| s.to_string().contains(visibility))
+        );
+        assert!(ui.pending.iter().any(|s| s.to_string() == "sample"));
+    }
+    Ok(())
 }

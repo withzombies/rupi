@@ -92,7 +92,10 @@ impl History {
         self.record(quote_prompt(s));
     }
     pub fn push_shell(&mut self, command: &str) {
-        self.record(format!("!{command}"));
+        self.record(format!(
+            "{}{command}",
+            super::shell::Sharing::Shared.prefix()
+        ));
         self.reset();
     }
     fn record(&mut self, draft: String) {

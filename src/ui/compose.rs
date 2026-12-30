@@ -131,6 +131,7 @@ impl Ui {
             self.pasted_during_run = true;
             return;
         }
+        self.hint.clear();
         self.can_restore = false;
         let s = clipboard::normalize(s);
         self.pasted_during_run = false;
@@ -163,12 +164,12 @@ impl Ui {
             _ if self.busy() => {
                 self.edit.insert_str(self.pastes.fold(s));
                 self.pasted_during_run = self.panel != Panel::None;
-                if !self.shell_draft() {
+                if self.shell_draft().is_none() {
                     self.hint = "Enter steer · Tab queue next turn".into();
                 }
             }
             Panel::None => {
-                if self.shell_draft() {
+                if self.shell_draft().is_some() {
                     self.edit.insert_str(self.pastes.fold(s));
                     return;
                 }
