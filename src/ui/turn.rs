@@ -302,10 +302,7 @@ impl Ui {
                 .run_with_context(&mut session, &prompt, images, mode, prepare)
                 .await;
             if let Some(before) = before
-                && let Ok(patch) = tokio::task::spawn_blocking(move || {
-                    before.compare(changes::Snapshot::capture(&root))
-                })
-                .await
+                && let Ok(patch) = tokio::task::spawn_blocking(move || before.compare(&root)).await
             {
                 let _ = tx.send(("lead".into(), Update::Changes(patch)));
             }

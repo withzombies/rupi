@@ -8,7 +8,7 @@ fn diff_uses_dirty_baseline() {
     let before = Snapshot::capture(d.path());
     std::fs::write(f, "existing\nadded\n").unwrap();
     std::fs::write(d.path().join("new"), "shell\n").unwrap();
-    let patch = before.compare(Snapshot::capture(d.path()));
+    let patch = before.compare(d.path());
     assert!(
         patch.contains("+added") && patch.contains("+shell") && !patch.contains("+existing"),
         "{patch}"
@@ -21,7 +21,7 @@ fn ignored_files_are_not_deletions() {
     std::fs::write(d.path().join("data"), "old contents").unwrap();
     let before = Snapshot::capture(d.path());
     std::fs::write(d.path().join(".gitignore"), "data\n").unwrap();
-    let patch = before.compare(Snapshot::capture(d.path()));
+    let patch = before.compare(d.path());
     assert!(
         !patch.contains("Deleted data") && !patch.contains("old contents"),
         "{patch}"
@@ -38,13 +38,9 @@ fn only_confirmed_deletions_are_reported() {
     let before = Snapshot::capture(&root);
     let before_loss = Snapshot::capture(&root);
     std::fs::remove_file(file).unwrap();
-    assert!(
-        before
-            .compare(Snapshot::capture(&root))
-            .contains("Deleted gone")
-    );
+    assert!(before.compare(&root).contains("Deleted gone"));
     std::fs::remove_dir(&root).unwrap();
-    let patch = before_loss.compare(Snapshot::capture(&root));
+    let patch = before_loss.compare(&root);
     assert!(
         patch.contains("Partial snapshot") && !patch.contains("Deleted gone"),
         "{patch}"
@@ -58,7 +54,7 @@ fn omitted_files_respect_diff_budget() {
     for i in 0..5000 {
         before.files.insert(format!("binary-{i}").into(), None);
     }
-    let patch = before.compare(Snapshot::capture(dir.path()));
+    let patch = before.compare(dir.path());
     assert!(patch.len() <= 50000 && patch.contains("truncated"));
 }
 
@@ -93,6 +89,44 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
 }
 
 #[test]
+fn a_missing_baseline_or_followup_is_not_evidence_of_an_edit() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    std::fs::write(dir.join("unread"), "still the same")?;
+    for (start, end) in [(0, 32), (32, 0)] {
+        let before = Snapshot::read(dir, None, start);
+        let after = Snapshot::read(dir, Some(&before), end);
+        let patch = before.diff(after);
+        assert!(
+            patch.contains("Partial snapshot") && !patch.contains("Modified unread"),
+            "{patch}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn new_output_cannot_consume_the_snapshot_budget_ahead_of_existing_files() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    std::fs::write(dir.join("main.rs"), "original\n")?;
+    std::fs::write(dir.join("untouched"), "unchanged\n")?;
+    let before = Snapshot::capture(dir);
+    std::fs::write(dir.join("main.rs"), "replacement\n")?;
+    std::fs::write(dir.join("build-00"), "x".repeat(32))?;
+    let after = Snapshot::read(dir, Some(&before), 32);
+    let patch = before.diff(after);
+    assert!(
+        patch.contains("-original") && patch.contains("+replacement"),
+        "{:.200}",
+        patch
+    );
+    assert!(!patch.contains("Modified untouched"));
+    assert!(patch.contains("Partial snapshot"));
+    Ok(())
+}
+
+#[test]
 fn a_large_batch_of_new_files_cannot_hide_source_changes() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
@@ -111,7 +145,7 @@ fn a_large_batch_of_new_files_cannot_hide_source_changes() -> anyhow::Result<()>
     std::fs::write(dir.join("src/main.rs"), "replacement\n")?;
     std::fs::remove_file(dir.join("src/obsolete.rs"))?;
     std::fs::write(dir.join("src/parser.rs"), "new module\n")?;
-    let patch = before.compare(Snapshot::capture(dir));
+    let patch = before.compare(dir);
     let recap = shell.recap(&ShellSnapshot::metadata(dir, None)).unwrap();
     for text in [&patch, &recap] {
         for label in [

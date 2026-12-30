@@ -85,55 +85,7 @@ pub(crate) struct Tree<T> {
     root: Option<Dir>,
 }
 
-impl<T: PartialEq + Default> Tree<T> {
-    fn scan(
-        root: &Path,
-        deadline: Option<Instant>,
-        mut read: impl FnMut(&Dir, &Path, &std::fs::Metadata) -> Option<T>,
-    ) -> Self {
-        let mut snap = Self::default();
-        let Ok(dir) = Dir::open_ambient_dir(root, cap_std::ambient_authority()) else {
-            return Self {
-                incomplete: true,
-                ..Self::default()
-            };
-        };
-        let walk = ignore::WalkBuilder::new(root)
-            .parents(false)
-            .hidden(false)
-            .require_git(false)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .filter_entry(|e| e.file_name() != ".git")
-            .build();
-        for entry in walk {
-            if deadline.is_some_and(|until| Instant::now() >= until) {
-                snap.incomplete = true;
-                break;
-            }
-            let Ok(e) = entry else {
-                snap.incomplete = true;
-                continue;
-            };
-            if !e.file_type().is_some_and(|t| t.is_file()) {
-                continue;
-            }
-            if snap.files.len() >= 10000 {
-                snap.incomplete = true;
-                break;
-            }
-            let Ok(path) = e.path().strip_prefix(root) else {
-                continue;
-            };
-            let data = e
-                .metadata()
-                .ok()
-                .and_then(|metadata| read(&dir, path, &metadata));
-            snap.limited |= data.is_none();
-            snap.files.insert(path.into(), data);
-        }
-        snap.root = Some(dir);
-        snap
-    }
+impl<T: PartialEq> Tree<T> {
     fn changed<'a>(&'a self, after: &'a Self) -> Changes<'a> {
         let paths = self
             .files
@@ -149,7 +101,7 @@ impl<T: PartialEq + Default> Tree<T> {
             let kind = match (old, new) {
                 (None, _) if !self.incomplete => Change::Added,
                 (_, None) if after.confirmed_missing(path) => Change::Deleted,
-                (Some(_), Some(_)) => Change::Modified,
+                (Some(Some(_)), Some(Some(_))) => Change::Modified,
                 _ => return None,
             };
             Some((path.as_path(), kind))
@@ -169,28 +121,63 @@ impl<T: PartialEq + Default> Tree<T> {
     }
 }
 
+fn read_text(dir: &Dir, path: &Path, size: u64, remaining: usize) -> Option<String> {
+    if size > 1024 * 1024 || size > remaining as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    dir.open(path)
+        .ok()?
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != size || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 impl Snapshot {
     pub fn capture(root: &Path) -> Self {
-        let mut remaining = 24 * 1024 * 1024;
-        Self::scan(root, None, |dir, path, metadata| {
-            let size = usize::try_from(metadata.len()).ok()?;
-            if size > 1024 * 1024 || size > remaining {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            dir.open(path)
-                .ok()?
-                .take(size as u64 + 1)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if bytes.len() != size || bytes.contains(&0) {
-                return None;
-            }
-            remaining -= size;
-            String::from_utf8(bytes).ok()
-        })
+        Self::read(root, None, Self::BUDGET)
     }
-    pub fn compare(self, after: Self) -> String {
+
+    const BUDGET: usize = 24 * 1024 * 1024;
+
+    fn read(root: &Path, baseline: Option<&Self>, mut remaining: usize) -> Self {
+        let index = ShellSnapshot::metadata(root, None);
+        let mut snapshot = Self {
+            root: index.root,
+            incomplete: index.incomplete,
+            ..Self::default()
+        };
+        let Some(dir) = snapshot.root.as_ref() else {
+            return snapshot;
+        };
+        let mut files: Vec<_> = index.files.into_iter().collect();
+        // A build can create more text than the entire snapshot budget.
+        // Compare files that had a readable baseline before spending it on new files.
+        if let Some(before) = baseline {
+            files.sort_by_key(|(path, _)| !matches!(before.files.get(path), Some(Some(_))));
+        }
+        for (path, stamp) in files {
+            let text = stamp.and_then(|s| read_text(dir, &path, s.size, remaining));
+            if let Some(content) = &text {
+                remaining -= content.len();
+            } else {
+                snapshot.limited = true;
+            }
+            snapshot.files.insert(path, text);
+        }
+        snapshot
+    }
+
+    pub fn compare(self, root: &Path) -> String {
+        let after = Self::read(root, Some(&self), Self::BUDGET);
+        self.diff(after)
+    }
+
+    fn diff(self, after: Self) -> String {
         if self.root.is_none() || after.root.is_none() {
             return "Partial snapshot · workspace unavailable, cannot compare changes.\n".into();
         }
@@ -255,14 +242,50 @@ impl ShellSnapshot {
 
     fn metadata(root: &Path, deadline: Option<Instant>) -> Self {
         use std::os::unix::fs::MetadataExt;
-        Self::scan(root, deadline, |_, _, m| {
-            Some(Stamp {
+        let mut snap = Self::default();
+        let Ok(dir) = Dir::open_ambient_dir(root, cap_std::ambient_authority()) else {
+            return Self {
+                incomplete: true,
+                ..Self::default()
+            };
+        };
+        let walk = ignore::WalkBuilder::new(root)
+            .parents(false)
+            .hidden(false)
+            .require_git(false)
+            .sort_by_file_path(|a, b| a.cmp(b))
+            .filter_entry(|e| e.file_name() != ".git")
+            .build();
+        for entry in walk {
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                snap.incomplete = true;
+                break;
+            }
+            let Ok(e) = entry else {
+                snap.incomplete = true;
+                continue;
+            };
+            if !e.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            if snap.files.len() >= 10000 {
+                snap.incomplete = true;
+                break;
+            }
+            let Ok(path) = e.path().strip_prefix(root) else {
+                continue;
+            };
+            let data = e.metadata().ok().map(|m| Stamp {
                 file: (m.dev(), m.ino()),
                 size: m.len(),
                 modified: (m.mtime(), m.mtime_nsec()),
                 changed: (m.ctime(), m.ctime_nsec()),
-            })
-        })
+            });
+            snap.limited |= data.is_none();
+            snap.files.insert(path.into(), data);
+        }
+        snap.root = Some(dir);
+        snap
     }
 
     pub fn recap(&self, after: &Self) -> Option<String> {
