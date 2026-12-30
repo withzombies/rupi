@@ -1,6 +1,62 @@
 use super::*;
 use crate::ui::testing::{render, ui};
 
+#[tokio::test]
+async fn compact_warning_matches_usage_even_on_a_narrow_busy_terminal() {
+    let mut u = testing::ui_with_model();
+    u.choice.as_mut().unwrap().input_limit = Some(1000);
+    testing::mark_busy(&mut u, Mode::Chat);
+    for (used, percent, warn) in [(799, 79, false), (800, 80, true), (1230, 123, true)] {
+        u.context.overhead = used;
+        let usage = u.usage_label();
+        assert!(usage.contains(&format!("({percent}%)")), "{usage}");
+        assert_eq!(usage.contains("/compact"), warn);
+        for width in [102, 40, 32] {
+            let frame = render(&mut u, width, 6);
+            assert_eq!(frame.contains("/compact"), warn, "{frame}");
+            if width > 64 {
+                assert!(frame.contains(&format!("~{percent}% ctx")), "{frame}");
+            }
+        }
+    }
+    u.cancel();
+}
+
+#[test]
+fn checklist_and_effort_show_progress_without_switching_into_plan_mode() -> Result<()> {
+    let mut u = testing::ui_with_model();
+    u.choice.as_mut().unwrap().endpoint.effort = Some(Effort::High);
+    u.settings.search = Some(Arc::new(search::Exa::new(
+        "test".into(),
+        "http://127.0.0.1:1",
+    )?));
+    u.session.todos = vec![
+        Todo {
+            step: "inspect".into(),
+            status: Status::Completed,
+        },
+        Todo {
+            step: "change".into(),
+            status: Status::InProgress,
+        },
+        Todo {
+            step: "verify".into(),
+            status: Status::Pending,
+        },
+    ];
+    let frame = render(&mut u, 100, 6);
+    for label in ["Chat", "1/3 checklist", "web", "high effort"] {
+        assert!(frame.contains(label), "{frame}");
+    }
+    assert!(!frame.contains("Plan ready"));
+    u.submit("/todo");
+    let frame = render(&mut u, 80, 14);
+    for item in ["✓  inspect", "◉  change", "○  verify"] {
+        assert!(frame.contains(item), "{frame}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
     let mut u = ui();

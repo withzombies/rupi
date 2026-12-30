@@ -97,8 +97,20 @@ impl Context {
     }
 }
 
+pub(super) struct Budget {
+    limit: u64,
+    pub reserve: u64,
+    pub percent: u64,
+}
+
+impl Budget {
+    pub fn warn(&self) -> bool {
+        self.percent >= 80
+    }
+}
+
 impl Ui {
-    pub(super) fn budget(&self) -> Option<(u64, u64)> {
+    pub(super) fn budget(&self) -> Option<Budget> {
         let c = self.choice.as_ref()?;
         let reserve = u64::from(c.endpoint.max_tokens);
         let limit = c
@@ -106,19 +118,28 @@ impl Ui {
             .map(|n| n.saturating_sub(reserve))
             .into_iter()
             .chain(c.input_limit)
-            .min()?;
-        Some((limit.max(1), reserve))
+            .min()?
+            .max(1);
+        Some(Budget {
+            limit,
+            reserve,
+            percent: self.context.tokens().saturating_mul(100) / limit,
+        })
     }
     pub(super) fn recount(&mut self) {
         self.context.history = HistorySize::measure(&self.session.messages);
     }
     pub(super) fn usage_label(&self) -> String {
         let used = self.context.tokens();
-        if let Some((limit, reserve)) = self.budget() {
-            let percent = used.saturating_mul(100) / limit;
+        if let Some(budget) = self.budget() {
+            let Budget {
+                limit,
+                reserve,
+                percent,
+            } = budget;
             format!(
                 "~{used}/{limit} input ({percent}%) · {reserve} output reserved{}",
-                if percent >= 80 { " · /compact" } else { "" }
+                if budget.warn() { " · /compact" } else { "" }
             )
         } else {
             format!("~{used} input · window unknown")
@@ -164,8 +185,9 @@ impl Ui {
         }
         // Allocate separate space so a large worker report can't evict the
         // latest user correction or the final tool diagnostic.
-        let cap = self.budget().map_or(8192, |(limit, _)| {
-            limit
+        let cap = self.budget().map_or(8192, |budget| {
+            budget
+                .limit
                 .saturating_sub(self.context.overhead)
                 .saturating_mul(2)
                 .clamp(256, 8192) as usize

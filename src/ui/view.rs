@@ -105,12 +105,21 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         }
     }
     if ui.context.tokens() > 0
-        && let Some((limit, reserve)) = ui.budget()
+        && let Some(budget) = ui.budget()
     {
-        let pct = ui.context.tokens().saturating_mul(100) / limit;
-        if pct >= 80 {
-            spans.push(format!(" ~{pct}% ctx · /compact").fg(Color::LightRed));
+        let pct = budget.percent;
+        if budget.warn() {
+            if narrow {
+                let warning = " /compact".fg(Color::LightRed);
+                if spans.iter().map(Span::width).sum::<usize>() + warning.width() > width as usize {
+                    spans.remove(0); // The application name can give way to a warning.
+                }
+                spans.push(warning);
+            } else {
+                spans.push(format!(" ~{pct}% ctx · /compact").fg(Color::LightRed));
+            }
         } else if !narrow {
+            let reserve = budget.reserve;
             spans.push(format!(" ~{pct}% ctx +{reserve} out").fg(MUTED));
         }
     }
