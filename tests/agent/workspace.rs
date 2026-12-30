@@ -1,71 +1,97 @@
 use super::*;
 
-struct Scratch;
-#[async_trait::async_trait]
-impl Model for Scratch {
-    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
-        assert!(r.system.contains("$TMPDIR"));
-        let step = r
-            .messages
-            .iter()
-            .filter(|m| matches!(m, Message::Results(_)))
-            .count();
-        let last = match r.messages.last() {
-            Some(Message::Results(v)) => Some(&v[0]),
-            _ => None,
-        };
-        if let Some(result) = last {
-            assert!(!result.error, "{:?}", result.content);
-            if matches!(result.name.as_str(), "write" | "edit") {
-                let first = result.content.lines().next().unwrap();
-                assert!(
-                    first.contains("temporary") && first.contains("assignment"),
-                    "{first}"
-                );
-            }
-        }
-        Ok(match step {
-            0 => call(
-                "bash",
-                json!({"command":"cat >\"$TMPDIR/probe\" <<'EOF'\nhello\nEOF\nprintf 'world\\n' | tee -a \"$TMPDIR/probe\""}),
-            ),
-            1 => call(
-                "write",
-                json!({"path":"$TMPDIR/test.cpp","content":"int main(){}"}),
-            ),
-            2 => call("bash", json!({"command":"printf '%s' \"$TMPDIR\""})),
-            3 => {
-                // Models can copy the absolute path they learned from a shell.
-                let path = format!("{}/test.cpp", last.unwrap().content);
-                call(
-                    "edit",
-                    json!({"path":path,"edits":[{"oldText":"{}","newText":"{return 0;}"}]}),
-                )
-            }
-            4 => call(
-                "bash",
-                json!({"command":"test \"$(cat \"$TMPDIR/probe\")\" = $'hello\\nworld' && grep -q 'return 0' \"$TMPDIR/test.cpp\" && printf '%s' \"$TMPDIR\""}),
-            ),
-            _ => say(&last.unwrap().content),
-        })
-    }
-}
 #[tokio::test]
-async fn authorized_shell_redirection_and_file_tools_share_the_assignment_scratch() {
-    let d = tempfile::tempdir().unwrap();
-    let mut a = agent(&d);
-    a.model = Arc::new(Scratch);
-    a.access = Access::All;
-    let path = a
-        .run(&mut Session::default(), "test a compiler probe", Mode::Chat)
-        .await
-        .unwrap();
-    assert!(std::path::Path::new(&path).is_absolute());
-    assert!(
-        !std::path::Path::new(&path).exists(),
-        "scratch outlived its assignment"
-    );
-    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+async fn shell_scratch_is_private_and_authored_tests_stay_in_the_project() -> Result<()> {
+    struct ApproveProject(std::path::PathBuf);
+    #[async_trait::async_trait]
+    impl Observer for ApproveProject {
+        async fn approve_preview(&self, _: &str, _: &Call, preview: &tools::Preview) -> bool {
+            match preview {
+                tools::Preview::Shell { cwd, .. } => assert_eq!(cwd, &self.0),
+                tools::Preview::File { path, .. } => {
+                    assert_eq!(path, &self.0.join("tests/probe.cpp"))
+                }
+            }
+            true
+        }
+    }
+    for (sandbox, access) in [
+        (true, Access::All),
+        (false, Access::All),
+        (true, Access::Ask),
+    ] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.access = access;
+        a.observer = Arc::new(ApproveProject(a.workspace.root().into()));
+        a.workspace.set_shell_sandbox(sandbox);
+        a.model = respond(|r| {
+            let results: Vec<_> = r
+                .messages
+                .iter()
+                .filter_map(|m| match m {
+                    Message::Results(items) => Some(items.as_slice()),
+                    _ => None,
+                })
+                .collect();
+            let write = |path: &str| json!({"path":path,"content":"int main(){}"});
+            Ok(match results.len() {
+                0 => call(
+                    "bash",
+                    json!({"command":r#"printf compiled >"$TMPDIR/object" && printf '%s' "$TMPDIR""#}),
+                ),
+                1 => {
+                    let dir = &results[0][0].content;
+                    assert!(std::path::Path::new(dir).is_absolute(), "{dir}");
+                    calls([
+                        ("write", write("$TMPDIR/probe.cpp")),
+                        ("write", write("${TMPDIR}/probe.cpp")),
+                        ("write", write(&format!("{dir}/probe.cpp"))),
+                        (
+                            "edit",
+                            json!({"path":format!("{dir}/object"), "edits":[{"oldText":"compiled","newText":"wrong"}]}),
+                        ),
+                    ])
+                }
+                2 => {
+                    assert_eq!(results[1].len(), 4);
+                    for res in results[1] {
+                        assert!(
+                            res.error
+                                && res.content.contains("active project")
+                                && res.content.contains("test"),
+                            "{res:?}"
+                        );
+                    }
+                    call("write", write("tests/probe.cpp"))
+                }
+                3 => {
+                    assert!(!results[2][0].error);
+                    call(
+                        "bash",
+                        json!({"command":r#"test -s tests/probe.cpp && test ! -e "$TMPDIR/probe.cpp" && test "$(cat "$TMPDIR/object")" = compiled"#}),
+                    )
+                }
+                _ => {
+                    assert!(!results[3][0].error);
+                    say(&results[0][0].content)
+                }
+            })
+        });
+        let path = a
+            .run(&mut Session::default(), "add a regression", Mode::Chat)
+            .await?;
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "scratch outlived its assignment"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("tests/probe.cpp"))?,
+            "int main(){}"
+        );
+        assert_eq!(std::fs::read_dir(d.path())?.count(), 1);
+    }
+    Ok(())
 }
 
 struct ProjectDocs {

@@ -45,9 +45,9 @@ Commands you submit in the [interactive editor](guide.md#run-your-own-commands) 
 
 ## Commands and deadlines
 
-Commands run in the project root. In sandbox mode, each invocation has a cleared environment, standard system paths and a fresh `HOME`. The lead and each worker also have their own temporary directory that survives across commands in one assignment. Use `write` with the literal path `$TMPDIR/probe.cpp` and refer to it as `"$TMPDIR/probe.cpp"` in Bash. Hard-coded paths in the host's `/tmp` can fail. Move durable output into the workspace.
+The lead and every worker start in the active project. Use project-relative paths for source files, scripts, reproductions and regression tests. For example, add a shutdown regression to the existing test suite so the lead can run it and you can inspect it after the worker finishes. Extra file and directory grants still apply.
 
-Successful file writes and edits in this directory say **temporary file for this assignment** in the worker's tool results and activity log. The label also appears if the model copies the absolute path from Bash. Keep regression tests in the project so they survive the assignment.
+Each assignment has a private shell `TMPDIR` for compiler intermediates and other generated files. Rupi rejects file tool calls targeting this directory, including absolute paths copied from Bash, before asking for approval. The model gets a request to retry in the project. This check does not filter Bash commands. In sandbox mode, each invocation also has a cleared environment, standard system paths and a fresh `HOME`.
 
 | Control | Effect |
 | --- | --- |

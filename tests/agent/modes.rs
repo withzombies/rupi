@@ -178,7 +178,10 @@ impl Model for CheckPrompt {
             );
         }
         if has("bash") {
-            assert!(sys.contains("$TMPDIR") && sys.contains("/tmp"), "{sys}");
+            assert!(
+                sys.contains("active project") && !sys.contains("$TMPDIR"),
+                "{sys}"
+            );
         }
         Ok(say("done"))
     }

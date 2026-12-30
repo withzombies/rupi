@@ -3,7 +3,7 @@
 use super::*;
 
 #[tokio::test]
-async fn keep_regression_tests_in_the_project_and_scratch_probes_temporary() -> Result<()> {
+async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
     a.access = Access::All;
@@ -21,14 +21,16 @@ async fn keep_regression_tests_in_the_project_and_scratch_probes_temporary() -> 
         }
         let write = r.tools.iter().find(|t| t.name == "write").unwrap();
         assert!(
-            write.description.contains("$TMPDIR")
-                && write.description.contains("disposable")
-                && write.description.contains("project"),
+            !write.description.contains("$TMPDIR")
+                && write.description.contains("active project")
+                && write.description.contains("test suite"),
             "{}",
             write.description
         );
         assert!(
-            r.system.contains("project test suite") && r.system.contains("probes"),
+            r.system.contains("project test suite")
+                && r.system.contains("active project")
+                && !r.system.contains("$TMPDIR"),
             "{}",
             r.system
         );
@@ -54,7 +56,8 @@ async fn keep_regression_tests_in_the_project_and_scratch_probes_temporary() -> 
 }
 
 #[tokio::test]
-async fn a_probe_and_a_failed_edit_leave_the_first_project_change_pending() -> Result<()> {
+async fn a_rejected_temporary_write_and_a_failed_edit_leave_the_first_change_pending() -> Result<()>
+{
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
     a.access = Access::Write;
@@ -80,8 +83,8 @@ async fn a_probe_and_a_failed_edit_leave_the_first_project_change_pending() -> R
                 json!({"path":"$TMPDIR/probe.cpp","content":"probe"}),
             ),
             5 => {
-                assert!(!results[4].error);
-                assert!(results[4].content.contains("temporary file"));
+                assert!(results[4].error);
+                assert!(results[4].content.contains("active project"));
                 call(
                     "edit",
                     json!({"path":"missing.cpp","edits":[{"oldText":"a","newText":"b"}]}),

@@ -153,12 +153,8 @@ impl Agent {
         if name == "bash" && flag(a, "background")? {
             ensure!(run.lead(), "Only the lead can start a background shell");
         }
-        if name == "bash"
-            || a["path"]
-                .as_str()
-                .is_some_and(|p| std::path::Path::new(p).starts_with("$TMPDIR"))
-        {
-            files.prepare_scratch()?;
+        if name == "bash" {
+            files.prepare_shell_scratch()?;
         }
         let preview = self.prepare(run, call, files).await?;
         if call.is_background_shell() {

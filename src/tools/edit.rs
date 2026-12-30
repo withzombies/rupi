@@ -101,11 +101,8 @@ pub(super) fn replace(text: &str, args: &Value) -> Result<(String, Vec<usize>)> 
 
 // A replacement may cover only an operator or a prefix of a number. Return
 // the resulting line so the model can check the actual value it changed.
-pub(super) fn write_result(text: &str, positions: Vec<usize>, temporary: bool) -> String {
+pub(super) fn write_result(text: &str, positions: Vec<usize>) -> String {
     let mut result = format!("Wrote {} bytes", text.len());
-    if temporary {
-        result.push_str(" · temporary file for this assignment");
-    }
     let mut offset = 0;
     let mut number = 1;
     let mut shown = 0;

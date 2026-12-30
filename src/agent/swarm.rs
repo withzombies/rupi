@@ -68,7 +68,6 @@ impl Progress {
         (saved >= 64 * 1024).then_some(report)
     }
 
-    // Use the original grants, which exclude a worker's private scratch root.
     pub(super) fn record(
         &mut self,
         ws: &Workspace,
@@ -89,7 +88,7 @@ impl Progress {
         if self.files.len() >= 6 {
             return None;
         }
-        let path = project_change(ws, call, result)?;
+        let path = project_change(call, result)?;
         let label = brief(
             &path
                 .strip_prefix(ws.root())
@@ -117,22 +116,15 @@ impl Progress {
     }
 }
 
-// The original workspace excludes each worker's private scratch directory.
+// File tools only succeed in the shared workspace or an explicit grant.
 pub(super) fn project_change<'a>(
-    ws: &Workspace,
     call: &'a Call,
     result: &ToolResult,
 ) -> Option<&'a std::path::Path> {
     if result.error || !matches!(call.name.as_str(), "write" | "edit") {
         return None;
     }
-    let path = std::path::Path::new(call.args["path"].as_str()?);
-    if path.starts_with("$TMPDIR")
-        || (path.is_absolute() && !ws.roots().iter().any(|root| path.starts_with(root)))
-    {
-        return None;
-    }
-    Some(path)
+    call.args["path"].as_str().map(std::path::Path::new)
 }
 
 fn excerpt(text: &mut String) -> usize {

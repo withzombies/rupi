@@ -26,7 +26,11 @@ impl Model for IncompleteWorker {
         }
         Ok(match step {
             0 => call("write", json!({"path":"$TMPDIR/scratch","content":"local"})),
-            1 => call("write", json!({"path":"backend.cpp","content":"partial"})),
+            1 => {
+                assert!(r.messages.iter().any(|m| matches!(m, Message::Results(rs)
+                    if rs[0].error && rs[0].content.contains("active project"))));
+                call("write", json!({"path":"backend.cpp","content":"partial"}))
+            }
             2 => call(
                 "edit",
                 json!({"path":"backend.cpp","oldText":"partial","newText":"finished"}),

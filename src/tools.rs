@@ -45,7 +45,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         };
         tools.push(Tool::new(
             "bash",
-            &format!("Run commands in the workspace. {timer} Bound fuzzers and probes explicitly. \
+            &format!("Run commands in the workspace. Keep source and tests in the project, including reproductions. {timer} Bound fuzzers and probes explicitly. \
                 For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch. \
                 Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. \
                 Verify counts of tests discovered and how many actually ran. Report only configurations and dependency paths exercised. Check the full log for warnings before claiming a clean build. \
@@ -67,7 +67,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         ));
         tools.push(Tool::new(
             "write",
-            "Create or overwrite a file, creating parent directories. Keep regression tests in the project test suite. Use $TMPDIR/name only for disposable probes and build artifacts. These files disappear after the assignment.",
+            "Create or overwrite a file in the active project, creating parent directories. Use project-relative paths. Add regression tests to the project's test suite.",
             json!({"path":path,"content":string}),
             &["path", "content"],
         ));
@@ -574,30 +574,31 @@ impl Workspace {
         }
         bail!("outside granted directories")
     }
-    // Only assignment-local clones get this grant. Keep HOME per command.
-    // File tools never expand environment variables or resolve the host /tmp.
-    pub(crate) fn prepare_scratch(&mut self) -> Result<()> {
+    // Commands share compiler scratch for one assignment. It is never a
+    // file-tool grant, even when a model learns its absolute path from Bash.
+    pub(crate) fn prepare_shell_scratch(&mut self) -> Result<()> {
         if self.scratch.is_none() {
-            let dir = tempfile::Builder::new().prefix("rupi-").tempdir()?;
-            self.grant(dir.path())?;
+            let dir = tempfile::Builder::new()
+                .prefix("rupi-")
+                .tempdir_in(std::env::temp_dir().canonicalize()?)?;
             self.scratch = Some(Arc::new(dir));
         }
         Ok(())
     }
-    // The assignment-local grant is canonical, including on macOS where
-    // the system temporary directory can be reached through a symlink.
     fn scratch_root(&self) -> Option<&Path> {
-        self.scratch.as_ref()?;
-        self.roots.last().map(PathBuf::as_path)
+        self.scratch.as_ref().map(|dir| dir.path())
     }
     pub(crate) fn resolve(&self, s: &str) -> Result<PathBuf> {
-        let path = if let Some(root) = self.scratch_root()
-            && let Ok(rel) = Path::new(s).strip_prefix("$TMPDIR")
-        {
-            root.join(rel)
-        } else {
-            self.root().join(s)
-        };
+        let path = self.root().join(s);
+        let relative = path.strip_prefix(self.root()).unwrap_or(&path);
+        ensure!(
+            !relative.starts_with("$TMPDIR")
+                && !relative.starts_with("${TMPDIR}")
+                && !self
+                    .scratch_root()
+                    .is_some_and(|root| path.starts_with(root)),
+            "Shell scratch is private. Retry with a path in the active project. Put regression tests in the project test suite."
+        );
         ensure!(
             !path.components().any(|p| p == Component::ParentDir),
             "parent traversal is not allowed"
@@ -723,9 +724,6 @@ impl Workspace {
             }
             return Ok(out);
         }
-        let temporary = self
-            .scratch_root()
-            .is_some_and(|root| path.starts_with(root));
         let (dir, path) = self.locate(&path)?;
         match name {
             "write" | "edit" => {
@@ -750,7 +748,7 @@ impl Workspace {
                 }
                 temp.as_file_mut().write_all(content.as_bytes())?;
                 temp.replace(path.file_name().context("expected file")?)?;
-                Ok(write_result(&content, changes, temporary))
+                Ok(write_result(&content, changes))
             }
             "ls" => {
                 let mut entries = dir

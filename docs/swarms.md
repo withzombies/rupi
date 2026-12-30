@@ -107,7 +107,7 @@ The footer sums output tokens across the team and divides by elapsed turn time, 
 
 | Shared | Private |
 | --- | --- |
-| Files under granted roots, live approvals and shell defaults | Each worker's conversation and temporary directory |
+| Active project, explicit file grants, live approvals and shell defaults | Each worker's conversation and shell scratch space |
 | Team board and task list | Fresh home directory per shell with `--sandbox` |
 | Model endpoint, inference slots and enabled web search | A worker's individual tool results until it reports or posts |
 
@@ -115,7 +115,7 @@ The first successful `write` or `edit` reserves a file for its author until the 
 
 The lead can integrate a finished worker's changes while others are still busy. Once the author is idle, the lead can `read` the file again and make a targeted `edit`. A successful edit transfers the reservation to the lead. A full `write` stays blocked during the handoff. A new assignment invalidates earlier reads for this purpose.
 
-Shell commands and independent rupi processes have no shared reservation system. Assign separate source files and use distinct build directories or `$TMPDIR`. For Rust workspaces, [give each worker its own Cargo target directory](sandbox.md#parallel-cargo-tests).
+Keep sources and tests in the active project so teammates can read and run them. File tools reject a worker's private shell scratch directory. Shell commands and independent rupi processes have no shared reservation system. Assign separate source files and use distinct build directories. For Rust workspaces, [give each worker its own Cargo target directory](sandbox.md#parallel-cargo-tests).
 
 ## Why this design
 

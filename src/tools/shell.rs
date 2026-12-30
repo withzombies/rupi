@@ -341,7 +341,13 @@ impl Supervision {
         let scratch;
         let mut launcher = if workspace.shell_sandbox() {
             scratch = tempfile::tempdir()?;
-            let mut shell = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
+            // Only the shell receives this grant. File tools use the project
+            // workspace, including for approvals and concurrent file claims.
+            let mut grants = workspace.clone();
+            if let Some(root) = workspace.scratch_root() {
+                grants.grant(root)?;
+            }
+            let mut shell = crate::sandbox::shell(&grants, &scratch.path().canonicalize()?)?;
             shell.arg(crate::sandbox::script(command));
             shell
         } else {

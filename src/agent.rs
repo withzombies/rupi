@@ -763,7 +763,7 @@ impl Agent {
                         persistence.record(call, &result);
                     }
                     if step.allows("edit") {
-                        progress_check.record(&self.workspace, call, &result);
+                        progress_check.record(call, &result);
                     }
                     if run.mode.is_swarm() || run.mode.is_persistent() {
                         run.board

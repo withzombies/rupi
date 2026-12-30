@@ -10,11 +10,11 @@ pub(super) struct ProgressCheck {
 }
 
 impl ProgressCheck {
-    pub fn record(&mut self, ws: &Workspace, call: &Call, result: &ToolResult) {
+    pub fn record(&mut self, call: &Call, result: &ToolResult) {
         if self.finished {
             return;
         }
-        if swarm::project_change(ws, call, result).is_some() {
+        if swarm::project_change(call, result).is_some() {
             self.finished = true;
             return;
         }
@@ -181,7 +181,7 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Read the target and nearest test. Reproduce bugs. Keep regressions in the project test suite. Use edit for changes, write for new files. Verify.".into());
+            lines.push("Keep code in the active project. Read the target and nearest test. Reproduce bugs in the project test suite. Use edit for changes, write for new files. Verify.".into());
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
@@ -211,7 +211,7 @@ impl Agent {
                 );
             }
             lines.push(format!(
-                "Run bash checks ({}). Reserve $TMPDIR for probes and builds. Avoid /tmp.",
+                "Run bash checks here ({}).",
                 self.workspace.network_scope()
             ));
             if !self.workspace.shell_sandbox() {

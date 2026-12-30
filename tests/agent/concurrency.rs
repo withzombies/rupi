@@ -57,9 +57,12 @@ impl Model for Ring {
             None => {
                 // The lead and all workers must be in flight at the same time.
                 self.0.wait().await;
-                call("write", json!({"path":"$TMPDIR/token","content":r.agent}))
+                call(
+                    "bash",
+                    json!({"command":format!(r#"printf '%s' '{}' >"$TMPDIR/token""#, r.agent)}),
+                )
             }
-            Some("write") if results.len() == 1 => {
+            Some("bash") if results.len() == 1 => {
                 call("bash", json!({"command":r#"cat "$TMPDIR/token""#}))
             }
             Some("bash") => {
