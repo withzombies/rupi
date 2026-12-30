@@ -261,3 +261,36 @@ fn message_text_cannot_impersonate_an_automatic_report() {
     let frame = render(&mut u, 110, 20);
     assert!(frame.contains("Update · Report:"), "{frame}");
 }
+
+#[test]
+fn long_sender_names_keep_the_recipient_visible_in_the_inbox() {
+    let mut u = ui();
+    post(
+        &mut u,
+        "inspect-compression-design",
+        Some("lead"),
+        "need a decision",
+    );
+    u.open(Panel::Board);
+    let screen = render(&mut u, 80, 18);
+    assert!(screen.contains("… → lead"), "{screen}");
+    assert!(screen.contains("inspect-compression-design → lead"));
+}
+
+#[test]
+fn a_filter_change_while_paused_does_not_make_old_posts_look_new() {
+    let mut u = ui();
+    for who in ["dev", "dev", "lead", "lead", "lead"] {
+        post(&mut u, who, None, "old");
+    }
+    u.open(Panel::Board);
+    key(&mut u, K::Char('p'), Mod::NONE);
+    render(&mut u, 110, 20);
+    key(&mut u, K::Home, Mod::NONE);
+    key(&mut u, K::Char('p'), Mod::NONE);
+    let screen = render(&mut u, 110, 20);
+    assert!(!screen.contains("1 new"), "{screen}");
+    post(&mut u, "dev", None, "unrelated");
+    post(&mut u, "lead", None, "new decision");
+    assert!(render(&mut u, 110, 20).contains("1 new"));
+}

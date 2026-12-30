@@ -291,10 +291,9 @@ fn inbox(f: &mut Frame, ui: &mut Ui, list: Rect, reader: Rect) {
             .iter()
             .map(|&i| {
                 let entry = &b.posts[i];
-                let p = &entry.post;
                 ListItem::new(vec![
-                    Line::from(clean(&p.heading())),
-                    Line::from(entry.preview()),
+                    Line::from(entry.route(list.width)),
+                    Line::from(format!("{} · {}", entry.label(), entry.preview)),
                 ])
             })
             .collect();

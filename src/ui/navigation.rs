@@ -35,9 +35,12 @@ impl Scroll {
         }
     }
 
+    pub fn mark_seen(&mut self, count: usize) {
+        self.seen = count;
+    }
     pub fn unseen(&mut self, count: usize) -> usize {
         if self.follow {
-            self.seen = count;
+            self.mark_seen(count);
         }
         count.saturating_sub(self.seen)
     }

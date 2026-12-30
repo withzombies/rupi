@@ -4,16 +4,43 @@ use super::*;
 pub(super) struct Entry {
     pub post: Post,
     kind: Option<PostKind>,
+    pub preview: String,
 }
 impl Entry {
-    pub fn preview(&self) -> String {
-        let text = &self.post.message;
-        let body = match self.kind {
+    fn new(post: Post, kind: Option<PostKind>) -> Self {
+        let text = &post.message;
+        let body = match kind {
             Some(PostKind::FirstEdit) => text.strip_prefix("[Progress] "),
             Some(PostKind::Report) => text.strip_prefix("Report: "),
             _ => None,
         };
-        format!("{} · {}", self.label(), short(body.unwrap_or(text), 48))
+        let preview = short(body.unwrap_or(text), 48);
+        Self {
+            post,
+            kind,
+            preview,
+        }
+    }
+    // Worker names are ASCII. Reserve space for both ends of the route.
+    pub fn route(&self, width: u16) -> String {
+        let from = &self.post.from;
+        let to = self.post.to.as_deref().unwrap_or("all");
+        let room = usize::from(width.saturating_sub(5));
+        let right = to
+            .len()
+            .min((room / 2).max(room.saturating_sub(from.len())));
+        let shortened = |s: &str, n: usize| {
+            if s.len() > n {
+                short(s, n.saturating_sub(1))
+            } else {
+                clean(s)
+            }
+        };
+        format!(
+            "{} → {}",
+            shortened(from, room - right),
+            shortened(to, right)
+        )
     }
     pub fn label(&self) -> &'static str {
         match self.kind {
@@ -31,6 +58,7 @@ pub(super) struct Board {
     names: Vec<String>,
     pub(super) tasks: BTreeMap<String, String>,
     pub(super) posts: Vec<Entry>,
+    visible: Vec<usize>,
     pub(super) selected: usize,
     pub(super) filter: Option<String>,
     pub(super) scroll: Scroll,
@@ -42,6 +70,7 @@ impl Default for Board {
             names: vec!["lead".into()],
             tasks: Default::default(),
             posts: vec![],
+            visible: vec![],
             selected: 0,
             filter: None,
             scroll: Scroll::for_panel(Panel::Board),
@@ -66,18 +95,16 @@ impl Board {
         if let Some(t) = &p.to {
             self.add(t)
         }
-        self.posts.push(Entry { post: p, kind });
+        if self.filter.as_ref().is_none_or(|n| p.involves(n)) {
+            self.visible.push(self.posts.len());
+        }
+        self.posts.push(Entry::new(p, kind));
         if self.scroll.follow {
             self.latest()
         }
     }
     fn last_index(&self) -> usize {
-        if self.filter.is_none() {
-            self.posts.len()
-        } else {
-            self.visible().len()
-        }
-        .saturating_sub(1)
+        self.visible.len().saturating_sub(1)
     }
     fn latest(&mut self) {
         self.selected = self.last_index();
@@ -87,13 +114,8 @@ impl Board {
             self.scroll.offset = 0;
         }
     }
-    pub(super) fn visible(&self) -> Vec<usize> {
-        self.posts
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| self.filter.as_ref().is_none_or(|n| p.post.involves(n)))
-            .map(|(i, _)| i)
-            .collect()
+    pub(super) fn visible(&self) -> &[usize] {
+        &self.visible
     }
     pub(super) fn post(&self) -> Option<&Post> {
         self.visible()
@@ -109,9 +131,8 @@ impl Board {
             self.scroll = if next == last {
                 Scroll::for_panel(Panel::Board)
             } else {
-                let mut scroll = Scroll::for_panel(Panel::Board);
-                scroll.unseen(last + 1);
-                scroll.follow = false;
+                let mut scroll = Scroll::default();
+                scroll.mark_seen(last + 1);
                 scroll
             };
         }
@@ -130,6 +151,18 @@ impl Board {
                 .or(self.names.first())
                 .cloned(),
         };
+        self.visible = self
+            .posts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                self.filter
+                    .as_ref()
+                    .is_none_or(|n| entry.post.involves(n))
+                    .then_some(i)
+            })
+            .collect();
+        self.scroll.mark_seen(self.visible.len());
         self.latest()
     }
 }
