@@ -491,12 +491,17 @@ impl Agent {
                     pool: &run.board.pool,
                     observer: &*self.observer,
                 };
+                let report = if tools.is_empty() {
+                    run.progress.as_ref().and_then(|p| p.report_input(history))
+                } else {
+                    None
+                };
                 let reply = match sdk::infer(
                     &*self.model,
                     &events,
                     who,
                     &system,
-                    history,
+                    report.as_deref().unwrap_or(history),
                     &tools,
                     options,
                 )

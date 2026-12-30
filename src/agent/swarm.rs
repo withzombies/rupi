@@ -13,6 +13,36 @@ pub(super) struct Progress {
     shell: Option<String>,
 }
 impl Progress {
+    // A tool-free final report changes the request prefix. Reprocessing an
+    // entire implementation can take longer than the report itself. Excerpt
+    // read results only for a writer, preserving calls verbatim plus all
+    // checks, errors, instructions and posts. A follow-up still gets the
+    // original history.
+    pub(super) fn report_input(&self, history: &[Message]) -> Option<Vec<Message>> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let mut saved = 0;
+        let mut report = history.to_vec();
+        for message in &mut report {
+            match message {
+                Message::Assistant(reply) => {
+                    saved += std::mem::take(&mut reply.reasoning).len();
+                }
+                Message::Results(results) => {
+                    for r in results {
+                        if !r.error && matches!(r.name.as_str(), "read" | "ls" | "find" | "grep") {
+                            saved += excerpt(&mut r.content);
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        // Leave ordinary short assignments alone.
+        (saved >= 64 * 1024).then_some(report)
+    }
+
     // Use the original grants, which exclude a worker's private scratch root.
     pub(super) fn record(
         &mut self,
@@ -60,6 +90,23 @@ impl Progress {
         }
         details.join("\n")
     }
+}
+
+fn excerpt(text: &mut String) -> usize {
+    if text.len() <= 4096 {
+        return 0;
+    }
+    let before = text.len();
+    let preview = json!({
+        "result_bytes":before,
+        "report_preview_start": &text[..text.floor_char_boundary(1024)],
+        "report_preview_end": &text[text.ceil_char_boundary(before - 1024)..],
+    })
+    .to_string();
+    if preview.len() < before {
+        *text = preview;
+    }
+    before - text.len()
 }
 
 fn brief(s: &str) -> String {

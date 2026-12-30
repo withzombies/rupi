@@ -20,6 +20,8 @@ A swarm ends with its turn. The board is shared in memory. Saved sessions retain
 
 The first successful `write` or `edit` to a project file in each assignment wakes the lead with a **[Progress]** post. The lead can check integration while the worker continues. Private scratch files don't trigger a post. If an assignment fails, the report includes up to six changed paths from file tools and the last Bash command's result when available. The lead still needs to verify the files and run any missing checks.
 
+A worker that changed project files may have read hundreds of kilobytes by its last step. For that report alone, rupi can drop previous reasoning and preview the beginning and end of long file inspection results when doing so saves at least 64 KiB. The report keeps every tool call, shell result, error and message from the team. Follow-up assignments still use the full conversation.
+
 ## Send a message
 
 ```text

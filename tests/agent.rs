@@ -1819,6 +1819,88 @@ async fn a_worker_can_report_partial_progress_before_its_step_limit() {
     assert_eq!(answer, "received partial report");
 }
 
+#[tokio::test]
+async fn final_writer_report_keeps_calls_and_checks_but_excerpts_long_reads() -> Result<()> {
+    struct Writer;
+    #[async_trait::async_trait]
+    impl Model for Writer {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent == "lead" {
+                return Ok(if r.messages.len() == 1 {
+                    call(
+                        "subagent",
+                        json!({"tasks":[{"name":"writer","task":"write numbers"}]}),
+                    )
+                } else {
+                    assert!(format!("{:?}", r.messages).contains("report with evidence"));
+                    say("done")
+                });
+            }
+            let body = format!("first line\n{}\nlast line", "零壹".repeat(7900));
+            match r.messages.len() {
+                1 => {
+                    let mut write = call("write", json!({"path":"numbers","content":body}));
+                    write.reasoning = "private".repeat(12000);
+                    return Ok(write);
+                }
+                3 => return Ok(call("read", json!({"path":"numbers"}))),
+                5 => {
+                    let Message::Results(results) = &r.messages[4] else {
+                        panic!()
+                    };
+                    assert_eq!(results[0].content, body);
+                    assert!(
+                        matches!(&r.messages[1], Message::Assistant(reply) if !reply.reasoning.is_empty())
+                    );
+                    return Ok(call(
+                        "bash",
+                        json!({"command":"test -s numbers && echo checked-123"}),
+                    ));
+                }
+                _ => (),
+            }
+            assert!(r.tools.is_empty());
+            let Message::Assistant(write) = &r.messages[1] else {
+                panic!()
+            };
+            assert_eq!(write.calls[0].args["content"], body);
+            assert!(write.reasoning.is_empty());
+            let Message::Results(read) = &r.messages[4] else {
+                panic!()
+            };
+            let preview: Value = serde_json::from_str(&read[0].content)?;
+            assert_eq!(preview["result_bytes"], body.len());
+            assert!(
+                preview["report_preview_start"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("first line")
+            );
+            assert!(
+                preview["report_preview_end"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("last line")
+            );
+            assert!(
+                matches!(&r.messages[6],Message::Results(results) if results[0].content.contains("checked-123"))
+            );
+            Ok(say("report with evidence"))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.model = Arc::new(Writer);
+    a.access = Access::All;
+    a.max_steps = 4;
+    a.run(&mut Session::default(), "try it", Mode::Chat).await?;
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("numbers"))?,
+        format!("first line\n{}\nlast line", "零壹".repeat(7900))
+    );
+    Ok(())
+}
+
 #[derive(Default)]
 struct RetryWorker(std::sync::Mutex<Vec<&'static str>>);
 impl Observer for RetryWorker {
