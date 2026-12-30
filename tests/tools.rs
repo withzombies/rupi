@@ -87,13 +87,36 @@ async fn file_errors_explain_which_path_or_replacement_to_fix() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("edit 2") && error.contains("unique") && error.contains("surrounding"),
+        error.contains("edit 2")
+            && error.contains("unique")
+            && error.contains("surrounding")
+            && error.contains("line 2"),
         "{error}"
     );
     assert_eq!(
         fs::read_to_string(d.path().join("shared")).unwrap(),
         "start\nAAA\nend\n"
     );
+}
+
+#[tokio::test]
+async fn ambiguous_edits_locate_the_first_and_last_match_in_the_original_file() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    let src = "α\r\nA λ\r\nend\r\nB λ\r\nend\r\nC λ\r\nend\r\n";
+    fs::write(d.path().join("shared"), src).unwrap();
+    let args = json!({"path":"shared","edits":[
+        {"oldText":"α","newText":"more\nlines"},
+        {"oldText":"λ\r\nend","newText":"done"}
+    ]});
+    let preview = w.preview("edit", &args).err().unwrap().to_string();
+    let apply = w.execute("edit", &args).await.unwrap_err().to_string();
+    assert_eq!(preview, apply);
+    assert!(
+        apply.contains("edit 2") && apply.contains("line 2") && apply.contains("line 6"),
+        "{apply}"
+    );
+    assert_eq!(fs::read_to_string(d.path().join("shared")).unwrap(), src);
 }
 
 #[tokio::test]

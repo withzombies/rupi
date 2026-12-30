@@ -521,10 +521,23 @@ fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
         let i = text.find(old).with_context(|| {
             format!("edit {n} oldText missing. Read the current file and match it exactly.")
         })?;
-        ensure!(
-            Some(i) == text.rfind(old),
-            "edit {n} oldText is not unique. Include surrounding lines in oldText and newText."
-        );
+        // Looking from both ends catches overlapping matches (AA in AAA).
+        // Report original line numbers so a retry can read just those regions.
+        if let Some(last) = text.rfind(old)
+            && last != i
+        {
+            let lines = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
+            let first = 1 + lines(&text[..i]);
+            let last = first + lines(&text[i..last]);
+            let location = if first == last {
+                format!("multiple matches on line {first}")
+            } else {
+                format!("first on line {first}, last on line {last}")
+            };
+            bail!(
+                "edit {n} oldText is not unique ({location}). Include surrounding lines in oldText and newText."
+            );
+        }
         changes.push((i, i + old.len(), field(e, "newText")?));
     }
     changes.sort_unstable();
