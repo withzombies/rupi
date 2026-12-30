@@ -15,6 +15,17 @@ pub(super) fn editor(text: &str) -> TextArea<'static> {
     e.insert_str(text);
     e
 }
+/// TextArea counts characters, while string slices use byte offsets.
+pub(super) fn cursor_line<'a>(area: &'a TextArea<'_>) -> (&'a str, &'a str) {
+    let cursor = area.cursor();
+    let line = &area.lines()[cursor.0];
+    let split = line
+        .char_indices()
+        .nth(cursor.1)
+        .map_or(line.len(), |(i, _)| i);
+    line.split_at(split)
+}
+
 /// Only the main editor owns folded pastes. Commands and answers are literal
 /// even when it happens to mention a marker in another draft.
 pub(super) enum Source {

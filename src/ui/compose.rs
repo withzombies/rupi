@@ -76,7 +76,7 @@ impl Ui {
     /// Review the expanded text but keep the exact draft for cancellation.
     pub(super) fn import_uploads(&mut self, draft: &str) -> bool {
         let expanded;
-        let text = if draft.contains("[pasted ") {
+        let text = if draft.contains(paste::PREFIX) {
             expanded = self.pastes.expand(draft);
             expanded.as_str()
         } else {

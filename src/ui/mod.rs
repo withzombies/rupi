@@ -3,6 +3,7 @@ mod bridge;
 mod changes;
 mod clipboard;
 mod commands;
+mod completion;
 mod compose;
 mod context;
 mod driver;
@@ -863,61 +864,6 @@ impl Ui {
             // The unsent draft still has its own, current markers.
             editor(&text)
         };
-    }
-    fn complete(&mut self) {
-        let line = self.edit.lines().join("\n");
-        let word = line.split_whitespace().next_back().unwrap_or("");
-        if word.is_empty() || line.ends_with(char::is_whitespace) {
-            return;
-        }
-        let mut matches: Vec<String> = {
-            let (dir, stem) = word
-                .rsplit_once('/')
-                .map(|(d, s)| (format!("{d}/"), s))
-                .unwrap_or((String::new(), word));
-            if dir.starts_with('/') || dir.split('/').any(|p| p == "..") {
-                return;
-            }
-            let Ok(files) = std::fs::read_dir(
-                self.settings
-                    .workspace
-                    .root()
-                    .join(&dir)
-                    .canonicalize()
-                    .ok()
-                    .filter(|p| p.starts_with(self.settings.workspace.root()))
-                    .unwrap_or_default(),
-            ) else {
-                return;
-            };
-            files
-                .flatten()
-                .filter_map(|f| {
-                    let name = f.file_name().into_string().ok()?;
-                    name.starts_with(stem).then(|| {
-                        format!(
-                            "{dir}{name}{}",
-                            if f.file_type().is_ok_and(|t| t.is_dir()) {
-                                "/"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                })
-                .take(100)
-                .collect()
-        };
-        matches.sort();
-        if matches.len() == 1 {
-            self.edit = editor(&format!(
-                "{}{}",
-                &line[..line.len() - word.len()],
-                matches[0]
-            ))
-        } else if !matches.is_empty() {
-            self.note(matches.join("   "), MUTED)
-        }
     }
 }
 

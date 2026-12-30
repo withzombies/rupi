@@ -4,6 +4,7 @@ use super::*;
 use ratatui_textarea::CursorMove;
 use std::collections::BTreeMap;
 
+pub(super) const PREFIX: &str = "[pasted ";
 pub const THRESHOLD: usize = 1024;
 
 #[derive(Default)]
@@ -14,7 +15,7 @@ pub(super) struct Pastes {
 
 impl Pastes {
     pub fn fold(&mut self, text: String) -> String {
-        if text.len() <= THRESHOLD && !text.contains("[pasted ") {
+        if text.len() <= THRESHOLD && !text.contains(PREFIX) {
             return text;
         }
         // Keep the action and its visibility visible. Folding a private
@@ -25,13 +26,13 @@ impl Pastes {
         }
         self.marker(text)
     }
-    fn marker(&mut self, text: String) -> String {
+    pub(super) fn marker(&mut self, text: String) -> String {
         if let Some((marker, _)) = self.bodies.iter().find(|(_, body)| **body == text) {
             return marker.clone();
         }
         self.seq += 1;
         let lines = 1 + text.matches('\n').count();
-        let marker = format!("[pasted {lines} lines #{}]", self.seq);
+        let marker = format!("{PREFIX}{lines} lines #{}]", self.seq);
         self.bodies.insert(marker.clone(), text);
         marker
     }
@@ -40,7 +41,7 @@ impl Pastes {
         // pasted document is data and must never refer to a different paste.
         let mut out = String::new();
         let mut rest = text;
-        while let Some((prefix, tail)) = rest.split_once("[pasted ") {
+        while let Some((prefix, tail)) = rest.split_once(PREFIX) {
             out.push_str(prefix);
             rest = &rest[prefix.len()..];
             if let Some(end) = rest.find(']')
@@ -49,7 +50,7 @@ impl Pastes {
                 out.push_str(body);
                 rest = &rest[end + 1..];
             } else {
-                out.push_str("[pasted ");
+                out.push_str(PREFIX);
                 rest = tail;
             }
         }
@@ -59,14 +60,13 @@ impl Pastes {
     /// History contains expanded text. A marker in it is always literal,
     /// even if the current editor happens to know a marker with that name.
     pub fn recall(&mut self, text: &str) -> TextArea<'static> {
-        if input::unquote_prompt(text) != text
-            && (text.len() > THRESHOLD || text.contains("[pasted "))
+        if input::unquote_prompt(text) != text && (text.len() > THRESHOLD || text.contains(PREFIX))
         {
             // A marker already protects the command prefix. Keep only the
             // message inside it, since expansion happens after dispatch.
             return editor(&self.marker(input::unquote_prompt(text).to_owned()));
         }
-        if text.contains("[pasted ") {
+        if text.contains(PREFIX) {
             return editor(&self.fold(text.to_owned()));
         }
         let mut draft = text.to_owned();
@@ -84,19 +84,19 @@ impl Pastes {
         if self.bodies.is_empty() || edit.selection_range().is_some() {
             return false;
         }
-        let pos = edit.cursor();
-        let before: String = edit.lines()[pos.0].chars().take(pos.1).collect();
-        let Some(start) = before.rfind("[pasted ") else {
+        let (before, _) = input::cursor_line(edit);
+        let Some(start) = before.rfind(PREFIX) else {
             return false;
         };
         let marker = &before[start..];
         if !self.bodies.contains_key(marker) {
             return false;
         }
-        for _ in 0..marker.len() {
+        let count = marker.chars().count();
+        for _ in 0..count {
             edit.move_cursor(CursorMove::Back);
         }
-        edit.delete_str(marker.len())
+        edit.delete_str(count)
     }
 }
 
