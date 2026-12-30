@@ -23,7 +23,7 @@ impl Run<'_> {
         if stage == Stage::Assign {
             return (access, vec![delegate(agent.workers)]);
         }
-        let mut tools = self.available_tools(agent, access, workspace);
+        let mut tools = self.available_tools(agent, access, workspace, stage);
         match stage {
             Stage::Inspect => tools.retain(|tool| {
                 matches!(
@@ -50,7 +50,7 @@ impl Run<'_> {
                 tools.push(delegate(agent.workers));
                 tools.push(Tool::new(
                     "continue_solo",
-                    "Only for a serial dependency or explicit lead-only instruction. Call alone and explain why no independent work is available. Reconsider assignments after a few steps.",
+                    "Restore your permitted work tools for a serial dependency, lead-only work or a blocker check. Call alone with the reason. Reconsider assignments after a few steps.",
                     json!({"reason":{"type":"string","minLength":1}}),
                     &["reason"],
                 ));
@@ -101,7 +101,13 @@ impl Run<'_> {
         )
     }
 
-    fn available_tools(&self, agent: &Agent, access: Access, workspace: &Workspace) -> Vec<Tool> {
+    fn available_tools(
+        &self,
+        agent: &Agent,
+        access: Access,
+        workspace: &Workspace,
+        stage: Stage,
+    ) -> Vec<Tool> {
         let mut ts = tools::definitions_for(access != Access::Read, workspace.bash_limits());
         if self.board.jobs.logging() {
             ts.push(Tool::new("shell_log","Read 8 KiB from a retained command log. Use query for literal search, offset for a zero-based byte position. Omit id to list logs.",json!({"id":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&[]));
@@ -127,7 +133,7 @@ impl Run<'_> {
         if self.lead() {
             if self.mode.is_persistent() {
                 ts.extend(
-                    persistent::tools()
+                    persistent::tools(stage)
                         .into_iter()
                         .filter(|tool| tool.name != "sleep" || !self.board.has_queued_turn()),
                 );

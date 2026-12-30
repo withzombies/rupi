@@ -230,6 +230,105 @@ async fn persistent_swarm_full_waits_return_control_while_instant_polls_back_off
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn temporary_assignment_tools_cannot_end_a_persistent_swarm_as_blocked() -> Result<()> {
+    for access in [Access::Read, Access::Write] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.workers = 1;
+        a.max_steps = 14;
+        a.access = access;
+        a.model = respond(move |r| {
+            let has = |name| r.tools.iter().any(|t| t.name == name);
+            if r.agent == "dev" {
+                return Ok(say("initial checks passed"));
+            }
+            if r.tools.len() == 1 && has("subagent") {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"inspect"}]}),
+                ));
+            }
+            let last = r
+                .messages
+                .iter()
+                .rev()
+                .find_map(|m| match m {
+                    Message::Results(rs) => rs.first(),
+                    _ => None,
+                })
+                .unwrap();
+            if has("continue_solo") {
+                assert!(!has("read"));
+                let finish = r
+                    .tools
+                    .iter()
+                    .find(|t| t.name == "finish_persistent")
+                    .unwrap();
+                assert_eq!(
+                    finish.schema["properties"]["status"]["enum"],
+                    json!(["user_limit"])
+                );
+                assert!(r.system.contains("continue_solo") && r.system.contains("blocker"));
+                if last.name != "read" {
+                    // Replay a stale call from before reassignment.
+                    return Ok(call("read", json!({"path":"missing"})));
+                }
+                assert!(
+                    last.error
+                        && last.content.contains("subagent")
+                        && last.content.contains("continue_solo"),
+                    "{last:?}"
+                );
+                return Ok(call(
+                    "finish_persistent",
+                    json!({
+                        "status":"blocked", "summary":"Finished tests", "evidence":"Inspection tools unavailable",
+                        "alternatives":"Cannot inspect the project in this mode."
+                    }),
+                ));
+            }
+            assert!(has("read") && !has("bash"));
+            assert_eq!(has("write"), access == Access::Write);
+            Ok(match last.name.as_str() {
+                "finish_persistent" => {
+                    assert!(has("subagent"));
+                    assert!(
+                        last.error && last.content.contains("assignment"),
+                        "{last:?}"
+                    );
+                    call("ls", json!({"path":"."}))
+                }
+                "ls" => {
+                    assert!(!last.error);
+                    call(
+                        "finish_persistent",
+                        json!({
+                            "status":"blocked", "summary":"Need source files", "evidence":"Project is empty",
+                            "alternatives":"Worker checked too. Need the existing project to continue."
+                        }),
+                    )
+                }
+                _ if format!("{:?}", r.messages).contains("Report: initial checks passed") => {
+                    say("Checked.")
+                }
+                _ => call("board", json!({"wait":5})),
+            })
+        });
+        let mut session = Session::default();
+        let answer = a
+            .run(
+                &mut session,
+                "check the existing project",
+                Mode::PersistentSwarm,
+            )
+            .await?;
+        assert!(answer.contains("Project is empty"), "{answer}");
+        assert_eq!(session.posts.len(), 1);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn persistent_swarm_can_post_and_update_the_plan_without_leaving_reassignment() -> Result<()>
 {

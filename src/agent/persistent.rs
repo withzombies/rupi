@@ -15,8 +15,32 @@ After the original task, pursue one useful improvement at a time within scope an
 Repeat passing checks only for new changes or unresolved risks. Use sleep for external waits. \
 Use finish_persistent only for an explicit user limit or evidence that all useful work is blocked.";
 
-pub(super) fn tools() -> [Tool; 3] {
+pub(super) fn tools(stage: Stage) -> [Tool; 3] {
     let string = json!({"type":"string"});
+    let limit = json!({"type":"string","description":"Quote the user's exact stopping condition."});
+    let finish = if stage == Stage::Regroup {
+        Tool::new(
+            "finish_persistent",
+            "Call alone only when an explicit user limit was reached. To verify a blocker, use continue_solo.",
+            json!({
+                "status":{"type":"string","enum":["user_limit"]},
+                "summary":string, "evidence":string, "limit":limit
+            }),
+            &["status", "summary", "evidence", "limit"],
+        )
+    } else {
+        Tool::new(
+            "finish_persistent",
+            "Call alone only if every useful avenue is blocked or an explicit user limit was reached. Finishing a task or passing tests is progress. Continue improving.",
+            json!({
+                "status":{"type":"string","enum":["blocked","user_limit"]},
+                "summary":string, "evidence":string,
+                "alternatives":{"type":"string","description":"For blocked, explain which other useful improvements you tried and what prevents them."},
+                "limit":limit
+            }),
+            &["status", "summary", "evidence"],
+        )
+    };
     [
         Tool::new(
             "current_time",
@@ -33,17 +57,7 @@ pub(super) fn tools() -> [Tool; 3] {
             }),
             &["duration_ms"],
         ),
-        Tool::new(
-            "finish_persistent",
-            "Call alone only if every useful avenue is blocked or an explicit user limit was reached. Finishing a task or passing tests is progress. Continue improving.",
-            json!({
-                "status":{"type":"string","enum":["blocked","user_limit"]},
-                "summary":string, "evidence":string,
-                "alternatives":{"type":"string","description":"For blocked, explain which other useful improvements you tried and what prevents them."},
-                "limit":{"type":"string","description":"For user_limit, quote the user's exact stopping condition."}
-            }),
-            &["status", "summary", "evidence"],
-        ),
+        finish,
     ]
 }
 
@@ -52,7 +66,7 @@ pub(super) fn solo(args: &Value, count: usize) -> Result<String> {
     let reason = field(args, "reason")?.trim();
     ensure!(
         !reason.is_empty(),
-        "explain the serial dependency or lead-only instruction"
+        "explain the serial dependency, lead-only work or blocker to verify"
     );
     Ok(format!(
         "Continue this step yourself. Reassess independent work within {SOLO_STEPS} steps."
@@ -130,13 +144,16 @@ impl Work {
     pub(super) fn finish(
         &mut self,
         run: &Run<'_>,
-        args: &Value,
-        count: usize,
+        stage: Stage,
+        calls: &[Call],
         objective: &str,
         input: &overflow::TurnInput,
         history: &[Message],
     ) -> Result<String> {
-        ensure!(count == 1, "call finish_persistent alone");
+        let [call] = calls else {
+            bail!("call finish_persistent alone");
+        };
+        let args = &call.args;
         ensure!(
             !run.board.decision.pending(),
             "wait for the pending answer before finishing"
@@ -155,6 +172,14 @@ impl Work {
         let evidence = required("evidence")?;
         match required("status")? {
             "blocked" => {
+                // Some providers repeat calls from the previous tool set.
+                // Check the blocker with the lead's normal tools in view.
+                if stage == Stage::Regroup {
+                    self.solo_steps = 0;
+                    bail!(
+                        "The assignment step temporarily hid your work tools. Your permitted tools are available again. Check the blocker and try an independent improvement within scope. Finish only if all useful work is blocked."
+                    );
+                }
                 ensure!(
                     !run.board.pool.pending() && run.board.jobs.running() == 0,
                     "wait for outstanding workers and background jobs before declaring a blocker"

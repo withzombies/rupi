@@ -718,6 +718,8 @@ impl Agent {
                     let outcome = if !step.allows(&call.name) {
                         Err(anyhow::anyhow!(if stage.launching() {
                             self.launch_hint()
+                        } else if stage == Stage::Regroup {
+                            "This is the assignment step. Use subagent for independent work or continue_solo to resume your permitted tools for a lead-only check."
                         } else {
                             "tool unavailable in this mode"
                         }))
@@ -727,14 +729,7 @@ impl Agent {
                         persistent::solo(&call.args, reply.calls.len())
                     } else if call.name == "finish_persistent" {
                         persistence
-                            .finish(
-                                &run,
-                                &call.args,
-                                reply.calls.len(),
-                                objective,
-                                &turn_input,
-                                history,
-                            )
+                            .finish(&run, stage, &reply.calls, objective, &turn_input, history)
                             .inspect(|s| finish = Some(s.clone()))
                     } else if call.name == "finish_goal" {
                         if run.board.pool.pending() {

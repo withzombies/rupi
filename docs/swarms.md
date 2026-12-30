@@ -66,7 +66,7 @@ Open **Ctrl-O** or `/activity` to see a list beside a reader. Below 80 columns, 
 | Enter or z | Expand or collapse the reader |
 | PgUp / PgDn, Home / End | Scroll, jump to the start or follow the latest output |
 | f | Pause or resume following |
-| m | Message an active swarm member from Agents or reply to a Board post |
+| m | Message a swarm member from Agents or reply to a Board post |
 | p, [ / ] | Cycle participant filters on the Board or jump between posts |
 | o | Open the selected post's author in Agents |
 | c | Select transcript text in Agents or copy a Board message |
@@ -89,7 +89,9 @@ Use `/persistent-swarm TASK` or `rupi --persistent --swarm "TASK"` for ongoing t
 
 An idle roster gives the lead time to integrate the last round. After a progress report or four lead-only work steps, Rupi shows **Planning the next swarm assignments**. The footer says **lead assigning** while the lead decides which tasks can run independently. If work must proceed serially, the lead can use `continue_solo` with a reason visible in the transcript and session journal. This leaves room for another four work steps before Rupi checks again.
 
-While assigning, the lead can post verified results to the board and update the plan. Both actions leave the next assignment decision open. The lead can still ask a question, wait for an external event or report an explicit limit or blocker. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment. A regular `/swarm` turn can end once the task is verified.
+While assigning, the lead can post verified results to the board, update the plan, ask a question, wait for an external event or stop at an explicit user limit. Posting and updating the plan leave the next assignment decision open. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment.
+
+The assignment step temporarily hides the lead's file and shell tools. To verify a blocker, the lead can use `continue_solo` to get its usual tools back. If it tries to declare a blocker during assignment, Rupi returns it to those tools to reassess within the same permissions. A regular `/swarm` turn can end once the task is verified.
 
 ## How much parallelism?
 

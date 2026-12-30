@@ -82,7 +82,7 @@ impl Agent {
             return format!(
                 "You lead a persistent swarm. All workers are idle. They can {abilities}. {split} \
                  Use subagent for the next independent tasks (1–{} workers). Reuse idle names and act on existing findings. \
-                 Respect stop conditions and external waits. If only serial or lead-only work remains, call continue_solo with the specific reason.",
+                 This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect user limits and external waits.",
                 self.workers
             );
         }
@@ -265,7 +265,9 @@ impl Agent {
             );
         }
         if has("finish_persistent") {
-            lines.push(persistent::GUIDANCE.into());
+            if stage != Stage::Regroup {
+                lines.push(persistent::GUIDANCE.into());
+            }
             if run.board.has_queued_turn() {
                 lines.push("A user task is queued. Wrap up the current action and give a progress report now.".into());
             }
