@@ -340,7 +340,7 @@ impl Workspace {
         };
         let after = match name {
             "write" => field(a, "content")?.to_owned(),
-            "edit" => replace(before.clone().with_context(|| missing_file(&path))?, a)?,
+            "edit" => replace(before.as_deref().with_context(|| missing_file(&path))?, a)?.0,
             _ => bail!("unknown mutation"),
         };
         Ok(Preview::File {
@@ -419,10 +419,10 @@ impl Workspace {
             }
             "write" | "edit" => {
                 ensure!(path.file_name().is_some(), "expected file");
-                let content = if name == "write" {
-                    field(a, "content")?.to_owned()
+                let (content, changes) = if name == "write" {
+                    (field(a, "content")?.to_owned(), vec![])
                 } else {
-                    replace(read_text(dir, &path)?, a)?
+                    replace(&read_text(dir, &path)?, a)?
                 };
                 let parent = path.parent().context("missing parent")?;
                 let parent = if parent.as_os_str().is_empty() {
@@ -439,7 +439,7 @@ impl Workspace {
                 }
                 temp.as_file_mut().write_all(content.as_bytes())?;
                 temp.replace(path.file_name().context("expected file")?)?;
-                Ok(format!("Wrote {} bytes", content.len()))
+                Ok(write_result(&content, changes))
             }
             "ls" => {
                 let mut entries = dir
@@ -482,7 +482,9 @@ fn read_text(dir: &Dir, path: &Path) -> Result<String> {
     ensure!(s.len() <= LIMIT as usize, "file exceeds 32 MiB");
     Ok(s)
 }
-fn replace(mut text: String, a: &Value) -> Result<String> {
+// Match everything against the original. Build the new file once, retaining
+// positions in its coordinate space even when earlier edits add lines.
+fn replace(text: &str, a: &Value) -> Result<(String, Vec<usize>)> {
     let edits = match a.get("edits") {
         Some(v) => v.as_array().context("expected edits array")?.as_slice(),
         None => std::slice::from_ref(a),
@@ -503,13 +505,58 @@ fn replace(mut text: String, a: &Value) -> Result<String> {
         changes.push((i, i + old.len(), field(e, "newText")?));
     }
     changes.sort_unstable();
-    let mut boundary = text.len();
-    for (start, end, new) in changes.into_iter().rev() {
-        ensure!(end <= boundary, "overlapping edits");
-        text.replace_range(start..end, new);
-        boundary = start
+    let mut after = String::with_capacity(text.len());
+    let mut positions = Vec::new();
+    let mut cursor = 0;
+    for (start, end, new) in changes {
+        ensure!(cursor <= start, "overlapping edits");
+        after.push_str(&text[cursor..start]);
+        let old = &text[start..end];
+        if old != new && positions.len() < 6 {
+            let same = old
+                .bytes()
+                .zip(new.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            positions.push(after.len() + new.floor_char_boundary(same));
+        }
+        after.push_str(new);
+        cursor = end;
     }
-    Ok(text)
+    after.push_str(&text[cursor..]);
+    ensure!(
+        after != text,
+        "file unchanged. Check oldText and newText before retrying."
+    );
+    Ok((after, positions))
+}
+
+// A replacement may cover only an operator or a prefix of a number. Return
+// the resulting line so the model can check the actual value it changed.
+fn write_result(text: &str, positions: Vec<usize>) -> String {
+    let mut result = format!("Wrote {} bytes", text.len());
+    let mut offset = 0;
+    let mut number = 1;
+    for pos in positions {
+        if pos < offset {
+            continue;
+        }
+        let prefix = &text[offset..pos];
+        number += prefix.bytes().filter(|&b| b == b'\n').count();
+        let start = prefix.rfind('\n').map_or(offset, |i| offset + i + 1);
+        let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
+        let left = text.ceil_char_boundary(start.max(pos.saturating_sub(120)));
+        let right = text.floor_char_boundary(end.min(pos + 160));
+        let before = if left > start { "…" } else { "" };
+        let after = if right < end { "…" } else { "" };
+        result.push_str(&format!(
+            "\n{number} | {before}{}{after}",
+            &text[left..right]
+        ));
+        offset = end + 1;
+        number += 1;
+    }
+    result
 }
 fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
     let pattern = field(a, "pattern")?;

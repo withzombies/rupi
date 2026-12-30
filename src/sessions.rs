@@ -138,7 +138,9 @@ impl Recorder {
                     } else if r.name == "bash" {
                         "exit 0".into()
                     } else {
-                        crate::clean(&r.content)
+                        // Edited source belongs in the transcript, not in the
+                        // short action journal used to resume interrupted turns.
+                        crate::clean(r.content.lines().next().unwrap_or_default())
                     };
                     let record = Record::Action {
                         summary: format!("{who} · {action} · {outcome}"),

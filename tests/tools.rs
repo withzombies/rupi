@@ -1,6 +1,62 @@
 use rupi::tools::{Workspace, definitions};
 use serde_json::json;
 use std::fs;
+
+#[tokio::test]
+async fn edit_shows_resulting_lines_with_new_numbers_and_surrounding_values() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    fs::write(
+        d.path().join("fee"),
+        "α\nfee\nif cents > 5000:\n  return 0\n",
+    )
+    .unwrap();
+    let outcome = w
+        .execute(
+            "edit",
+            &json!({"path":"fee","edits":[
+                {"oldText":">","newText":">="},
+                {"oldText":"α\nfee","newText":"α\n# domestic\nfee"}
+            ]}),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.starts_with("Wrote "), "{outcome}");
+    assert!(outcome.contains("2 | # domestic"), "{outcome}");
+    assert!(outcome.contains("4 | if cents >= 5000:"), "{outcome}");
+    assert!(!outcome.contains("1 | α"));
+
+    let huge = format!("{}WAS{}", "🧪".repeat(3000), "✔".repeat(3000));
+    fs::write(d.path().join("wide"), &huge).unwrap();
+    let outcome = w
+        .execute(
+            "edit",
+            &json!({"path":"wide","oldText":"WAS","newText":"NOW"}),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.contains("NOW") && outcome.len() < 512, "{outcome}");
+    assert_eq!(
+        fs::read_to_string(d.path().join("wide")).unwrap(),
+        huge.replace("WAS", "NOW")
+    );
+}
+
+#[tokio::test]
+async fn edit_does_not_claim_to_have_written_identical_content() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    fs::write(d.path().join("fee"), "cents > 5000\n").unwrap();
+    let args = json!({"path":"fee","oldText":"5000","newText":"5000"});
+    assert!(w.preview("edit", &args).is_err());
+    let error = w.execute("edit", &args).await.unwrap_err().to_string();
+    assert!(error.contains("unchanged"), "{error}");
+    assert_eq!(
+        fs::read_to_string(d.path().join("fee")).unwrap(),
+        "cents > 5000\n"
+    );
+}
+
 #[tokio::test]
 async fn file_errors_explain_which_path_or_replacement_to_fix() {
     let d = tempfile::tempdir().unwrap();

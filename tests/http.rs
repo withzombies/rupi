@@ -549,6 +549,7 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
     let (url,h)=server(vec![
         json!({"data":[{"id":"mock"}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"sample","content":"ok"}}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"edit","arguments":{"path":"sample","oldText":"ok","newText":"private source"}}}]}}]}).to_string(),
         json!({"error":"server stopped"}).to_string(),
     ]);
     let run = |args: &[&str]| {
@@ -570,7 +571,7 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
     assert!(!out.status.success());
     h.join().unwrap();
     let file = env.path().join("sample");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ok");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "private source");
     std::fs::write(&file, "subsequent user edit").unwrap();
     let log = run(&["--show-session", "latest"]);
     let text = String::from_utf8(log.stdout).unwrap();
@@ -578,7 +579,9 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         text.contains("[interrupted]")
             && text.contains("write")
             && text.contains("sample")
-            && text.contains("Wrote 2 bytes"),
+            && text.contains("Wrote 2 bytes")
+            && text.contains("Wrote 14 bytes")
+            && !text.contains("private source"),
         "{text}"
     );
     assert_eq!(
