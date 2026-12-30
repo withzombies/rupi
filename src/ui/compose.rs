@@ -110,8 +110,8 @@ impl Ui {
         self.can_restore = false;
         let s = clipboard::normalize(s);
         self.pasted_during_run = false;
-        if !self.commands.live.is_empty() {
-            self.commands.live.push_str(&s.replace('\n', " "));
+        if !self.commands.live().is_empty() {
+            self.commands.live.insert_str(s.replace('\n', " "));
             self.commands.selected = 0;
             return;
         }
@@ -122,7 +122,7 @@ impl Ui {
             && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
         {
             // A Rex paste prepares a command. Only a separate Enter submits it.
-            self.commands.live = s;
+            self.commands.set_live(&s);
             self.commands.selected = 0;
             return;
         }
@@ -184,7 +184,9 @@ impl Ui {
         };
         let text = match what {
             "selection" => {
-                let editor = if self.panel == Panel::Question {
+                let editor = if !self.commands.live().is_empty() {
+                    &mut self.commands.live
+                } else if self.panel == Panel::Question {
                     &mut self.answer
                 } else {
                     &mut self.edit
@@ -205,15 +207,21 @@ impl Ui {
         Ok(())
     }
     pub(super) fn clipboard_key(&mut self, k: KeyEvent) -> bool {
-        if !matches!(self.panel, Panel::None | Panel::Question | Panel::History) {
+        if self.commands.live().is_empty()
+            && !matches!(self.panel, Panel::None | Panel::Question | Panel::History)
+        {
             return false;
         }
         let ctrl = k.modifiers.contains(Mod::CONTROL);
         let command = k.modifiers.contains(Mod::SUPER);
-        let selected = match self.panel {
-            Panel::Question => self.answer.selection_range().is_some(),
-            Panel::None => self.edit.selection_range().is_some(),
-            _ => false,
+        let selected = if !self.commands.live().is_empty() {
+            self.commands.live.selection_range().is_some()
+        } else {
+            match self.panel {
+                Panel::Question => self.answer.selection_range().is_some(),
+                Panel::None => self.edit.selection_range().is_some(),
+                _ => false,
+            }
         };
         let action = match k.code {
             K::Char('v' | 'V') if ctrl || command => self.paste(),
@@ -231,7 +239,13 @@ impl Ui {
                 self.copy("")
             }
             K::Char('a') if command => {
-                self.edit.select_all();
+                if !self.commands.live().is_empty() {
+                    self.commands.live.select_all()
+                } else if self.panel == Panel::Question {
+                    self.answer.select_all()
+                } else {
+                    self.edit.select_all()
+                }
                 Ok(())
             }
             _ => return false,

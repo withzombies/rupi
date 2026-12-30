@@ -428,7 +428,7 @@ impl Ui {
             }
             self.commands.control = None;
             self.commands.swarm = None;
-            self.commands.live.clear();
+            self.commands.set_live("");
             self.rx.close();
             self.inputs.clear();
             self.meter.finish();

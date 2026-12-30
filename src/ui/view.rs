@@ -379,6 +379,14 @@ const HELP: &[(&str, &str)] = &[
         "Tab / Ctrl-J",
         "Complete a path or command / insert a newline (also Alt-Enter)",
     ),
+    (
+        "Ctrl-A / Ctrl-E",
+        "Beginning or end of the current line · Ctrl-B / Ctrl-F move a character",
+    ),
+    (
+        "Ctrl-C / Ctrl-V",
+        "Copy selected text or paste · Cmd-C / Cmd-V when forwarded",
+    ),
     ("Shift-Tab", "Cycle ask → auto → yolo → plan"),
     ("Ctrl-T", "Toggle provider thinking blocks"),
     (
@@ -438,7 +446,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
     ])
     .areas(area);
     f.render_widget(status(ui, head.width), head);
-    if !ui.commands.live.is_empty() {
+    if !ui.commands.live().is_empty() {
         commands::picker(
             f,
             ui,

@@ -78,7 +78,7 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
 
 #[derive(Default)]
 pub(super) struct Commands {
-    pub live: String,
+    pub live: TextArea<'static>,
     pub selected: usize,
     pub control: Option<watch::Sender<Access>>,
     pub swarm: Option<SwarmInput>,
@@ -87,6 +87,14 @@ pub(super) struct Commands {
     pub task: Option<JoinHandle<Result<String>>>,
 }
 impl Commands {
+    pub fn live(&self) -> &str {
+        &self.live.lines()[0]
+    }
+    pub fn set_live(&mut self, text: &str) {
+        self.live = editor(text);
+        self.live.set_style(Style::new().fg(MINT).bold());
+        self.selected = 0;
+    }
     pub fn clear_next(&mut self) {
         if let Some(task) = self.task.take() {
             task.abort()
@@ -178,10 +186,10 @@ impl Ui {
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
-            "/post" => self.commands.live = "/post ".into(),
+            "/post" => self.commands.set_live("/post "),
             s if s.starts_with("/post ") => {
                 if let Err(e) = self.send_post(&s[6..]) {
-                    self.commands.live = cmd.to_owned();
+                    self.commands.set_live(cmd);
                     self.hint = e.to_string()
                 }
             }
@@ -200,8 +208,8 @@ impl Ui {
         }
     }
     pub fn command_text(&self) -> &str {
-        if !self.commands.live.is_empty() {
-            &self.commands.live
+        if !self.commands.live().is_empty() {
+            self.commands.live()
         } else if self.panel == Panel::None && !self.busy() && self.edit.lines().len() == 1 {
             &self.edit.lines()[0]
         } else {
@@ -209,7 +217,7 @@ impl Ui {
         }
     }
     pub fn entries(&self) -> Vec<Entry> {
-        let mut entries = matches(self.command_text(), !self.commands.live.is_empty());
+        let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {
             entries.retain(|(cmd, _)| *cmd != "/stop")
         }
@@ -232,15 +240,15 @@ impl Ui {
             return true;
         }
         if self.busy()
-            && self.commands.live.is_empty()
+            && self.commands.live().is_empty()
             && code == K::Char('/')
             && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
         {
-            self.commands.live = "/".into();
+            self.commands.set_live("/");
             self.commands.selected = 0;
             return true;
         }
-        let live = !self.commands.live.is_empty();
+        let live = !self.commands.live().is_empty();
         let entries = self.entries();
         if !entries.is_empty() {
             let n = entries.len();
@@ -269,7 +277,7 @@ impl Ui {
             {
                 self.commands.selected = 0;
                 if live {
-                    self.commands.live = cmd.to_string()
+                    self.commands.set_live(cmd)
                 } else {
                     self.edit = editor(cmd)
                 }
@@ -279,16 +287,16 @@ impl Ui {
         self.commands.selected = 0;
         if live {
             match code {
-                K::Esc => self.commands.live.clear(),
+                K::Esc => self.commands.set_live(""),
                 K::Enter => {
-                    let cmd = std::mem::take(&mut self.commands.live);
+                    let cmd = self.commands.live().to_owned();
+                    self.commands.set_live("");
                     self.live_submit(&cmd)
                 }
-                K::Backspace => {
-                    self.commands.live.pop();
+                K::Tab => (),
+                _ => {
+                    self.commands.live.input(k);
                 }
-                K::Char(c) if !k.modifiers.contains(Mod::CONTROL) => self.commands.live.push(c),
-                _ => (),
             }
             return true;
         }
@@ -297,20 +305,15 @@ impl Ui {
 }
 pub(super) fn picker(f: &mut Frame, ui: &Ui, area: Rect) -> bool {
     let entries = ui.entries();
-    let live = !ui.commands.live.is_empty();
+    let live = !ui.commands.live().is_empty();
     if entries.is_empty() && !live {
         return false;
     }
-    if ui.commands.live.starts_with("/post ") {
-        use ratatui::widgets::{Paragraph, Wrap};
+    if ui.commands.live().starts_with("/post ") {
         let [body, keys] = Layout::vertical([Min(1), Length(1)]).areas(area);
-        let text = Paragraph::new(format!(" › {}▏", ui.commands.live))
-            .fg(MINT)
-            .wrap(Wrap { trim: false });
-        let scroll = text
-            .line_count(body.width.max(1))
-            .saturating_sub(body.height as usize);
-        f.render_widget(text.scroll((scroll as u16, 0)), body);
+        let [prefix, editor] = Layout::horizontal([Length(3), Min(1)]).areas(body);
+        f.render_widget(" › ".fg(MINT), prefix);
+        f.render_widget(&ui.commands.live, editor);
         let hint = if !ui.hint.is_empty() {
             ui.hint.as_str()
         } else if ui.commands.swarm.is_none() {
@@ -325,7 +328,7 @@ pub(super) fn picker(f: &mut Frame, ui: &Ui, area: Rect) -> bool {
     let [prefix, field] = Layout::horizontal([Length(3), Min(1)]).areas(prompt);
     f.render_widget(" › ".fg(MINT).bold(), prefix);
     if live {
-        f.render_widget(format!("{}▏", ui.commands.live).fg(MINT).bold(), field)
+        f.render_widget(&ui.commands.live, field)
     } else {
         f.render_widget(&ui.edit, field)
     }

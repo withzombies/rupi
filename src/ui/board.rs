@@ -158,11 +158,12 @@ impl Ui {
             }
             K::Char('m') => {
                 if self.commands.swarm.is_some() {
-                    self.commands.live = if b.focus == 0 {
+                    let msg = if b.focus == 0 {
                         format!("/post @{} ", b.names[b.member])
                     } else {
                         "/post ".into()
                     };
+                    self.commands.set_live(&msg);
                 } else {
                     self.hint = "Start /swarm to post".into();
                 }
