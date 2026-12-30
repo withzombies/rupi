@@ -17,7 +17,7 @@ const SHORTCUTS: &[Entry] = &[
     ),
     (
         "Tab during work",
-        "Queue a turn. Persistent mode finishes the current answer, then runs queued prompts as chat.",
+        "Queue text, including literal slash commands. Persistent mode runs queued turns as chat.",
     ),
     (
         "Alt-Up / Alt-Down",
@@ -195,13 +195,23 @@ pub(in crate::ui) fn help() -> impl Iterator<Item = Entry> {
     SHORTCUTS.iter().chain(ALWAYS).chain(IDLE).copied()
 }
 
+fn commands(live: bool) -> impl Iterator<Item = Entry> {
+    ALWAYS
+        .iter()
+        .chain(IDLE.iter().filter(move |_| !live))
+        .map(|&(usage, desc)| (usage.split_once(' ').map_or(usage, |(name, _)| name), desc))
+}
+
+pub(super) fn known(name: &str) -> bool {
+    matches!(name, "/" | "/exit") || commands(false).any(|(cmd, _)| cmd == name)
+}
+
 pub(super) fn matches(query: &str, live: bool) -> Vec<Entry> {
     if !query.starts_with('/') || query.len() > 22 || query.contains(char::is_whitespace) {
         return vec![];
     }
     let mut found = vec![];
-    for &(usage, desc) in ALWAYS.iter().chain(IDLE.iter().filter(|_| !live)) {
-        let cmd = usage.split_once(' ').map_or(usage, |(name, _)| name);
+    for (cmd, desc) in commands(live) {
         let score = if cmd == query {
             0
         } else if cmd.starts_with(query) {

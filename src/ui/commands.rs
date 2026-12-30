@@ -169,6 +169,17 @@ impl Ui {
             ""
         }
     }
+    /// A recalled or pasted command in a busy composer is a message.
+    /// Match exact names only, never picker suggestions or absolute paths.
+    pub(super) fn literal_command(&self) -> Option<&str> {
+        let name = self
+            .edit
+            .lines()
+            .iter()
+            .flat_map(|s| s.split_whitespace())
+            .next()?;
+        (name.starts_with('/') && catalog::known(name)).then_some(name)
+    }
     pub fn entries(&self) -> Vec<Entry> {
         let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {

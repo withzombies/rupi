@@ -129,6 +129,62 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
 }
 
 #[tokio::test]
+async fn tab_explains_literal_commands_and_shows_the_actual_queued_mode() {
+    let mut ui = testing::ui_with_model();
+    testing::mark_busy(&mut ui, Mode::Swarm);
+    ui.default_mode = Mode::Goal;
+    ui.history
+        .remember("check edge cases", Some(Mode::Persistent));
+    key(&mut ui, K::Up, Mod::NONE);
+    let frame = testing::render(&mut ui, 72, 6);
+    assert!(
+        frame.contains("/persistent is text · Tab queues Goal"),
+        "{frame}"
+    );
+    key(&mut ui, K::Tab, Mod::NONE);
+    assert_eq!(ui.queue.items[0].draft, "/persistent check edge cases");
+    assert_eq!(ui.queue.items[0].purpose.mode(), Mode::Goal);
+    assert!(ui.hint.contains("Queued as Goal text") && ui.hint.contains("Alt-Up"));
+
+    ui.default_mode = Mode::Persistent;
+    ui.paste_text("  /yolo");
+    let frame = testing::render(&mut ui, 72, 6);
+    assert!(frame.contains("/yolo is text · Tab queues Chat"), "{frame}");
+    key(&mut ui, K::Tab, Mod::NONE);
+    assert_eq!(ui.queue.items[1].draft, "  /yolo");
+    assert_eq!(ui.queue.items[1].purpose.mode(), Mode::Chat);
+
+    ui.commands.set_live("/queue");
+    key(&mut ui, K::Enter, Mod::NONE);
+    let queue = testing::shown(&ui);
+    assert!(
+        queue.contains("Goal ·") && queue.contains("Chat ·"),
+        "{queue}"
+    );
+    assert_eq!(ui.mode(), Mode::Swarm);
+    assert_eq!(ui.settings.access, Access::Ask);
+    ui.cancel();
+}
+
+#[tokio::test]
+async fn escaped_commands_and_absolute_paths_queue_without_a_command_warning() {
+    let mut ui = testing::ui_with_model();
+    testing::mark_busy(&mut ui, Mode::Chat);
+    for (draft, expected) in [
+        (r"\/goal explain", "/goal explain"),
+        ("/tmp/goal check", "/tmp/goal check"),
+        ("read /persistent", "read /persistent"),
+    ] {
+        ui.edit = editor(draft);
+        assert!(!testing::render(&mut ui, 72, 6).contains("is text"));
+        key(&mut ui, K::Tab, Mod::NONE);
+        assert!(ui.hint.is_empty(), "{}", ui.hint);
+        assert_eq!(ui.queue.items.back().unwrap().draft, expected);
+    }
+    ui.cancel();
+}
+
+#[tokio::test]
 async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
     let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.submit("/persistent");

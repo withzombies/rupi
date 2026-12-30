@@ -215,6 +215,14 @@ fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
         .fg(LILAC)
     } else if ui.user_shell.is_some() {
         Line::from(" Esc stop your command · /timeout you N").fg(GOLD)
+    } else if ui.busy()
+        && let Some(cmd) = ui.literal_command()
+    {
+        Line::from(format!(
+            " {cmd} is text · Tab queues {:?} · Enter steers",
+            ui.queued_mode()
+        ))
+        .fg(GOLD)
     } else if !ui.inputs.is_empty() {
         Line::from(" F2 question · Esc stop · Enter steer · Tab queue").fg(GOLD)
     } else if ui.queue.paused && !ui.busy() {

@@ -144,13 +144,14 @@ impl Ui {
         }
         for (i, turn) in self.queue.items.iter().enumerate() {
             lines.push(format!(
-                "{} · {} · {} images · {} commands · {}",
+                "{} · {} · {:?} · {} images · {} commands · {}",
                 i + 1,
                 if self.queue.paused {
                     "paused"
                 } else {
                     "after answer"
                 },
+                turn.purpose.mode(),
                 turn.images.len(),
                 turn.staged.len(),
                 self.pastes.expand(&turn.draft)
@@ -206,6 +207,15 @@ impl Ui {
         }
     }
 
+    pub(super) fn queued_mode(&self) -> Mode {
+        // Only a manual prompt should start another persistent run.
+        if self.mode() == Mode::Persistent || self.default_mode == Mode::Persistent {
+            Mode::Chat
+        } else {
+            self.default_mode
+        }
+    }
+
     pub(super) fn queue_turn(&mut self) {
         let text = self
             .pastes
@@ -214,12 +224,10 @@ impl Ui {
         if text.trim().is_empty() {
             return;
         }
-        // Only a manual prompt should start another persistent run.
-        let mode = if self.mode() == Mode::Persistent || self.default_mode == Mode::Persistent {
-            Mode::Chat
-        } else {
-            self.default_mode
-        };
+        let mode = self.queued_mode();
+        if let Some(cmd) = self.literal_command() {
+            self.hint = format!("Queued as {mode:?} text · {cmd} won't run · Alt-Up recall");
+        }
         let turn = self.followup(text.to_owned(), mode);
         self.queue.enqueue(turn);
         self.finish_submission();

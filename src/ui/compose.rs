@@ -174,7 +174,7 @@ impl Ui {
             _ if self.busy() => {
                 self.insert_paste(s);
                 self.pasted_during_run = self.panel != Panel::None;
-                if self.shell_draft().is_none() {
+                if self.shell_draft().is_none() && self.literal_command().is_none() {
                     self.hint = "Enter steer · Tab queue next turn".into();
                 }
             }
