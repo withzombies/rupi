@@ -86,7 +86,7 @@ struct Cli {
     #[arg(long)]
     access: Option<Access>,
     /// Set default and maximum Bash duration in seconds (normally no timeout)
-    #[arg(long, value_name="SECONDS",value_parser=clap::value_parser!(u64).range(1..=86400))]
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(Workspace::BASH_TIMEOUT_SECONDS))]
     bash_timeout: Option<u64>,
     /// Grant another writable directory inside the sandbox (repeatable)
     #[arg(long)]

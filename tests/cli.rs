@@ -204,3 +204,27 @@ fn old_completed_turns_recover_corrections_without_printing_model_context_as_use
     );
     Ok(())
 }
+
+#[test]
+fn bash_timeout_accepts_a_full_day_and_rejects_invalid_limits_offline() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    for (limit, code) in [("1", 0), ("86400", 0), ("0", 2), ("86401", 2)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(project.path())
+            .args([
+                "--sessions",
+                "--session-dir",
+                "history",
+                "--bash-timeout",
+                limit,
+            ])
+            .output()?;
+        assert_eq!(out.status.code(), Some(code), "{limit}: {out:?}");
+        if code == 0 {
+            assert!(String::from_utf8_lossy(&out.stdout).contains("No saved sessions"));
+        } else {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("--bash-timeout"));
+        }
+    }
+    Ok(())
+}

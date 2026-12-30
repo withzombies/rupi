@@ -46,7 +46,12 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
             .len(),
         2
     );
+    ui.submit("/timeout 1800");
+    let original = ui.settings.workspace.clone();
     ui.fork("--worktree trial")?;
+    assert_eq!(ui.settings.workspace.bash_limits(), (1800, 1800));
+    ui.submit("/timeout off");
+    assert_eq!(original.bash_limits(), (1800, 1800));
     let file = ui.settings.workspace.root().join("server");
     assert_eq!(std::fs::read_to_string(&file)?, "base");
     std::fs::write(file, "trial")?;

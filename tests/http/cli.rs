@@ -274,3 +274,34 @@ fn verbose_persistent_runs_explain_why_they_stopped_without_polluting_json() -> 
     assert_eq!(provider.join().unwrap().len(), 3);
     Ok(())
 }
+
+#[test]
+fn the_bash_timeout_flag_reaches_the_provider_even_above_ten_minutes() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    for (args, ceiling) in [(&[][..], 86_400), (&["--bash-timeout", "1800"][..], 1800)] {
+        let (base, provider) = server(vec![
+            json!({"data":[{"id":"fixture"}]}).to_string(),
+            reply(json!({"content":"done"})),
+        ]);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(root.path())
+            .args(["--base-url", &base, "--access", "yolo", "--no-log"])
+            .args(args)
+            .args(["-p", "test"])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let requests = provider.join().unwrap();
+        let bash = requests[1].1["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| &tool["function"])
+            .find(|tool| tool["name"] == "bash")
+            .unwrap();
+        assert_eq!(
+            bash["parameters"]["properties"]["timeout"]["maximum"],
+            ceiling
+        );
+    }
+    Ok(())
+}

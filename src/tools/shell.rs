@@ -10,13 +10,15 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, sync::watch, time::Instant};
 
-const MAX_SECONDS: u64 = 86_400;
-pub(super) const DEFAULT_LIMITS: (u64, u64) = (0, MAX_SECONDS);
+pub(super) const DEFAULT_LIMITS: (u64, u64) = (0, *Workspace::BASH_TIMEOUT_SECONDS.end());
 
 fn validate(seconds: u64) -> Result<()> {
+    let range = Workspace::BASH_TIMEOUT_SECONDS;
     ensure!(
-        (1..=MAX_SECONDS).contains(&seconds),
-        "expected 1–{MAX_SECONDS} seconds"
+        range.contains(&seconds),
+        "expected {}–{} seconds",
+        range.start(),
+        range.end()
     );
     Ok(())
 }
@@ -29,6 +31,9 @@ impl crate::Call {
 }
 
 impl Workspace {
+    /// Allowed duration for an explicit user timer. Omit it for no deadline.
+    pub const BASH_TIMEOUT_SECONDS: std::ops::RangeInclusive<u64> = 1..=86_400;
+
     /// Run a caller-authorized command with this workspace's shell policy and
     /// default deadline. Dropping the future stops the process group.
     pub async fn run_bash(
@@ -65,13 +70,16 @@ impl Workspace {
         Ok(())
     }
 
+    /// User-selected default and ceiling for new commands, in seconds.
+    pub fn bash_timeout(&self) -> Option<u64> {
+        let limit = self.timeout.load(Ordering::Relaxed);
+        (limit != 0).then_some(limit)
+    }
+
     /// (default, maximum) seconds. A zero default runs without a deadline.
     /// The maximum applies only to an explicitly requested timer.
     pub fn bash_limits(&self) -> (u64, u64) {
-        match self.timeout.load(Ordering::Relaxed) {
-            0 => DEFAULT_LIMITS,
-            n => (n, n),
-        }
+        self.bash_timeout().map_or(DEFAULT_LIMITS, |n| (n, n))
     }
 
     /// Describe the policy applied to newly launched commands.

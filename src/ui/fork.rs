@@ -79,9 +79,7 @@ impl Ui {
             let mut fork = Workspace::new(&path)?;
             fork.set_shell_sandbox(ws.shell_sandbox());
             fork.allow_loopback(ws.loopback());
-            if ws.bash_limits().0 == ws.bash_limits().1 {
-                fork.set_bash_timeout(Some(ws.bash_limits().0))?;
-            }
+            fork.set_bash_timeout(ws.bash_timeout())?;
             ws = fork;
             title.push_str(&format!(
                 " · branch {name} at {} · HEAD only · extra grants reset",

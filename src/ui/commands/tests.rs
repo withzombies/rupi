@@ -570,3 +570,31 @@ async fn background_timer_changes_are_independent_of_the_default_for_future_shel
     }
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_bad_timer_argument_changes_neither_the_default_nor_a_running_command() -> Result<()> {
+    let (_root, mut ui, _) = testing::project()?;
+    ui.submit("/timeout 3600");
+    ui.submit("/bg touch unexpected");
+    let control = ui.session.jobs.control("#1")?;
+    for (command, reason) in [
+        ("/timeout on", "Use /timeout"),
+        ("/timeout 0", "expected"),
+        ("/timeout 86401", "expected"),
+        ("/timeout #1 forever", "Use /timeout"),
+        ("/timeout #1 0", "expected"),
+        ("/timeout #1 86401", "expected"),
+        ("/timeout other off", "No running"),
+    ] {
+        ui.submit(command);
+        assert!(ui.hint.contains(reason), "{command} · {}", ui.hint);
+        assert_eq!(ui.settings.workspace.bash_limits(), (3600, 3600));
+        assert_eq!(control.remaining_seconds(), 3600);
+    }
+    ui.submit("/timeout off");
+    assert!(ui.hint.contains("no timeout"));
+    assert_eq!(control.remaining_seconds(), 3600);
+    ui.submit("/kill #1");
+    assert!(!control.active());
+    Ok(())
+}
