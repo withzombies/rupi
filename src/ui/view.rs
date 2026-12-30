@@ -105,6 +105,40 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
     if !matches!(mode, Mode::Chat | Mode::Plan) {
         spans.push(format!("  {}", format!("{mode:?}").to_lowercase()).fg(LILAC))
     }
+    let mut total = 0;
+    let mut active = 0;
+    let mut failed = 0;
+    for (name, worker) in &ui.members {
+        if matches!(name.as_str(), "lead" | "review") {
+            continue;
+        }
+        total += 1;
+        if worker.failed {
+            failed += 1;
+        } else if !worker.done {
+            active += 1;
+        }
+    }
+    // Prioritize worker progress over throughput on narrow screens.
+    if total > 0 && (!narrow || ui.busy()) {
+        let noun = if total == 1 { "worker" } else { "workers" };
+        let count = if narrow {
+            format!("  {active}/{total}w")
+        } else if ui.busy() {
+            format!("  {active}/{total} {noun} active")
+        } else {
+            format!("  {total} {noun}")
+        };
+        spans.push(count.fg(LILAC));
+        if failed > 0 {
+            let warning = if narrow {
+                format!(" !{failed}")
+            } else {
+                format!("  {failed} failed")
+            };
+            spans.push(warning.fg(Color::LightRed));
+        }
+    }
     let time = ui.meter.time().as_secs_f64();
     if time > 0.0 && (!narrow || ui.busy()) {
         let pending: usize = ui.members.values().map(|m| m.estimate).sum();
@@ -133,21 +167,6 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             .count();
         let suffix = if narrow { "" } else { " tasks" };
         spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
-    }
-    let workers = ui
-        .members
-        .keys()
-        .filter(|k| *k != "lead" && *k != "review")
-        .count();
-    if workers > 0 && (!narrow || ui.busy()) {
-        spans.push(
-            if narrow {
-                format!("  {workers}w")
-            } else {
-                format!("  {workers} worker{}", if workers == 1 { "" } else { "s" })
-            }
-            .fg(LILAC),
-        )
     }
     if narrow && ui.busy() {
         let mut left = width as usize;
@@ -215,8 +234,8 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         let mut state = lead.map(|m| m.state.as_str()).unwrap_or("working");
         if ui.active == Mode::Swarm
             && matches!(
-                state,
-                "working" | "thinking" | "replying" | "board" | "subagent"
+                state.split_whitespace().next(),
+                Some("working" | "thinking" | "replying" | "board" | "subagent")
             )
         {
             let mut workers = ui
@@ -898,6 +917,50 @@ pub(super) mod tests {
         assert!(render(&mut u, 100, 20).contains("! dev  failed"));
         u.update("dev".into(), Update::Start("try again".into()));
         assert!(render(&mut u, 100, 20).contains("● dev  working"));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.active = Mode::Swarm;
+        u.meter.started = Some(Instant::now());
+        u.meter.tokens = 500;
+        u.update(
+            "lead".into(),
+            Update::Tool(Call {
+                id: "wait".into(),
+                name: "board".into(),
+                args: serde_json::json!({"wait":120}),
+            }),
+        );
+        for name in ["backend", "client", "tests"] {
+            u.update(name.into(), Update::Start("implement".into()));
+        }
+        u.update("client".into(), Update::Done);
+        u.update(
+            "tests".into(),
+            Update::WorkerFailed("lost connection".into()),
+        );
+        u.update("tests".into(), Update::Done);
+        let screen = render(&mut u, 40, 5);
+        assert!(screen.contains("1/3w") && screen.contains("!1"), "{screen}");
+        assert!(screen.contains("lead coordinating"), "{screen}");
+        let wide = render(&mut u, 100, 6);
+        assert!(
+            wide.contains("1/3 workers active") && wide.contains("1 failed"),
+            "{wide}"
+        );
+        u.update("tests".into(), Update::Start("retry".into()));
+        let retry = render(&mut u, 40, 5);
+        assert!(retry.contains("2/3w") && !retry.contains("!1"), "{retry}");
+        u.update("backend".into(), Update::Done);
+        u.update("tests".into(), Update::Done);
+        let integrating = render(&mut u, 40, 5);
+        assert!(
+            integrating.contains("0/3w") && integrating.contains("lead integrating"),
+            "{integrating}"
+        );
+        u.cancel();
     }
     #[tokio::test(start_paused = true)]
     async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reasoning() {

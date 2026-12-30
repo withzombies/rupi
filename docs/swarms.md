@@ -18,6 +18,8 @@ Use `/swarm` when work can proceed in parallel **and** the parts need to agree. 
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 
+During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Open the board with **b** to see who needs help. Reassigning a failed worker clears its failure marker.
+
 The harness enforces delegation, file ownership for edits and writes, and waiting for worker reports. The model chooses what to build and how to test it. Describe important behavior to preserve in the request and check it independently. For example, [a slow dependency can reveal a regression](evaluation.md#test-responsiveness-under-load) even when all existing tests pass.
 
 The first successful `write` or `edit` to a project file in each assignment wakes the lead with a **[Progress]** post. The lead can check integration while the worker continues. Private scratch files don't trigger a post. If an assignment fails, the report includes up to six changed paths from file tools and the last Bash command's result when available. The lead still needs to verify the files and run any missing checks.
