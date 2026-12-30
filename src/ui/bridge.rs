@@ -10,6 +10,7 @@ pub(super) enum Update {
     Shell(tools::ShellControl),
     Text(String, bool, Instant),
     Preparing(String, usize, usize, Instant),
+    Draft(code::Draft),
     Tool(Call),
     Result(ToolResult, Option<String>),
     Start(String),

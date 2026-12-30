@@ -5,6 +5,16 @@ use sessions::Target;
 use std::{borrow::Cow, collections::HashMap};
 use tokio::sync::{oneshot, watch};
 
+pub(super) fn http(choice: &Choice, updates: Option<bridge::Channel>) -> Arc<dyn Model> {
+    let mut model = choice.endpoint.model(&choice.id);
+    if let Some(updates) = updates {
+        model = model.with_file_preview(move |who, draft| {
+            let _ = updates.send((who.into(), Update::Draft(code::Draft::new(draft))));
+        });
+    }
+    Arc::new(model)
+}
+
 pub(super) fn remember(list: &mut Catalog, choice: &Choice) {
     if let Some(i) = Target::from(choice).index(list) {
         list.models[i] = choice.clone();
@@ -93,7 +103,7 @@ impl Model for LiveModel {
             ));
             let model = {
                 let choice = self.choice.borrow();
-                (self.model_for)(&choice)
+                (self.model_for)(&choice, Some(self.updates.clone()))
             };
             tokio::select! {
                 biased;

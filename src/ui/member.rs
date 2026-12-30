@@ -12,6 +12,7 @@ struct Inference {
     retry: Option<oneshot::Sender<()>>,
     bytes: usize,
     streamed: Minute<usize>,
+    draft: Option<code::Draft>,
 }
 
 impl Inference {
@@ -120,9 +121,20 @@ impl Member {
             retry: Some(retry),
             bytes: 0,
             streamed: Minute::default(),
+            draft: None,
         });
         self.phase = Phase::Working;
         replaced
+    }
+
+    pub fn preview(&mut self, draft: code::Draft) {
+        if let Some(request) = &mut self.request {
+            request.draft = Some(draft);
+        }
+    }
+
+    pub fn draft(&self) -> Option<&code::Draft> {
+        self.request.as_ref()?.draft.as_ref()
     }
 
     pub fn received(&mut self, meter: &Meter, bytes: usize, at: Instant) {

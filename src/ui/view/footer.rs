@@ -9,17 +9,26 @@ use ratatui::{
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub(in crate::ui) fn footer(f: &mut Frame, ui: &Ui) {
-    let [head, body, keys] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(f.area());
+    let mut area = f.area();
+    if area.height >= 8
+        && let Some((who, draft)) = ui.file_draft()
+    {
+        let height = draft.height().min(area.height - 6);
+        let [preview, rest] = Layout::vertical([Length(height), Min(6)]).areas(area);
+        draft.draw(f, who, preview);
+        area = rest;
+    }
+    let [head, body, keys] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(area);
     f.render_widget(status(ui, head.width), head);
-    let narrow = head.width < 64 || f.area().height < 6;
+    let narrow = head.width < 64 || area.height < 6;
     let menu = Rect {
-        height: f.area().height.saturating_sub(1),
+        height: area.height.saturating_sub(1),
         y: head.y + 1,
-        ..f.area()
+        ..area
     };
     if ui.plan.focused() {
         // Give a short terminal's last rows to the decision and its editor.
-        let area = if menu.height < 4 { f.area() } else { menu };
+        let area = if menu.height < 4 { area } else { menu };
         return plan::draw(f, ui, area);
     }
     if commands::picker(f, ui, menu) {

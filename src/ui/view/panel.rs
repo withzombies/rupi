@@ -354,9 +354,9 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
                         } else if i == 0 {
                             line.fg(GOLD).bold()
                         } else if s.starts_with('+') {
-                            line.fg(MINT)
+                            line.fg(code::ADDED)
                         } else if s.starts_with('-') {
-                            line.fg(Color::LightRed)
+                            line.fg(code::REMOVED)
                         } else if s.starts_with("@@") {
                             line.fg(LILAC)
                         } else {

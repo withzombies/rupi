@@ -1,4 +1,6 @@
 //! OpenAI Chat Completions and Anthropic Messages transports.
+mod preview;
+pub use preview::{FileField, FilePreview};
 mod retry;
 use crate::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -336,6 +338,7 @@ impl Endpoint {
         HttpModel {
             endpoint: self.clone(),
             id: id.into(),
+            preview: None,
         }
     }
 }
@@ -381,6 +384,7 @@ async fn checked(r: Response) -> Result<Response> {
 pub struct HttpModel {
     endpoint: Endpoint,
     id: String,
+    preview: Option<preview::Listener>,
 }
 impl HttpModel {
     /// Retry only explicit capacity failures, never a broken connection
@@ -537,12 +541,16 @@ impl HttpModel {
 #[derive(Default)]
 struct PartialCall {
     reported: usize,
+    next_preview: usize,
     id: String,
     name: String,
     args: String,
 }
 impl PartialCall {
-    fn progress(&mut self, request: &Request<'_>) {
+    fn progress(&mut self, request: &Request<'_>, preview: Option<&preview::Listener>) {
+        if let Some(listener) = preview {
+            self.preview(request.agent, listener);
+        }
         let bytes = self.args.len();
         if !self.name.is_empty() && bytes / 512 > self.reported / 512 {
             (request.progress)(ToolProgress {
@@ -571,6 +579,7 @@ impl std::error::Error for OutputLimit {}
 #[derive(Default)]
 struct Output {
     max_tokens: u32,
+    preview: Option<preview::Listener>,
     reply: Reply,
     calls: BTreeMap<u64, PartialCall>,
     finished: bool,
@@ -628,7 +637,7 @@ impl Output {
                             value => c.args = value.to_string(),
                         }
                         if choice.get("delta").is_some() {
-                            c.progress(r)
+                            c.progress(r, self.preview.as_ref())
                         }
                     }
                 }
@@ -654,7 +663,7 @@ impl Output {
                         if let Some(part) = d["partial_json"].as_str() {
                             let c = self.calls.entry(index).or_default();
                             c.args.push_str(part);
-                            c.progress(r)
+                            c.progress(r, self.preview.as_ref())
                         }
                     }
                     "message_stop" => self.finished = true,
@@ -684,6 +693,7 @@ impl Output {
                 i,
                 PartialCall {
                     reported: 0,
+                    next_preview: 0,
                     id: string(&b["id"]).into(),
                     name: string(&b["name"]).into(),
                     args: if !input.is_null() && input != &json!({}) {
@@ -763,6 +773,7 @@ impl Model for HttpModel {
         let res = checked(response).await?;
         let mut output = Output {
             max_tokens,
+            preview: self.preview.clone(),
             ..Default::default()
         };
         if res

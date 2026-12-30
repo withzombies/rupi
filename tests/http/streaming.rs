@@ -134,6 +134,85 @@ async fn streaming_usage_and_thinking_events_are_distinct() {
 }
 
 #[tokio::test]
+async fn opt_in_file_drafts_decode_only_code_and_never_dispatch_the_partial_call() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let mut events = vec![];
+        for (index, name, part) in [
+            (
+                0,
+                "write",
+                r#"{"path":"a.rs","content":"fn run() {\n\tprint!(\"ok\");\"#,
+            ),
+            (
+                1,
+                "edit",
+                r#"{"path":"b.rs","edits":[{"oldText":"old","newText":"\u03bb();\n    still_typing();\uD83D\uDE"#,
+            ),
+            (
+                2,
+                "bash",
+                r#"{"command":"echo private","content":"never show this"#,
+            ),
+            (
+                3,
+                "write",
+                r#"{"path":"secret","metadata":{"content":"never show this"#,
+            ),
+            (
+                4,
+                "edit",
+                r#"{"path":"c.rs","oldText":"    delete_this_line();\\"#,
+            ),
+        ] {
+            if api == Api::OpenAi {
+                events.push(json!({"choices":[{"delta":{"tool_calls":[{"index":index,"function":{"name":name,"arguments":part}}]}}]}));
+            } else {
+                events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","name":name,"input":{}}}));
+                events.push(json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":part}}));
+            }
+        }
+        let (url, h) = server(vec![sse(events)]);
+        let drafts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let output = drafts.clone();
+        let model = Endpoint::new(api, url, None)
+            .unwrap()
+            .model("m")
+            .with_file_preview(move |_, draft| {
+                output.lock().unwrap().push((
+                    draft.path.to_owned(),
+                    draft.field,
+                    draft.text.to_owned(),
+                ));
+            });
+        let mut driver = sdk::Driver::new(Arc::new(model), "test");
+        driver.user("try a few files").unwrap();
+        assert!(driver.step().await.is_err());
+        assert!(driver.pending().is_empty());
+        h.join().unwrap();
+        assert_eq!(
+            *drafts.lock().unwrap(),
+            [
+                (
+                    "a.rs".into(),
+                    FileField::Content,
+                    "fn run() {\n\tprint!(\"ok\");".into()
+                ),
+                (
+                    "b.rs".into(),
+                    FileField::NewText,
+                    "λ();\n    still_typing();".into()
+                ),
+                (
+                    "c.rs".into(),
+                    FileField::OldText,
+                    "    delete_this_line();\\".into()
+                ),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
 async fn partial_tools_publish_sizes_and_never_dispatch_or_expose_arguments() {
     #[derive(Default)]
     struct Watch(std::sync::Mutex<Vec<String>>);

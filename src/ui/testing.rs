@@ -234,7 +234,7 @@ pub(super) struct Script(mpsc::UnboundedReceiver<Inference>);
 
 fn script(ui: &mut Ui) -> Script {
     let (tx, rx) = mpsc::unbounded_channel();
-    ui.model_for = Arc::new(move |_| Arc::new(Scripted(tx.clone())));
+    ui.model_for = Arc::new(move |_, _| Arc::new(Scripted(tx.clone())));
     Script(rx)
 }
 

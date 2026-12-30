@@ -1,6 +1,7 @@
 mod board;
 mod bridge;
 mod clipboard;
+mod code;
 mod commands;
 mod completion;
 mod compose;
@@ -51,7 +52,7 @@ use tokio::{sync::mpsc, time::Instant};
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
 use crate::activity::short;
-type ModelFactory = Arc<dyn Fn(&Choice) -> Arc<dyn Model> + Send + Sync>;
+type ModelFactory = Arc<dyn Fn(&Choice, Option<bridge::Channel>) -> Arc<dyn Model> + Send + Sync>;
 
 struct Ui {
     model_for: ModelFactory,
@@ -114,7 +115,7 @@ impl Ui {
             model::remember(&mut list, selected);
         }
         Self {
-            model_for: Arc::new(|c| Arc::new(c.endpoint.model(&c.id))),
+            model_for: Arc::new(model::http),
             commands: Default::default(),
             changes: String::new(),
             plan: Default::default(),

@@ -19,11 +19,16 @@ impl Member {
         self.phase = Phase::Working;
         self.action = Some(action);
         self.transcript.push(line.clone());
-        self.transcript.extend(
-            activity::details(call)
-                .into_iter()
-                .map(|s| Line::from(s).fg(MUTED)),
-        );
+        self.transcript
+            .extend(activity::details(call).into_iter().map(|s| {
+                let color = match name {
+                    "write" => code::ADDED,
+                    "edit" if s.starts_with("− ") => code::REMOVED,
+                    "edit" if s.starts_with("+ ") => code::ADDED,
+                    _ => MUTED,
+                };
+                Line::from(s).fg(color)
+            }));
         line
     }
 
@@ -71,7 +76,7 @@ impl Ui {
     }
 
     pub(super) fn update(&mut self, who: String, update: Update) {
-        if !matches!(update, Update::Text(..)) {
+        if !matches!(update, Update::Text(..) | Update::Draft(_)) {
             self.finish_partial(&who);
         }
         let mode = self.mode();
@@ -136,6 +141,7 @@ impl Ui {
                     self.pending.extend(lines);
                 }
             }
+            Update::Draft(draft) => member.or_default().preview(draft),
             Update::Preparing(name, bytes, added, at) => {
                 let m = member.or_default();
                 m.phase = Phase::Preparing(format!(
@@ -153,10 +159,17 @@ impl Ui {
             }
             Update::Shell(control) => member.or_default().shell = Some(control),
             Update::Tool(call) => {
-                let line = member
+                let mut line = member
                     .or_default()
                     .tool(&call, self.settings.workspace.root());
-                if lead {
+                if matches!(call.name.as_str(), "edit" | "write") {
+                    if !lead || mode == Mode::Swarm {
+                        line.spans.insert(1, format!("{who} · ").fg(LILAC));
+                    }
+                    let code = code::preview(&call, &mut line);
+                    self.pending.push(line);
+                    self.pending.extend(code);
+                } else if lead {
                     self.pending.push(line);
                 }
             }

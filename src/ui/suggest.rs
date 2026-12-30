@@ -43,7 +43,7 @@ impl Ui {
         let Some(c) = &self.choice else { return };
         let mut choice = c.clone();
         choice.endpoint.max_tokens = choice.endpoint.max_tokens.min(160);
-        let model = (self.model_for)(&choice);
+        let model = (self.model_for)(&choice, None);
         let last = short(&self.last_answer, 1800);
         let prompt = short(&self.last_prompt, 600);
         self.commands.next = Suggestion::Pending(Task::spawn(async move {

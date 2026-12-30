@@ -29,7 +29,8 @@ impl Inline {
 
     pub fn draw(&mut self, ui: &mut Ui) -> Result<()> {
         let (cols, rows) = crossterm::terminal::size()?;
-        let size = (cols.saturating_sub(1).max(1), rows.clamp(1, 6));
+        let extra = ui.file_draft().map_or(0, |(_, draft)| draft.height());
+        let size = (cols.saturating_sub(1).max(1), rows.clamp(1, 6 + extra));
         if self.size != size || self.surface.is_none() {
             self.surface = Some(Terminal::new(TestBackend::new(size.0, size.1))?);
             self.size = size;

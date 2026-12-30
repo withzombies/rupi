@@ -24,6 +24,10 @@ struct Terminal {
 
 impl Terminal {
     fn launch(root: &Path, url: &str, args: &[&str]) -> Result<Self> {
+        Self::start(root, url, args, false)
+    }
+
+    fn start(root: &Path, url: &str, args: &[&str], stream: bool) -> Result<Self> {
         let pair = openpty(
             &Winsize {
                 ws_row: 30,
@@ -43,7 +47,8 @@ impl Terminal {
             .current_dir(root)
             .env("HOME", root)
             .env("TERM", "xterm-256color")
-            .args(["--base-url", url, "--no-stream"])
+            .args(["--base-url", url])
+            .args((!stream).then_some("--no-stream"))
             .args(args)
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
@@ -115,6 +120,72 @@ impl Terminal {
         self.input.write_all(keys.as_bytes())?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn live_file_preview_precedes_execution_and_completed_edits_reach_scrollback() -> Result<()> {
+    use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("value.rs");
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", server.local_addr()?);
+    let mut terminal = Terminal::start(
+        root.path(),
+        &base,
+        &["--no-log", "--access", "auto", "update value"],
+        true,
+    )?;
+    let request = || async {
+        let (mut conn, _) = timeout(Duration::from_secs(8), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, body) = fixture::read_request(&mut conn).await;
+        (conn, body)
+    };
+    let (mut catalog, _) = request().await;
+    let models = r#"{"data":[{"id":"mock"}]}"#;
+    fixture::send_headers(&mut catalog, 200, models).await;
+    catalog.write_all(models.as_bytes()).await?;
+
+    let (mut write, body) = request().await;
+    assert_eq!(body["stream"], true);
+    // Pause mid-escape. The completed lines should already be visible.
+    let start = sse(vec![
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w",
+            "function":{"name":"write","arguments":r#"{"path":"value.rs","content":"let n = 3;\"#}
+        }]}}]}),
+    ]);
+    let end = sse(vec![json!({"choices":[{"delta":{"tool_calls":[{"index":0,
+        "function":{"arguments":r#"n"}"#}
+    }]},"finish_reason":"tool_calls"}]})])
+        + "data: [DONE]\n\n";
+    fixture::send_headers(&mut write, 200, &(start.clone() + &end)).await;
+    write.write_all(start.as_bytes()).await?;
+    terminal.expect("+ let n = 3;")?;
+    assert!(!file.exists());
+    write.write_all(end.as_bytes()).await?;
+    terminal.expect("· 1 line")?;
+    terminal.expect("+ let n = 3;")?;
+
+    let (mut edit, _) = request().await;
+    assert_eq!(std::fs::read_to_string(&file)?, "let n = 3;\n");
+    let change = reply(
+        json!({"tool_calls":[{"id":"e","function":{"name":"edit","arguments":{
+            "path":"value.rs","oldText":"let n = 3;","newText":"let n = 4;"
+        }}}]}),
+    );
+    fixture::send_headers(&mut edit, 200, &change).await;
+    edit.write_all(change.as_bytes()).await?;
+    terminal.expect("− let n = 3;")?;
+    terminal.expect("+ let n = 4;")?;
+    let (mut finish, _) = request().await;
+    assert_eq!(std::fs::read_to_string(&file)?, "let n = 4;\n");
+    let done = reply(json!({"content":"Finished both changes."}));
+    fixture::send_headers(&mut finish, 200, &done).await;
+    finish.write_all(done.as_bytes()).await?;
+    terminal.expect("Finished both changes.")?;
+    terminal.quit().await
 }
 
 fn can_write(body: &serde_json::Value) -> bool {

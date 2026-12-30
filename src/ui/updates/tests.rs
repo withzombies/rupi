@@ -12,6 +12,213 @@ fn infer(u: &mut Ui, name: &str) -> oneshot::Receiver<()> {
     rx
 }
 
+fn tool(ui: &mut Ui, who: &str, name: &str, args: serde_json::Value) {
+    ui.update(
+        who.into(),
+        Update::Tool(Call {
+            id: "call".into(),
+            name: name.into(),
+            args,
+        }),
+    );
+}
+
+#[test]
+fn code_preview_shows_colored_changes_with_context_once_for_each_edit() {
+    let mut u = ui();
+    tool(
+        &mut u,
+        "lead",
+        "edit",
+        json!({"path":"src/add.rs","edits":[
+            {"oldText":"fn add() {\n    old()\n}", "newText":"fn add() {\n    new()\n}"},
+            {"oldText":"obsolete()\n", "newText":""}
+        ]}),
+    );
+    let text = shown(&u);
+    assert!(
+        text.contains("edit  src/add.rs") && text.contains("+1 −2"),
+        "{text}"
+    );
+    assert_eq!(text.matches("fn add()").count(), 1, "{text}");
+    assert!(
+        text.contains("−     old()") && text.contains("+     new()"),
+        "{text}"
+    );
+    assert!(text.contains("− obsolete()"), "{text}");
+    for (pattern, added) in [("old()", false), ("new()", true)] {
+        let line = u
+            .pending
+            .iter()
+            .find(|line| line.to_string().contains(pattern))
+            .unwrap();
+        let span = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains(pattern))
+            .unwrap();
+        let color = line.style.patch(span.style).fg;
+        let Some(Color::Rgb(r, g, b)) = color else {
+            panic!("{color:?}")
+        };
+        if added {
+            assert!(g > r && g > b);
+        } else {
+            assert!(r > g && r > b);
+        }
+        let viewer = u.members["lead"]
+            .visible_lines(false)
+            .find(|line| line.to_string().contains(pattern))
+            .unwrap();
+        assert_eq!(viewer.style.patch(viewer.spans[0].style).fg, color);
+    }
+    assert!(!text.contains("oldText") && u.partial_answer.is_empty());
+}
+
+#[test]
+fn code_preview_attributes_workers_and_keeps_other_tools_quiet() {
+    let mut u = ui();
+    tool(
+        &mut u,
+        "api",
+        "write",
+        json!({"path":"notes.rs","content":"fn test() {\r\n\tcheck();\n\n}\n"}),
+    );
+    let text = shown(&u);
+    assert!(text.contains("api · write  notes.rs"), "{text}");
+    assert!(
+        text.contains("1 + fn test() {") && text.contains("2 +     check();"),
+        "{text}"
+    );
+    assert!(text.contains("4 + }"), "{text}");
+    assert!(!text.contains(['\r', '\t']));
+    let mut viewer = u.members["api"]
+        .visible_lines(false)
+        .filter(|l| l.to_string().contains("check();"));
+    let line = viewer.next().unwrap();
+    assert!(matches!(line.style.fg, Some(Color::Rgb(r,g,b)) if g > r && g > b));
+    assert!(viewer.next().is_none());
+    drop(viewer);
+    u.pending.clear();
+    tool(&mut u, "api", "bash", json!({"command":"echo private"}));
+    tool(&mut u, "api", "read", json!({"path":"other.txt"}));
+    assert!(u.pending.is_empty());
+    tool(
+        &mut u,
+        "api",
+        "edit",
+        json!({"path":"notes.rs","oldText":"ab","newText":"cd"}),
+    );
+    let text = shown(&u);
+    assert!(
+        text.contains("api · edit  notes.rs") && text.contains("− ab") && text.contains("+ cd"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn code_preview_scrolls_the_active_draft_without_committing_discarded_code() {
+    use rupi::http::{FileField, FilePreview};
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Chat);
+    let _lead = infer(&mut u, "lead");
+    let _worker = infer(&mut u, "api");
+    let preview = || {
+        Update::Draft(code::Draft::new(FilePreview {
+            path: "math.rs",
+            field: FileField::NewText,
+            text: "first\nsecond\nthird\nfourth\n    fifth\x1b[0m",
+        }))
+    };
+    u.update("api".into(), preview());
+    let frame = render(&mut u, 90, 11);
+    assert!(
+        frame.contains("api · edit") && frame.contains("math.rs"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("first") && frame.contains("+     fifth") && !frame.contains('\x1b'),
+        "{frame}"
+    );
+    assert!(!shown(&u).contains("fifth"));
+    let _retry = infer(&mut u, "api");
+    assert!(!render(&mut u, 90, 11).contains("fifth"));
+    u.update("api".into(), preview());
+    u.update("api".into(), Update::usage(Some(43), 120));
+    assert!(!render(&mut u, 90, 11).contains("fifth"));
+    u.update("lead".into(), preview());
+    u.update("lead".into(), Update::Done);
+    assert!(!render(&mut u, 90, 11).contains("fifth"));
+    assert!(u.partial_answer.is_empty() && !shown(&u).contains("fifth"));
+}
+
+#[test]
+fn code_preview_counts_code_lines_across_many_edits() {
+    let mut u = ui();
+    let edits: Vec<_> = (1..=20)
+        .map(|i| {
+            json!({
+                "oldText":format!("old_{i}()"), "newText":format!("new_{i}()")
+            })
+        })
+        .collect();
+    tool(
+        &mut u,
+        "lead",
+        "edit",
+        json!({"path":"many.rs","edits":edits}),
+    );
+    let text = shown(&u);
+    assert!(
+        text.contains("+20 −20") && text.contains("16 lines omitted"),
+        "{text}"
+    );
+    assert!(text.contains("new_6()") && text.contains("old_15()"));
+    assert!(!text.contains("old_7()") && !text.contains("new_14()"));
+}
+
+#[tokio::test]
+async fn code_preview_keeps_the_newest_text_visible_on_a_long_line() {
+    use rupi::http::{FileField, FilePreview};
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Chat);
+    let _lead = infer(&mut u, "lead");
+    let line = format!("{} last_call(🦀)", "前".repeat(500));
+    u.update(
+        "lead".into(),
+        Update::Draft(code::Draft::new(FilePreview {
+            path: "example",
+            field: FileField::Content,
+            text: &line,
+        })),
+    );
+    let narrow = render(&mut u, 35, 8);
+    assert!(
+        narrow.contains("+ …") && narrow.contains("last_call("),
+        "{narrow}"
+    );
+}
+
+#[test]
+fn code_preview_limits_bulk_output_and_cleans_terminal_controls() {
+    let mut u = ui();
+    let content = format!(
+        "first\x1b[0m\x07\n{}\n{}last 🦀\n",
+        "🦀".repeat(5000),
+        "middle\n".repeat(1000)
+    );
+    tool(
+        &mut u,
+        "lead",
+        "write",
+        json!({"path":"big.rs","content":content}),
+    );
+    let text = shown(&u);
+    assert!(text.contains("first") && text.contains("1003 + last 🦀"));
+    assert!(text.contains("lines omitted") && u.pending.len() < 50);
+    assert!(!text.contains(['\x1b', '\x07']) && text.len() < 4096);
+}
+
 #[tokio::test(start_paused = true)]
 async fn rolling_rate_combines_agents_expires_idle_seconds_and_freezes_at_turn_end() {
     let mut u = testing::ui_with_model();
