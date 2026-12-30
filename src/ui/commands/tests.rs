@@ -461,3 +461,53 @@ async fn shell_commands_list_control_and_search_the_same_job_in_idle_and_live_ed
     u.cancel();
     Ok(())
 }
+
+#[tokio::test]
+async fn idle_command_errors_explain_the_problem_without_starting_a_turn() -> Result<()> {
+    let (_root, mut ui, _model) = testing::project()?;
+    for (cmd, expected) in [
+        ("/changes", "No completed turn"),
+        ("/review important changes", "No completed turn"),
+        ("/fork invalid", "Use /fork"),
+        ("/suggest invalid", "Use /suggest"),
+        ("/unknown", "Unknown command"),
+    ] {
+        ui.pending.clear();
+        assert!(!ui.submit(cmd));
+        assert!(!ui.busy() && ui.session.messages.is_empty());
+        assert!(
+            ui.pending
+                .iter()
+                .any(|line| line.to_string().contains(expected)),
+            "{cmd}"
+        );
+    }
+    ui.changes = "added one file".into();
+    ui.submit("/changes");
+    assert!(
+        ui.pending
+            .iter()
+            .any(|line| line.to_string() == "added one file")
+    );
+    ui.pending.clear();
+    assert!(!ui.submit("    "));
+    assert!(ui.pending.is_empty() && !ui.busy());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_command_arguments_remain_editable_without_replacing_another_draft() -> Result<()> {
+    let (_root, mut ui, _model) = testing::project()?;
+    let key = KeyEvent::new(K::Enter, Mod::NONE);
+    for command in ["/fork invalid", "/resume absent", "/sandbox add ../missing"] {
+        ui.edit = editor(command);
+        let submitted = ui.key(key).expect("command");
+        assert!(!ui.submit(&submitted));
+        assert_eq!(ui.edit.lines(), [command]);
+        assert!(!ui.busy() && ui.session.messages.is_empty());
+    }
+    ui.edit = editor("unfinished work");
+    assert!(!ui.submit("/resume missing"));
+    assert_eq!(ui.edit.lines(), ["unfinished work"]);
+    Ok(())
+}

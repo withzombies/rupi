@@ -53,13 +53,6 @@ impl Ui {
             format!("~{used} input · window unknown")
         }
     }
-    pub(super) fn scope(&mut self, arg: &str) {
-        match self.settings.workspace.repository_scope(arg) {
-            Ok(s) => self.note(s, LILAC),
-            Err(e) => self.note(e.to_string(), GOLD),
-        }
-    }
-
     pub(super) fn show_context(&mut self, arg: &str) {
         self.note(self.usage_label(), GOLD);
         let ws = &mut self.settings.workspace;

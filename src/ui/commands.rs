@@ -1,10 +1,11 @@
 use super::*;
 mod catalog;
 mod control;
+mod submit;
 use anyhow::Context;
 pub(super) use catalog::help;
 use catalog::{Entry, matches};
-pub(super) use control::{split, toggle};
+pub(super) use control::split;
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
