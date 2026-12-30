@@ -67,7 +67,10 @@ impl Agent {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("bash") {
-            lines.push(format!("Use bash for builds and checks ({}). Create temporary tests with write at $TMPDIR/name and run them there.",self.workspace.network_scope()));
+            lines.push(format!(
+                "Use bash for builds and checks ({}). Use $TMPDIR for private builds and write temporary tests at $TMPDIR/name. Avoid /tmp.",
+                self.workspace.network_scope()
+            ));
         }
         if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());

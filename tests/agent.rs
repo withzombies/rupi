@@ -464,6 +464,9 @@ impl Model for CheckPrompt {
         } else {
             assert!(sys.to_lowercase().contains("read-only"));
         }
+        if has("bash") {
+            assert!(sys.contains("$TMPDIR") && sys.contains("/tmp"), "{sys}");
+        }
         Ok(say("done"))
     }
 }
