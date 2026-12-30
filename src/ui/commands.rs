@@ -290,10 +290,7 @@ impl Ui {
         let (default, max) = self.settings.workspace.bash_limits();
         let mut info = format!("New commands · {default}s default · {max}s max");
         for (name, shell) in self.shells() {
-            info.push_str(&format!(
-                " · {name} {}s left",
-                shell.remaining().as_millis().div_ceil(1000)
-            ));
+            info.push_str(&format!(" · {name} {}s left", shell.remaining_seconds()));
         }
         Ok(info)
     }

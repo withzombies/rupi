@@ -626,7 +626,9 @@ impl Workspace {
                 Some(Preview::Shell { timeout, .. }) => timeout,
                 _ => self.bash_timeout(args)?,
             };
-            return shell::run(self, field(args, "command")?, timeout, started).await;
+            return shell::Supervision::new(timeout)?
+                .run(self, field(args, "command")?, started)
+                .await;
         }
         let (w, n, a) = (self.clone(), name.to_owned(), args.clone());
         tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await?

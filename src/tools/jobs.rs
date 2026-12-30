@@ -39,8 +39,7 @@ struct Table {
 struct Job {
     id: String,
     command: String,
-    // None reserves cancellation before the launcher publishes its handle.
-    control: Arc<OnceLock<Option<ShellControl>>>,
+    control: ShellControl,
     result: Arc<OnceLock<String>>,
     task: JoinHandle<()>,
     shown: bool,
@@ -62,11 +61,12 @@ impl Job {
                     &result[result.ceil_char_boundary(result.len() - 1100)..]
                 )
             }
-        } else if let Some(Some(c)) = self.control.get() {
+        } else if self.control.active() {
+            let c = &self.control;
             let mut text = format!(
                 "running · {}s elapsed · {}s left",
                 c.elapsed().as_secs(),
-                c.remaining().as_secs()
+                c.remaining_seconds()
             );
             if full {
                 text.push('\n');
@@ -74,12 +74,24 @@ impl Job {
             }
             text
         } else {
-            "starting".into()
+            "stopping".into()
         };
         format!("{} · {} · {status}", self.id, self.command)
     }
 }
 impl Table {
+    fn job(&self, id: &str) -> Result<&Job> {
+        self.jobs
+            .iter()
+            .find(|j| j.id == id)
+            .context("unknown background shell ID")
+    }
+    fn running(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.result.get().is_none())
+            .count()
+    }
     fn log(&mut self, id: &str) -> Capture {
         if !self.retain {
             return Capture::new();
@@ -169,15 +181,10 @@ impl ShellJobs {
     /// Caller must authorize the command first, just like Workspace::execute.
     pub fn start(&self, workspace: Workspace, command: &str, seconds: usize) -> Result<String> {
         ensure!(!command.trim().is_empty(), "expected a command");
-        ensure!((1..=86400).contains(&seconds), "expected 1–86400 seconds");
+        let supervision = shell::Supervision::new(seconds)?;
         let mut table = self.table.lock().unwrap();
         ensure!(
-            table
-                .jobs
-                .iter()
-                .filter(|j| j.result.get().is_none())
-                .count()
-                < 16,
+            table.running() < 16,
             "16 background shells running · stop or wait for one"
         );
         if table.jobs.len() >= RETAINED_JOBS {
@@ -190,26 +197,14 @@ impl ShellJobs {
         }
         table.next += 1;
         let id = format!("#{}", table.next);
-        let capture = table.log(&id);
-        let control = Arc::new(OnceLock::new());
+        let control = supervision.control.clone();
+        control.capture(table.log(&id));
         let result = Arc::new(OnceLock::new());
-        let handle = control.clone();
         let output = result.clone();
         let wake = self.changed.clone();
         let script = command.to_owned();
         let task = tokio::spawn(async move {
-            if matches!(handle.get(), Some(None)) {
-                let _ = output.set("failed · stopped by user before launch".into());
-                wake.notify_waiters();
-                return;
-            }
-            let outcome = shell::run(&workspace, &script, seconds, |c| {
-                c.capture(capture);
-                if let Err(Some(control)) = handle.set(Some(c)) {
-                    control.cancel();
-                }
-            })
-            .await;
+            let outcome = supervision.run(&workspace, &script, |_| {}).await;
             let text = match outcome {
                 Ok(s) => format!("completed · exit 0\n{s}"),
                 Err(e) => format!("failed · {e:#}"),
@@ -251,44 +246,21 @@ impl ShellJobs {
             .collect()
     }
     pub fn running(&self) -> usize {
-        self.table
-            .lock()
-            .unwrap()
-            .jobs
-            .iter()
-            .filter(|j| j.result.get().is_none())
-            .count()
+        self.table.lock().unwrap().running()
     }
     pub fn is_empty(&self) -> bool {
         self.table.lock().unwrap().jobs.is_empty()
     }
     pub fn stop(&self, id: &str) -> Result<()> {
         let table = self.table.lock().unwrap();
-        let job = table
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .context("unknown background shell ID")?;
-        ensure!(job.result.get().is_none(), "Command already stopped");
-        if job.control.set(None).is_err() {
-            ensure!(
-                matches!(job.control.get(), Some(Some(c)) if c.cancel()),
-                "Command already stopped"
-            );
-        }
+        ensure!(table.job(id)?.control.cancel(), "Command already stopped");
         Ok(())
     }
     pub fn control(&self, id: &str) -> Result<ShellControl> {
-        self.table
-            .lock()
-            .unwrap()
-            .jobs
-            .iter()
-            .find(|j| j.id == id)
-            .and_then(|j| j.control.get()?.as_ref())
-            .filter(|s| s.active())
-            .cloned()
-            .context("No running command with that ID · /jobs")
+        let table = self.table.lock().unwrap();
+        let control = &table.job(id)?.control;
+        ensure!(control.active(), "No running command with that ID · /jobs");
+        Ok(control.clone())
     }
     pub fn status(&self, id: &str) -> Result<String> {
         let table = self.table.lock().unwrap();
@@ -303,35 +275,16 @@ impl ShellJobs {
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
-        let job = table
-            .jobs
-            .iter()
-            .find(|j| j.id == id)
-            .context("unknown background shell ID")?;
-        Ok(job.report(true))
+        Ok(table.job(id)?.report(true))
     }
     pub(crate) async fn wait(&self, id: &str, seconds: u64) -> Result<String> {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds.min(120));
         loop {
             let wake = self.changed.notified();
-            let done = self
-                .table
-                .lock()
-                .unwrap()
-                .jobs
-                .iter()
-                .find(|j| j.id == id)
-                .context("unknown background shell ID")?
-                .result
-                .get()
-                .is_some();
+            let done = self.table.lock().unwrap().job(id)?.result.get().is_some();
             if done || seconds == 0 || tokio::time::timeout_at(until, wake).await.is_err() {
                 let table = self.table.lock().unwrap();
-                let job = table
-                    .jobs
-                    .iter()
-                    .find(|j| j.id == id)
-                    .context("unknown background shell ID")?;
+                let job = table.job(id)?;
                 // A completed status reply itself delivers the result.
                 if job.result.get().is_some() {
                     self.cursor(&table).insert(job.id.clone());
@@ -457,6 +410,29 @@ mod tests {
         assert_eq!(jobs.messages().len(), 1);
         assert!(jobs.notifications().is_empty());
         assert!(jobs.clone().messages().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_background_job_accepts_deadline_changes_and_cancellation_immediately() -> Result<()>
+    {
+        let d = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        let id = jobs.start(Workspace::new(d.path())?, "touch must-not-run", 120)?;
+        // No yield between returning the ID and controlling the command.
+        let control = jobs.control(&id)?;
+        control.set_remaining(45)?;
+        assert!(control.remaining().as_secs() <= 45);
+        let running = jobs.status(&id)?;
+        assert!(running.contains("45s left"), "{running}");
+        jobs.stop(&id)?;
+        assert!(jobs.stop(&id).is_err());
+        assert!(control.set_remaining(60).is_err());
+        assert!(jobs.control(&id).is_err());
+        let status = timeout(Duration::from_secs(5), jobs.wait(&id, 3)).await??;
+        assert!(status.contains("stopped by user"), "{status}");
+        assert_eq!(jobs.outcomes()[0].1, "failed");
+        assert!(!d.path().join("must-not-run").exists());
         Ok(())
     }
 

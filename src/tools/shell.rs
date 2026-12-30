@@ -25,7 +25,9 @@ impl Workspace {
         command: &str,
         started: impl FnOnce(ShellControl),
     ) -> Result<String> {
-        run(self, command, self.bash_limits().0 as usize, started).await
+        Supervision::new(self.bash_limits().0 as usize)?
+            .run(self, command, started)
+            .await
     }
 
     /// Set the default and maximum duration in seconds for future commands,
@@ -74,20 +76,28 @@ pub struct ShellControl {
     deadline: watch::Sender<Option<Instant>>,
     output: Arc<Mutex<Output>>,
 }
-impl ShellControl {
-    fn new(timeout: Duration) -> (Self, watch::Receiver<Option<Instant>>) {
+/// The owner keeps the receiver from submission through process teardown.
+/// This lets callers adjust or cancel even before the first poll.
+pub(super) struct Supervision {
+    pub control: ShellControl,
+    changes: watch::Receiver<Option<Instant>>,
+}
+impl Supervision {
+    pub fn new(seconds: usize) -> Result<Self> {
+        validate(seconds as u64)?;
         let started = Instant::now();
-        let (deadline, changes) = watch::channel(Some(started + timeout));
-        (
-            Self {
-                started,
-                deadline,
-                output: Default::default(),
-            },
-            changes,
-        )
+        let (deadline, changes) =
+            watch::channel(Some(started + Duration::from_secs(seconds as u64)));
+        let control = ShellControl {
+            started,
+            deadline,
+            output: Default::default(),
+        };
+        Ok(Self { control, changes })
     }
+}
 
+impl ShellControl {
     pub(super) fn capture(&self, log: super::jobs::Capture) {
         self.output.lock().unwrap().capture = log;
     }
@@ -110,6 +120,11 @@ impl ShellControl {
             .borrow()
             .map(|d| d.saturating_duration_since(Instant::now()))
             .unwrap_or_default()
+    }
+    /// Whole seconds for countdowns. A positive fraction still has time left.
+    pub fn remaining_seconds(&self) -> u64 {
+        let left = self.remaining();
+        left.as_secs() + u64::from(left.subsec_nanos() != 0)
     }
     /// Last 2048 bytes of combined stdout/stderr, possibly starting mid-line.
     /// Treat as untrusted text and strip control characters before display.
@@ -148,38 +163,115 @@ impl Drop for ProcessGroup {
     }
 }
 
-pub(super) async fn run(
-    workspace: &Workspace,
-    command: &str,
-    timeout: usize,
-    started: impl FnOnce(ShellControl),
-) -> Result<String> {
-    let scratch;
-    let mut launcher = if workspace.shell_sandbox() {
-        scratch = tempfile::tempdir()?;
-        let mut shell = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
-        shell.arg(crate::sandbox::script(command));
-        shell
-    } else {
-        let mut shell = tokio::process::Command::new("/bin/bash");
-        shell
-            .current_dir(workspace.root())
-            .args(["--noprofile", "--norc", "-c"])
-            .arg(format!("exec 2>&1\n{command}"));
-        if !workspace.toolchains().is_empty() {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            let bins = workspace.toolchains().iter().map(|p| p.join("bin"));
-            shell.env(
-                "PATH",
-                std::env::join_paths(bins.chain(std::env::split_paths(&path)))?,
-            );
+impl Supervision {
+    pub(super) async fn run(
+        self,
+        workspace: &Workspace,
+        command: &str,
+        started: impl FnOnce(ShellControl),
+    ) -> Result<String> {
+        let scratch;
+        let mut launcher = if workspace.shell_sandbox() {
+            scratch = tempfile::tempdir()?;
+            let mut shell = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
+            shell.arg(crate::sandbox::script(command));
+            shell
+        } else {
+            let mut shell = tokio::process::Command::new("/bin/bash");
+            shell
+                .current_dir(workspace.root())
+                .args(["--noprofile", "--norc", "-c"])
+                .arg(format!("exec 2>&1\n{command}"));
+            if !workspace.toolchains().is_empty() {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let bins = workspace.toolchains().iter().map(|p| p.join("bin"));
+                shell.env(
+                    "PATH",
+                    std::env::join_paths(bins.chain(std::env::split_paths(&path)))?,
+                );
+            }
+            shell
+        };
+        if workspace.scratch.is_some() {
+            launcher.env("TMPDIR", workspace.roots.last().unwrap());
         }
-        shell
-    };
-    if workspace.scratch.is_some() {
-        launcher.env("TMPDIR", workspace.roots.last().unwrap());
+        self.supervise(launcher, started).await
     }
-    supervise(launcher, timeout, started).await
+    async fn supervise(
+        self,
+        mut launcher: tokio::process::Command,
+        started: impl FnOnce(ShellControl),
+    ) -> Result<String> {
+        let Self {
+            control,
+            mut changes,
+        } = self;
+        let until = (*changes.borrow()).context("stopped by user before launch")?;
+        ensure!(until > Instant::now(), "timed out before launch");
+        let mut child = launcher
+            .process_group(0)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            // The script merges command output. Capture failures from the
+            // sandbox launcher too, before the shell has run that redirection.
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("shell launch failed")?;
+        let group = ProcessGroup(nix::unistd::Pid::from_raw(
+            child.id().context("no pid")? as i32
+        ));
+        let stdout = child.stdout.take().context("no stdout")?;
+        let stderr = child.stderr.take().context("no stderr")?;
+        started(control.clone());
+
+        // Poll a single drain/wait future, even when the user changes the timer.
+        // Keep diagnostics in a bounded buffer outside it so timeouts retain output.
+        let result = {
+            let complete = async {
+                let wait = async {
+                    let status = child.wait().await;
+                    // A background helper can keep the pipes open indefinitely.
+                    // Stop it as soon as the command exits, then drain both pipes.
+                    // Dropping the future also drops the group guard.
+                    drop(group);
+                    status
+                };
+                tokio::try_join!(
+                    wait,
+                    drain(stdout, &control.output),
+                    drain(stderr, &control.output)
+                )
+                .map(|(status, (), ())| status)
+            };
+            tokio::pin!(complete);
+            loop {
+                let Some(until) = *changes.borrow_and_update() else {
+                    break Err("stopped by user");
+                };
+                tokio::select! {
+                    biased;
+                    _ = changes.changed() => continue,
+                    _ = tokio::time::sleep_until(until) => break Err("timed out"),
+                    status = &mut complete => break Ok(status?),
+                }
+            }
+        };
+        if result.is_err() {
+            // Kill and reap the launcher even if it changed groups.
+            let _ = child.kill().await;
+        }
+        drop(changes);
+        let text = std::mem::take(&mut *control.output.lock().unwrap()).finish();
+        match result {
+            Ok(status) if status.success() => Ok(text),
+            Ok(status) => bail!("{status}\n{text}"),
+            Err(reason) => bail!(
+                "bash {reason} after {}s. Process group stopped. Do not repeat unchanged.\n{text}",
+                control.elapsed().as_secs()
+            ),
+        }
+    }
 }
 
 async fn drain(
@@ -196,75 +288,22 @@ async fn drain(
     }
 }
 
-async fn supervise(
-    mut launcher: tokio::process::Command,
-    timeout: usize,
-    started: impl FnOnce(ShellControl),
-) -> Result<String> {
-    let mut child = launcher
-        .process_group(0)
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        // The script merges command output. Capture failures from the
-        // sandbox launcher too, before the shell has run that redirection.
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("shell launch failed")?;
-    let group = ProcessGroup(nix::unistd::Pid::from_raw(
-        child.id().context("no pid")? as i32
-    ));
-    let stdout = child.stdout.take().context("no stdout")?;
-    let stderr = child.stderr.take().context("no stderr")?;
-    let (control, mut changes) = ShellControl::new(Duration::from_secs(timeout as u64));
-    started(control.clone());
-
-    // Poll a single drain/wait future, even when the user changes the timer.
-    // Keep diagnostics in a bounded buffer outside it so timeouts retain output.
-    let result = {
-        let complete = async {
-            let wait = async {
-                let status = child.wait().await;
-                // A background helper can keep the pipes open indefinitely.
-                // Stop it as soon as the command exits, then drain both pipes.
-                // Dropping the future also drops the group guard.
-                drop(group);
-                status
-            };
-            tokio::try_join!(
-                wait,
-                drain(stdout, &control.output),
-                drain(stderr, &control.output)
-            )
-            .map(|(status, (), ())| status)
-        };
-        tokio::pin!(complete);
-        loop {
-            let Some(until) = *changes.borrow_and_update() else {
-                break Err("stopped by user");
-            };
-            tokio::select! {
-                biased;
-                _ = changes.changed() => continue,
-                _ = tokio::time::sleep_until(until) => break Err("timed out"),
-                status = &mut complete => break Ok(status?),
-            }
-        }
-    };
-    if result.is_err() {
-        // Kill and reap the launcher even if it changed groups.
-        let _ = child.kill().await;
-    }
-    drop(changes);
-    let text = std::mem::take(&mut *control.output.lock().unwrap()).finish();
-    match result {
-        Ok(status) if status.success() => Ok(text),
-        Ok(status) => bail!("{status}\n{text}"),
-        Err(reason) => bail!(
-            "bash {reason} after {}s. Process group stopped. Do not repeat unchanged.\n{text}",
-            control.elapsed().as_secs()
-        ),
-    }
+#[tokio::test(start_paused = true)]
+async fn expired_deadlines_do_not_start_a_process() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let supervisor = Supervision::new(30)?;
+    supervisor.control.set_remaining(2)?;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let error = supervisor
+        .run(&ws, "touch unwanted", |_| {
+            panic!("launched expired command")
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("timed out before launch"));
+    assert!(!dir.path().join("unwanted").exists());
+    Ok(())
 }
 
 #[tokio::test]
@@ -277,7 +316,9 @@ async fn launcher_errors_are_returned_to_the_agent_and_close_progress_handles() 
     // Emulate diagnostics printed before the usual script redirects stderr.
     launcher.arg("printf 'launcher diagnostic' >&2; exit 5");
     let mut handle = None;
-    let message = supervise(launcher, 5, |control| handle = Some(control))
+    let message = Supervision::new(5)
+        .unwrap()
+        .supervise(launcher, |control| handle = Some(control))
         .await
         .unwrap_err()
         .to_string();
@@ -342,14 +383,20 @@ impl Output {
 
 #[tokio::test(start_paused = true)]
 async fn changing_a_deadline_counts_from_now_and_cancel_is_final() {
-    let (control, _changes) = ShellControl::new(Duration::from_secs(60));
+    let Supervision {
+        control,
+        changes: _changes,
+    } = Supervision::new(60).unwrap();
     tokio::time::advance(Duration::from_secs(45)).await;
     assert_eq!(control.elapsed(), Duration::from_secs(45));
     assert_eq!(control.remaining(), Duration::from_secs(15));
     control.set_remaining(120).unwrap();
     tokio::time::advance(Duration::from_secs(100)).await;
     assert_eq!(control.remaining(), Duration::from_secs(20));
+    tokio::time::advance(Duration::from_millis(500)).await;
+    assert_eq!(control.remaining_seconds(), 20);
     assert!(control.cancel());
+    assert_eq!(control.remaining_seconds(), 0);
     assert!(!control.cancel());
     assert_eq!(control.remaining(), Duration::ZERO);
     assert!(control.set_remaining(10).is_err());

@@ -332,7 +332,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 format!(
                     "bash {}s · {}s left ",
                     shell.elapsed().as_secs(),
-                    shell.remaining().as_millis().div_ceil(1000)
+                    shell.remaining_seconds()
                 )
                 .bold(),
             );
@@ -981,7 +981,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                     lines.push(
                         Line::from(format!(
                             "{}s left · /kill {name} · /timeout {name} N",
-                            shell.remaining().as_millis().div_ceil(1000)
+                            shell.remaining_seconds()
                         ))
                         .fg(GOLD),
                     );
