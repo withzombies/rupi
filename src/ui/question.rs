@@ -89,7 +89,7 @@ impl Ui {
     pub(super) fn request_input(&mut self, prompt: Prompt) {
         self.inputs.push_back(prompt);
         if self.inputs.len() == 1 {
-            self.return_panel = (self.panel, self.index, self.scroll);
+            self.return_panel = self.bookmark();
             // A "y" in the current draft must never become consent.
             let composing = self.panel == Panel::None && !self.edit.is_empty();
             self.open(Panel::Question);
@@ -122,7 +122,8 @@ impl Ui {
 
     fn next_question(&mut self) {
         if self.inputs.is_empty() {
-            (self.panel, self.index, self.scroll) = std::mem::take(&mut self.return_panel);
+            let back = std::mem::take(&mut self.return_panel);
+            self.return_to(back);
         } else {
             self.open(Panel::Question);
         }
@@ -141,10 +142,10 @@ impl Ui {
             K::Char('j') if !permission && key.modifiers == Mod::CONTROL => {
                 self.answer.insert_newline();
             }
-            K::Char('j') if permission => self.scroll = self.scroll.saturating_add(4),
-            K::Char('k') if permission => self.scroll = self.scroll.saturating_sub(4),
-            K::PageDown => self.scroll = self.scroll.saturating_add(8),
-            K::PageUp => self.scroll = self.scroll.saturating_sub(8),
+            K::Char('j') if permission => self.scroll.by(4),
+            K::Char('k') if permission => self.scroll.by(-4),
+            K::PageDown => self.scroll.by(8),
+            K::PageUp => self.scroll.by(-8),
             K::Up => self.index = self.index.saturating_sub(1),
             K::Down | K::Tab | K::BackTab => {
                 let n = self.inputs[0].options.len().max(1);

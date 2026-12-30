@@ -9,12 +9,12 @@ fn permission_uses_the_selected_action_independently_of_its_display_label() {
         prompt.options = vec!["Skip".into(), "Confirm".into()];
         ui.request_input(prompt);
         key(&mut ui, K::Char('j'), Mod::NONE);
-        assert_eq!(ui.scroll, 4);
+        assert_eq!(ui.scroll.offset, 4);
         key(&mut ui, K::PageDown, Mod::NONE);
-        assert_eq!(ui.scroll, 12);
+        assert_eq!(ui.scroll.offset, 12);
         key(&mut ui, K::PageUp, Mod::NONE);
         key(&mut ui, K::Char('k'), Mod::NONE);
-        assert_eq!(ui.scroll, 0);
+        assert_eq!(ui.scroll.offset, 0);
         key(&mut ui, keycode, Mod::NONE);
         assert_eq!(result.try_recv().unwrap(), allowed);
     }

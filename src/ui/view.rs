@@ -479,16 +479,12 @@ fn choices(f: &mut Frame, area: Rect, items: Vec<Line<'static>>, index: usize) {
         .highlight_style(Style::new().bg(MINT).fg(INK).add_modifier(Modifier::BOLD));
     f.render_stateful_widget(list, area, &mut state)
 }
-fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usize) {
+fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut Scroll) {
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     let max = p
         .line_count(area.width.max(1))
         .saturating_sub(area.height as usize);
-    let pos = (*scroll).min(max);
-    if *scroll != usize::MAX {
-        *scroll = pos
-    }
-    f.render_widget(p.scroll((pos.min(u16::MAX as usize) as u16, 0)), area)
+    f.render_widget(p.scroll((scroll.position(max), 0)), area)
 }
 pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
     if ui.panel == Panel::Select {

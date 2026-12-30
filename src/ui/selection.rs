@@ -28,7 +28,7 @@ impl Scrollback {
 }
 pub(super) struct Selection {
     area: TextArea<'static>,
-    back: (Panel, usize, usize),
+    back: Bookmark,
 }
 impl Selection {
     fn text(&self) -> String {
@@ -79,7 +79,7 @@ impl Ui {
         area.move_cursor(Move::Head);
         self.selection = Some(Selection {
             area,
-            back: (self.panel, self.index, self.scroll),
+            back: self.bookmark(),
         });
         self.open(Panel::Select);
     }
@@ -87,8 +87,8 @@ impl Ui {
         let s = self.selection.as_mut().unwrap();
         match k.code {
             K::Esc | K::Char('q') => {
-                (self.panel, self.index, self.scroll) = s.back;
-                self.selection = None;
+                let snapshot = self.selection.take().unwrap();
+                self.return_to(snapshot.back);
             }
             K::Enter | K::Char('c' | 'y' | 'C') => {
                 let text = s.text();

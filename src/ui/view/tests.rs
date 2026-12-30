@@ -157,7 +157,7 @@ fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
     let mut u = ui();
     u.update("tests".into(), Update::Start("regression cases".into()));
     u.open(Panel::Agents);
-    u.scroll = 3;
+    u.scroll.offset = 3;
     u.update("api".into(), Update::Start("implementation".into()));
     assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
 
@@ -167,7 +167,7 @@ fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
     assert!(!rx.try_recv().unwrap());
     assert!(u.panel == Panel::Agents);
     assert_eq!(u.members.keys().nth(u.index).unwrap(), "tests");
-    assert_eq!(u.scroll, 3);
+    assert_eq!(u.scroll.offset, 3);
 }
 
 #[test]
@@ -428,4 +428,56 @@ async fn navigating_a_live_board_never_changes_permissions() {
     testing::key(&mut ui, K::BackTab, Mod::SHIFT);
     assert_eq!(ui.settings.access, Access::Ask);
     assert!(ui.panel == Panel::Board);
+}
+
+#[test]
+fn leaving_copy_mode_after_an_approval_restores_the_original_worker() {
+    let mut ui = ui();
+    ui.update("worker".into(), Update::Start("keep reading".into()));
+    ui.open(Panel::Agents);
+    testing::key(&mut ui, K::Char('c'), Mod::NONE);
+    assert!(ui.panel == Panel::Select);
+    ui.update(
+        "alice".into(),
+        Update::Start("arrived while copying".into()),
+    );
+    let mut permission = testing::approval(&mut ui, "alice", "Run?");
+    ui.update(
+        "bob".into(),
+        Update::Start("arrived during approval".into()),
+    );
+    testing::key(&mut ui, K::Esc, Mod::NONE);
+    assert!(!permission.try_recv().unwrap());
+    assert!(ui.panel == Panel::Select);
+    testing::key(&mut ui, K::Esc, Mod::NONE);
+    assert!(ui.panel == Panel::Agents);
+    assert_eq!(ui.members.keys().nth(ui.index).unwrap(), "worker");
+}
+
+#[test]
+fn page_up_immediately_leaves_follow_mode_and_keeps_the_position_as_output_arrives() {
+    let mut ui = ui();
+    ui.update("lead".into(), Update::Start("work".into()));
+    for i in 0..70 {
+        ui.update(
+            "lead".into(),
+            Update::Text(format!("output-{i:02}\n"), false),
+        );
+    }
+    ui.open(Panel::Agents);
+    testing::key(&mut ui, K::End, Mod::NONE);
+    assert!(render(&mut ui, 100, 17).contains("output-69"));
+    testing::key(&mut ui, K::PageUp, Mod::NONE);
+    let scrolled = render(&mut ui, 100, 17);
+    assert!(
+        !scrolled.contains("output-69") && scrolled.contains("output-61"),
+        "{scrolled}"
+    );
+    ui.update("lead".into(), Update::Text("output-70\n".into(), false));
+    let frozen = render(&mut ui, 100, 17);
+    assert!(frozen.contains("output-61") && !frozen.contains("output-70"));
+    testing::key(&mut ui, K::PageDown, Mod::NONE);
+    assert!(render(&mut ui, 100, 17).contains("output-69"));
+    testing::key(&mut ui, K::Home, Mod::NONE);
+    assert!(render(&mut ui, 100, 17).contains("output-00"));
 }

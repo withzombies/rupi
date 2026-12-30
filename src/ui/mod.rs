@@ -11,6 +11,8 @@ mod fork;
 mod inline;
 mod input;
 mod model;
+mod navigation;
+use navigation::{Bookmark, Panel, Scroll};
 mod paste;
 mod plan;
 mod question;
@@ -45,22 +47,6 @@ use tokio::sync::mpsc;
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
 use crate::activity::{short, summary};
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Panel {
-    #[default]
-    None,
-    Help,
-    Agents,
-    Board,
-    Todos,
-    History,
-    Sessions,
-    Select,
-    Models,
-    Question,
-    Sandbox,
-    Import,
-}
 #[derive(Default)]
 struct Member {
     lines: Vec<Line<'static>>,
@@ -160,11 +146,11 @@ struct Ui {
     pasted_during_run: bool,
     panel: Panel,
     index: usize,
-    scroll: usize,
+    scroll: Scroll,
     query: String,
     answer: TextArea<'static>,
     inputs: VecDeque<Prompt>,
-    return_panel: (Panel, usize, usize),
+    return_panel: Bookmark,
     thinking: bool,
     members: BTreeMap<String, Member>,
     board: board::Board,
@@ -220,7 +206,7 @@ impl Ui {
             pasted_during_run: false,
             panel: Panel::None,
             index: 0,
-            scroll: 0,
+            scroll: Default::default(),
             query: String::new(),
             answer: editor(""),
             inputs: VecDeque::new(),
@@ -236,39 +222,6 @@ impl Ui {
     }
     fn busy(&self) -> bool {
         self.run.is_some()
-    }
-    fn load_history(&mut self) {
-        if !self.history_loaded {
-            self.history_loaded = true;
-            if let Some(log) = &self.journal
-                && let Ok(prompts) = log.prompts()
-            {
-                self.history.older(prompts);
-            }
-        }
-    }
-    fn open(&mut self, p: Panel) {
-        if p == Panel::History {
-            self.load_history()
-        }
-        self.panel = p;
-        self.scroll = 0;
-        self.index = 0;
-        self.query.clear();
-        if p == Panel::Question {
-            self.answer = editor("");
-            self.answer.set_placeholder_text("Type your own answer");
-        }
-        if p == Panel::Models
-            && let Some(c) = &self.choice
-        {
-            self.index = self
-                .list
-                .models
-                .iter()
-                .position(|v| v.label() == c.label())
-                .unwrap_or(0)
-        }
     }
     fn note(&mut self, text: impl Into<String>, color: Color) {
         self.pending.extend(
@@ -318,25 +271,7 @@ impl Ui {
             }
             return;
         }
-        // The roster is sorted. Keep the transcript under the cursor when
-        // a new name sorts before it, including underneath an approval.
-        let selected = match self.panel {
-            Panel::Agents => Some(&mut self.index),
-            Panel::Question if self.return_panel.0 == Panel::Agents => {
-                Some(&mut self.return_panel.1)
-            }
-            _ => None,
-        };
-        if let Some(index) = selected
-            && !self.members.contains_key(&who)
-            && self
-                .members
-                .keys()
-                .nth(*index)
-                .is_some_and(|name| name > &who)
-        {
-            *index += 1;
-        }
+        self.keep_worker_selected(&who);
         if let Update::Text(s, thinking) = u {
             if lead && !thinking {
                 self.partial_answer.push_str(&s);
@@ -832,8 +767,8 @@ impl Ui {
             match k.code {
                 K::Enter | K::Char('y') if k.modifiers.is_empty() => self.finish_import(true),
                 K::Esc | K::Char('n' | 'q' | 'c') => self.finish_import(false),
-                K::PageDown | K::Down => self.scroll = self.scroll.saturating_add(3),
-                K::PageUp | K::Up => self.scroll = self.scroll.saturating_sub(3),
+                K::PageDown | K::Down => self.scroll.by(3),
+                K::PageUp | K::Up => self.scroll.by(-3),
                 _ => (),
             }
             return None;
@@ -875,104 +810,23 @@ impl Ui {
             return None;
         }
         if self.panel == Panel::History {
-            match code {
-                K::Esc => self.open(Panel::None),
-                K::Char('r') if ctrl => {
-                    let n = self.history.search(&self.query).len().max(1);
-                    self.index = (self.index + 1) % n
-                }
-                K::Char(c) if !ctrl => {
-                    self.query.push(c);
-                    self.index = 0
-                }
-                K::Backspace => {
-                    self.query.pop();
-                    self.index = 0
-                }
-                K::Up => self.index = self.index.saturating_sub(1),
-                K::Down => {
-                    self.index = (self.index + 1)
-                        .min(self.history.search(&self.query).len().saturating_sub(1))
-                }
-                K::Enter => {
-                    if let Some(s) = self.history.search(&self.query).get(self.index) {
-                        self.edit = self.pastes.recall(s);
-                        self.can_restore = false;
-                        self.history.reset();
-                        self.open(Panel::None)
-                    }
-                }
-                _ => (),
-            }
+            self.history_key(k);
             return None;
         }
         if ctrl && code == K::Char('t') {
             self.thinking = !self.thinking;
             return None;
         }
-        let toggle = match code {
-            K::F(1) => Some(Panel::Help),
-            K::Char('a') if alt => Some(Panel::Agents),
-            K::Char('b') if alt => Some(Panel::Board),
-            K::Char('t') if alt => Some(Panel::Todos),
-            K::Char('r') if ctrl && !self.busy() => Some(Panel::History),
-            K::Char('m') if alt && !self.busy() => Some(Panel::Models),
-            _ => None,
-        };
-        if let Some(p) = toggle {
-            self.open(if self.panel == p { Panel::None } else { p });
+        if self.panel_shortcut(k) {
             return None;
         }
-        if self.panel == Panel::Board {
-            self.board_key(code);
-            return None;
-        }
-        if self.panel != Panel::None {
-            let n = match self.panel {
-                Panel::Models => self.list.models.len(),
-                Panel::Sessions => self.saved_sessions.len(),
-                Panel::Agents => self.members.len(),
-                _ => 0,
-            };
-            match code {
-                K::Esc | K::Char('q') => self.open(Panel::None),
-                K::Char('a') => self.open(Panel::Agents),
-                K::Char('b') => self.open(Panel::Board),
-                K::Char('t') => self.open(Panel::Todos),
-                K::Char(' ') => self.scroll = self.scroll.saturating_add(5),
-                K::Char('u') => self.scroll = self.scroll.saturating_sub(5),
-                K::Char('c') if self.panel == Panel::Agents => self.select_output(),
-                K::Char('r') if self.panel == Panel::Models => return Some("/models".into()),
-                K::Enter if self.panel == Panel::Models => self.choose(self.index),
-                K::Enter if self.panel == Panel::Sessions => {
-                    if let Some(entry) = self.saved_sessions.get(self.index) {
-                        let id = entry.id.clone();
-                        self.open(Panel::None);
-                        if let Err(e) = self.session_command("/resume", &id) {
-                            self.note(format!("{e:#}"), GOLD);
-                        }
-                    }
-                }
-                K::Tab | K::Right if self.panel != Panel::Models => self.open(match self.panel {
-                    Panel::Agents => Panel::Board,
-                    Panel::Board => Panel::Todos,
-                    _ => Panel::Agents,
-                }),
-                K::Up | K::Char('k') if n > 0 => {
-                    self.index = self.index.saturating_sub(1);
-                    self.scroll = 0
-                }
-                K::Down | K::Char('j') if n > 0 => {
-                    self.index = (self.index + 1).min(n - 1);
-                    self.scroll = 0
-                }
-                K::Up | K::Char('k') | K::PageUp => self.scroll = self.scroll.saturating_sub(8),
-                K::Down | K::Char('j') | K::PageDown => self.scroll = self.scroll.saturating_add(8),
-                K::End => self.scroll = usize::MAX,
-                K::Home => self.scroll = 0,
-                _ => (),
+        match self.panel {
+            Panel::Board => {
+                self.board_key(code);
+                return None;
             }
-            return None;
+            Panel::None => (),
+            _ => return self.panel_key(code),
         }
         if code == K::Esc
             && let Some(run) = &self.user_shell
