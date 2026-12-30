@@ -37,6 +37,8 @@ impl Agent {
             } else {
                 "You are rupi, the swarm lead. Workers have finished. Use your last few steps to integrate, run checks and report the result.".into()
             }
+        } else if run.mode == Mode::Swarm && !run.board.pool.active() {
+            "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate and verify against the original request before reporting. Use subagent only for unfinished worker tasks.".into()
         } else if run.mode == Mode::Swarm {
             let more = if has("subagent") {
                 " Reuse idle names via subagent only for unfinished work."
@@ -44,7 +46,7 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Confirm interfaces via post. Preserve the build and CLI. Do your own part. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify yourself.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Confirm interfaces via post. Preserve the build and CLI. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify.{more}"
             )
         } else {
             "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()

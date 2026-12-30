@@ -41,6 +41,7 @@ pub enum Api {
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Effort {
     Default,
+    None,
     Low,
     Medium,
     High,
@@ -51,6 +52,7 @@ impl Effort {
     pub fn label(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::None => "none",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
@@ -67,7 +69,9 @@ pub struct Endpoint {
     key: Option<String>,
     pub max_tokens: u32,
     pub(crate) explicit_max: bool,
+    /// An explicit override, including Default to defer to the provider.
     pub effort: Option<Effort>,
+    pub(crate) profile_effort: Option<Effort>,
     pub stream: bool,
     capacity: Option<(usize, Arc<Semaphore>)>,
 }
@@ -145,6 +149,10 @@ impl Endpoint {
     pub fn max_concurrency(&self) -> Option<usize> {
         self.capacity.as_ref().map(|(n, _)| *n)
     }
+    /// Effective effort for ordinary requests, including discovered defaults.
+    pub fn reasoning_effort(&self) -> Option<Effort> {
+        self.effort.or(self.profile_effort)
+    }
     pub fn set_api(&mut self, api: Api) {
         self.api = api
     }
@@ -176,6 +184,7 @@ impl Endpoint {
             max_tokens: 8192,
             explicit_max: false,
             effort: None,
+            profile_effort: None,
             stream: true,
             capacity: None,
         })
@@ -450,11 +459,27 @@ impl HttpModel {
             })
             .collect::<Vec<_>>();
         let mut body = json!({"model":self.id,"messages":messages,"stream":ep.stream});
-        if let Some(effort) = ep.effort
+        // On Superalloy's NemoChonk a forced, short named call can spend
+        // the entire launch budget thinking. Leave open-ended decisions,
+        // multiple choices, retries and explicit user settings alone.
+        let effort = if open
+            && ep.effort.is_none()
+            && ep.profile_effort == Some(Effort::Low)
+            && r.options.require_tool
+            && r.tools.len() == 1
+            && r.options.max_tokens.is_some_and(|n| n <= 2048)
+        {
+            Some(Effort::None)
+        } else {
+            ep.reasoning_effort()
+        };
+        if let Some(effort) = effort
             && effort != Effort::Default
         {
             if open {
                 body["reasoning_effort"] = json!(effort.label());
+            } else if effort == Effort::None {
+                body["thinking"] = json!({"type":"disabled"});
             } else {
                 body["output_config"] = json!({"effort":effort.label()});
             }
@@ -689,19 +714,27 @@ impl Model for HttpModel {
         };
         let mut body = self.body(&r, max_tokens);
         let mut response = self.send(path, &body).await?;
-        // Some local OpenAI-compatible servers implement tools but reject
-        // tool_choice. Only retry an explicit pre-generation rejection.
-        if matches!(response.status().as_u16(), 400 | 422) && r.options.require_tool {
+        // Downgrade each optional hint at most once, and only on an explicit
+        // pre-generation rejection. Never change a user's effort setting.
+        while matches!(response.status().as_u16(), 400 | 422) && r.options.require_tool {
             let status = response.status();
             let msg = response.text().await?;
             let lower = msg.to_ascii_lowercase();
-            if !(lower.contains("tool_choice") || lower.contains("tool choice")) {
+            if ep.effort.is_none()
+                && body["reasoning_effort"] == "none"
+                && (lower.contains("reasoning_effort") || lower.contains("reasoning effort"))
+            {
+                body["reasoning_effort"] = json!("low");
+            } else if body.get("tool_choice").is_some()
+                && (lower.contains("tool_choice") || lower.contains("tool choice"))
+            {
+                body.as_object_mut().unwrap().remove("tool_choice");
+            } else {
                 bail!(
                     "HTTP {status}: {}",
                     msg.chars().take(1024).collect::<String>()
                 );
             }
-            body.as_object_mut().unwrap().remove("tool_choice");
             response = self.send(path, &body).await?;
         }
         let res = checked(response).await?;

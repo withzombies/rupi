@@ -129,7 +129,7 @@ impl Config {
                             continue;
                         }
                         let mut endpoint = ep.clone();
-                        endpoint.effort = endpoint.effort.or(entry.effort);
+                        endpoint.profile_effort = entry.effort;
                         if let Some(limit) = entry.max_concurrency
                             && endpoint.max_concurrency().is_none_or(|n| n > limit)
                         {

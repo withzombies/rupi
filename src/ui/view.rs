@@ -164,7 +164,7 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         && let Some(effort) = ui
             .choice
             .as_ref()
-            .and_then(|m| m.endpoint.effort)
+            .and_then(|m| m.endpoint.reasoning_effort())
             .filter(|e| *e != Effort::Default)
     {
         spans.push(format!("  {} effort", effort.label()).fg(LILAC))
@@ -424,7 +424,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl-T", "Toggle provider thinking blocks"),
     (
         "/effort low",
-        "Request less reasoning · /effort default for server settings",
+        "Request less reasoning · none to disable · default for server settings",
     ),
     ("Alt-A / Alt-B", "Browse agents / swarm messages"),
     ("Alt-T / Alt-M", "Task list / model picker"),

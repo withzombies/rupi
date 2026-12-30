@@ -423,7 +423,7 @@ impl Agent {
                 }
                 // Existing projects get one inspection, then delegation. The
                 // lead regains its own coding tools as soon as the team starts.
-                let inspect = std::mem::take(&mut inspecting);
+                let inspect = inspecting;
                 if inspect {
                     tools.retain(|tool| {
                         matches!(tool.name.as_str(), "ls" | "read" | "grep" | "find")
@@ -502,6 +502,9 @@ impl Agent {
                 }
                 retried_empty = false;
                 retried_length = false;
+                // A failed inference is not the inspection round. Retry with
+                // read tools still available before switching to delegation.
+                inspecting = false;
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
                     if run.lead() && run.mode == Mode::Goal {

@@ -443,10 +443,12 @@ fn reasoning_effort_is_transport_specific_and_superalloy_discovers_vision() {
     let nemo = "mistralai/mistral5-nemochonk-nano-95b-a7b";
     for (api, effort, model, expected) in [
         ("openai", None, nemo, Some("low")),
+        ("openai", Some("none"), nemo, Some("none")),
         ("openai", Some("high"), nemo, Some("high")),
         ("openai", Some("default"), nemo, None),
         ("openai", None, "other", None),
         ("anthropic", Some("low"), "other", Some("low")),
+        ("anthropic", Some("none"), "other", None),
     ] {
         let (base,h)=server(vec![
             json!({"data":[{"id":model,"owned_by":"superalloy","superalloy":{"input_modalities":["text","image"]}}]}).to_string(),
@@ -472,6 +474,9 @@ fn reasoning_effort_is_transport_specific_and_superalloy_discovers_vision() {
         if expected.is_none() {
             assert!(v.get("reasoning_effort").is_none());
         }
+        if api == "anthropic" && effort == Some("none") {
+            assert_eq!(v["thinking"], json!({"type":"disabled"}));
+        }
     }
     let (base, h) = server(vec![
         json!({"data":[{"id":nemo,"superalloy":{"input_modalities":["text","image"]}}]})
@@ -483,6 +488,58 @@ fn reasoning_effort_is_transport_specific_and_superalloy_discovers_vision() {
         .unwrap();
     assert!(String::from_utf8_lossy(&result.stdout).contains("vision"));
     h.join().unwrap();
+}
+
+#[tokio::test]
+async fn superalloy_takes_a_shortcut_only_for_automatic_named_tool_choice() {
+    for (effort, first, next, reject) in [
+        (None, Some("none"), Some("low"), false),
+        (None, Some("none"), Some("low"), true),
+        (Some(Effort::Low), Some("low"), Some("low"), false),
+        (Some(Effort::Default), None, None, false),
+    ] {
+        let mut replies = vec![
+            (200, json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string()),
+            (200, json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"assign","arguments":"{}"}}]}}]}).to_string()),
+            (200, json!({"choices":[{"message":{"content":"finished"}}]}).to_string()),
+        ];
+        if reject {
+            replies.insert(1, (422, "unsupported reasoning_effort none".into()));
+        }
+        let (url, h) = status_server(replies);
+        let mut config = discovery::Config::default();
+        let mut endpoint = Endpoint::new(Api::OpenAi, url, None).unwrap();
+        endpoint.effort = effort;
+        config.providers.insert("custom".into(), endpoint);
+        let catalog = config.discover().await;
+        let c = &catalog.models[0];
+        let mut driver = sdk::Driver::new(Arc::new(c.endpoint.model(&c.id)), "lead");
+        driver
+            .tools
+            .register(Tool::new("assign", "assign", json!({}), &[]), |_| async {
+                Ok("assigned".into())
+            })
+            .unwrap();
+        driver.user("ask").unwrap();
+        driver
+            .step_with(StepOptions {
+                require_tool: true,
+                max_tokens: Some(2048),
+            })
+            .await
+            .unwrap();
+        driver
+            .results(driver.tools.execute(driver.pending()).await)
+            .unwrap();
+        driver.step().await.unwrap();
+        let req = h.join().unwrap();
+        assert_eq!(req[1].1["reasoning_effort"].as_str(), first);
+        assert_eq!(req[2].1["reasoning_effort"].as_str(), next);
+        if reject {
+            assert_eq!(req[1].1["tool_choice"], req[2].1["tool_choice"]);
+            assert_eq!(req[3].1["reasoning_effort"], "low");
+        }
+    }
 }
 
 #[test]

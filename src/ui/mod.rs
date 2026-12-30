@@ -611,7 +611,10 @@ impl Ui {
                 if let Some(c) = &mut self.choice {
                     if !arg.is_empty() {
                         let Ok(effort) = Effort::from_str(arg, true) else {
-                            self.note("Use /effort default, low, medium, high, xhigh or max", GOLD);
+                            self.note(
+                                "Use /effort default, none, low, medium, high, xhigh or max",
+                                GOLD,
+                            );
                             return false;
                         };
                         c.endpoint.effort = Some(effort);
@@ -621,7 +624,11 @@ impl Ui {
                             entry.endpoint.effort = Some(effort);
                         }
                     }
-                    let level = c.endpoint.effort.unwrap_or(Effort::Default).label();
+                    let level = c
+                        .endpoint
+                        .reasoning_effort()
+                        .unwrap_or(Effort::Default)
+                        .label();
                     self.note(format!("Reasoning effort · {level}"), MINT)
                 } else {
                     self.note("No model selected", GOLD)

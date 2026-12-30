@@ -247,7 +247,7 @@ fn show(list: &Catalog) {
         };
         let effort = m
             .endpoint
-            .effort
+            .reasoning_effort()
             .filter(|e| *e != Effort::Default)
             .map(|e| format!("  effort {}", e.label()))
             .unwrap_or_default();

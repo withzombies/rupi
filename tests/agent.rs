@@ -1003,6 +1003,11 @@ impl Model for FullTeam {
         }
         if history.contains("Report: checked") {
             assert!(r.tools.iter().any(|t| t.name == "subagent"));
+            assert!(
+                r.system.contains("Do your assigned work yourself"),
+                "{}",
+                r.system
+            );
             return Ok(say("done"));
         }
         assert!(!r.tools.iter().any(|t| t.name == "subagent"));
@@ -1026,7 +1031,9 @@ async fn lead_can_work_at_capacity_and_an_empty_worker_reply_is_recovered() {
     assert_eq!(s, "done");
 }
 
-struct ExistingProject;
+struct ExistingProject {
+    truncate_first: bool,
+}
 #[async_trait::async_trait]
 impl Model for ExistingProject {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
@@ -1036,7 +1043,10 @@ impl Model for ExistingProject {
         }
         if !history.contains("Assistant(") {
             assert!(r.options.require_tool);
-            assert_eq!(r.options.max_tokens, Some(1024));
+            if self.truncate_first && !history.contains("output limit") {
+                return Err(http::OutputLimit(1024).into());
+            }
+            assert_eq!(r.options.max_tokens, (!self.truncate_first).then_some(1024));
             assert!(r.system.contains("one") && r.system.contains("read"));
             assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
             assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
@@ -1079,13 +1089,15 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
     }
     let mut a = agent(&d);
     a.access = Access::All;
-    a.model = Arc::new(ExistingProject);
-    assert_eq!(
-        a.run(&mut Session::default(), "team", Mode::Swarm)
-            .await
-            .unwrap(),
-        "done"
-    );
+    for truncate_first in [false, true] {
+        a.model = Arc::new(ExistingProject { truncate_first });
+        assert_eq!(
+            a.run(&mut Session::default(), "team", Mode::Swarm)
+                .await
+                .unwrap(),
+            "done"
+        );
+    }
 }
 
 struct SlowCompiler;
