@@ -231,11 +231,12 @@ async fn persistent_swarm_full_waits_return_control_while_instant_polls_back_off
 }
 
 #[tokio::test]
-async fn persistent_swarm_checks_current_permissions_and_stop_before_reassigning() -> Result<()> {
+async fn persistent_swarm_can_post_and_update_the_plan_without_leaving_reassignment() -> Result<()>
+{
     let d = tempfile::tempdir()?;
     let mut a = agent(&d);
     a.workers = 1;
-    a.max_steps = 7;
+    a.max_steps = 10;
     a.access = Access::Read;
     a.model = respond(|r| {
         let has = |name| r.tools.iter().any(|t| t.name == name);
@@ -243,9 +244,25 @@ async fn persistent_swarm_checks_current_permissions_and_stop_before_reassigning
         if r.agent == "dev" {
             return Ok(say("inspection done"));
         }
+        let coordinated: Vec<_> = r
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Results(rs) if matches!(rs[0].name.as_str(), "post" | "update_plan") => {
+                    assert!(!rs[0].error, "{:?}", rs[0]);
+                    Some(rs[0].name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if !coordinated.is_empty() {
+            assert!(has("continue_solo"), "coordination restarted solo work");
+        }
         if has("continue_solo") {
             assert!(!r.system.contains("Before waiting again"));
             assert!(r.options.require_tool && has("subagent") && has("finish_persistent"));
+            assert!(has("post") && has("update_plan"));
+            assert!(!has("read") && !has("board"));
             assert!(
                 r.system.contains("inspect and report (read-only)"),
                 "{}",
@@ -256,6 +273,17 @@ async fn persistent_swarm_checks_current_permissions_and_stop_before_reassigning
                     .iter()
                     .any(|m| matches!(m, Message::User(s) if s.contains("Idle: [dev]")))
             );
+            match coordinated.as_slice() {
+                [] => return Ok(call("post", json!({"message":"Inspection verified."}))),
+                ["post"] => {
+                    return Ok(call(
+                        "update_plan",
+                        json!({"plan":[{"step":"Inspect","status":"completed"}]}),
+                    ));
+                }
+                ["post", "update_plan"] => (),
+                _ => panic!("unexpected coordination calls {coordinated:?}"),
+            }
             return Ok(call(
                 "finish_persistent",
                 json!({
@@ -292,6 +320,14 @@ async fn persistent_swarm_checks_current_permissions_and_stop_before_reassigning
         .await?;
     assert!(answer.contains("User limit reached: stop after inspection"));
     assert_eq!(session.posts.iter().filter(|p| p.from == "dev").count(), 1);
+    assert!(
+        session
+            .posts
+            .iter()
+            .any(|p| p.from == "lead" && p.message == "Inspection verified.")
+    );
+    assert_eq!(session.todos.len(), 1);
+    assert_eq!(session.todos[0].step, "Inspect");
     Ok(())
 }
 

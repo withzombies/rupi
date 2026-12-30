@@ -87,7 +87,7 @@ Use `/persistent-swarm TASK` or `rupi --persistent --swarm "TASK"` for ongoing t
 
 An idle roster gives the lead time to integrate the last round. After a progress report or four lead-only work steps, Rupi shows **Planning the next swarm assignments**. The footer says **lead assigning** while the lead decides which tasks can run independently. If work must proceed serially, the lead can use `continue_solo` with a reason visible in the transcript and session journal. This leaves room for another four work steps before Rupi checks again.
 
-The lead can still ask a question, wait for an external event or report an explicit limit or blocker. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment. A regular `/swarm` turn can end once the task is verified.
+While assigning, the lead can post verified results to the board and update the plan. Both actions leave the next assignment decision open. The lead can still ask a question, wait for an external event or report an explicit limit or blocker. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment. A regular `/swarm` turn can end once the task is verified.
 
 ## How much parallelism?
 

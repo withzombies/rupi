@@ -33,10 +33,14 @@ impl Run<'_> {
             }),
             Stage::FinishGoal => tools.retain(|tool| tool.name == "finish_goal"),
             Stage::Regroup => {
+                // Let the lead share results and close out the plan. Neither
+                // action starts a new round or resets the solo work budget.
                 tools.retain(|t| {
                     matches!(
                         t.name.as_str(),
                         "finish_persistent"
+                            | "post"
+                            | "update_plan"
                             | "sleep"
                             | "current_time"
                             | "ask_user"
