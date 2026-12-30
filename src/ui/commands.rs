@@ -374,6 +374,13 @@ impl Ui {
         }
         entries
     }
+    pub(super) fn can_start_live_command(&self) -> bool {
+        self.busy()
+            && self.commands.live().is_empty()
+            && (self.panel != Panel::None || self.edit.is_empty())
+            && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
+    }
+
     /// Consume picker navigation before the text editor or a waiting permission.
     pub fn command_key(&mut self, k: KeyEvent) -> bool {
         let code = k.code;
@@ -394,14 +401,8 @@ impl Ui {
             self.set_access(next);
             return true;
         }
-        if self.busy()
-            && self.commands.live().is_empty()
-            && code == K::Char('/')
-            && (self.panel != Panel::None || self.edit.is_empty())
-            && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
-        {
+        if code == K::Char('/') && self.can_start_live_command() {
             self.commands.set_live("/");
-            self.commands.selected = 0;
             return true;
         }
         let live = !self.commands.live().is_empty();

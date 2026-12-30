@@ -139,16 +139,13 @@ impl Ui {
             self.commands.selected = 0;
             return;
         }
-        if self.busy()
-            && (self.panel != Panel::None || self.edit.is_empty())
+        if self.can_start_live_command()
             && s.starts_with('/')
             && (s.starts_with("/post ") || !s[1..].contains('/'))
             && !s.contains('\n')
-            && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
         {
             // A Rex paste prepares a command. Only a separate Enter submits it.
             self.commands.set_live(&s);
-            self.commands.selected = 0;
             return;
         }
         match self.panel {

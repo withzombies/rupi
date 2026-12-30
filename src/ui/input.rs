@@ -1,6 +1,10 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{TextArea, WrapMode};
 
+pub(super) fn released(event: &super::event::Event) -> bool {
+    matches!(event, super::event::Event::Key(k) if k.kind == super::event::KeyEventKind::Release)
+}
+
 pub(super) fn editor(text: &str) -> TextArea<'static> {
     let mut e = TextArea::default();
     e.set_wrap_mode(WrapMode::WordOrGlyph);

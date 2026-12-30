@@ -142,9 +142,6 @@ fn literal(e: &event::Event) -> Option<char> {
     let event::Event::Key(k) = e else {
         return None;
     };
-    if k.kind == event::KeyEventKind::Release {
-        return None;
-    }
     match k.code {
         K::Char('j') if k.modifiers == Mod::CONTROL => Some('\n'),
         K::Char(c) if (k.modifiers - Mod::SHIFT).is_empty() => Some(c),
@@ -157,33 +154,91 @@ fn literal(e: &event::Event) -> Option<char> {
 /// Some terminal clients send a paste as many keypresses. Preserve ordinary
 /// keystrokes exactly. Only wait for the next chunk once a burst is underway.
 pub(super) fn read_batch() -> io::Result<VecDeque<event::Event>> {
+    collect_batch(event::read()?, |delay| {
+        event::poll(delay)?.then(event::read).transpose()
+    })
+}
+
+fn collect_batch(
+    mut e: event::Event,
+    mut next: impl FnMut(Duration) -> io::Result<Option<event::Event>>,
+) -> io::Result<VecDeque<event::Event>> {
     let mut pending = VecDeque::new();
     let mut text = String::new();
     loop {
-        let e = event::read()?;
-        let Some(c) = literal(&e) else {
-            pending.push_back(e);
-            break;
-        };
-        if text.len() <= MAX_BYTES {
-            text.push(c);
-        }
-        if text.len() < THRESHOLD {
-            pending.push_back(e)
-        } else if !pending.is_empty() {
-            pending.clear()
+        if !input::released(&e) {
+            let Some(c) = literal(&e) else {
+                pending.push_back(e);
+                break;
+            };
+            if text.len() <= MAX_BYTES {
+                text.push(c);
+            }
+            if text.len() < THRESHOLD {
+                pending.push_back(e)
+            } else if !pending.is_empty() {
+                pending.clear()
+            }
         }
         let delay = if text.len() >= 64 {
             Duration::from_millis(20)
         } else {
             Duration::ZERO
         };
-        if !event::poll(delay)? {
-            break;
-        }
+        let Some(event) = next(delay)? else { break };
+        e = event;
     }
     if text.len() >= THRESHOLD {
         pending.push_front(event::Event::Paste(text));
     }
     Ok(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use event::{Event, KeyEventKind};
+
+    fn batch(mut keys: impl Iterator<Item = Event>) -> VecDeque<Event> {
+        collect_batch(keys.next().unwrap(), |_| Ok(keys.next())).unwrap()
+    }
+
+    #[test]
+    fn ordinary_keys_and_modifiers_keep_their_meaning() {
+        let keys = [
+            KeyEvent::new(K::Char('A'), Mod::SHIFT),
+            KeyEvent::new(K::Enter, Mod::NONE),
+            KeyEvent::new(K::Tab, Mod::NONE),
+            KeyEvent::new(K::Up, Mod::ALT),
+        ]
+        .map(Event::Key);
+        assert_eq!(batch(keys.clone().into_iter()), keys);
+    }
+
+    #[test]
+    fn release_events_do_not_split_a_long_paste_into_individual_commands() {
+        let text = format!("!printf first\r\t{}", "λ".repeat(THRESHOLD));
+        let keys = text.chars().flat_map(|ch| {
+            let key = KeyEvent::new(
+                match ch {
+                    '\r' => K::Enter,
+                    '\t' => K::Tab,
+                    _ => K::Char(ch),
+                },
+                Mod::NONE,
+            );
+            [
+                Event::Key(key),
+                Event::Key(KeyEvent {
+                    kind: KeyEventKind::Release,
+                    ..key
+                }),
+            ]
+        });
+        let end = Event::Key(KeyEvent::new(K::Esc, Mod::NONE));
+        let events = batch(keys.chain([end.clone()]));
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], Event::Paste(text));
+        assert_eq!(events[1], end);
+    }
 }

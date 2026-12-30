@@ -45,7 +45,7 @@ impl Ui {
 
     pub(super) fn input(&mut self, event: event::Event) -> Option<String> {
         match event {
-            event::Event::Key(k) if k.kind != event::KeyEventKind::Release => return self.key(k),
+            event::Event::Key(k) if !input::released(&event) => return self.key(k),
             event::Event::Paste(s) => self.paste_text(&s),
             _ => (),
         }
@@ -145,8 +145,8 @@ pub(crate) async fn run(
             }
             pending = paste::read_batch()?;
         }
-        input_changed = true;
-        submitted = ui.input(pending.pop_front().expect("nonempty input batch"));
+        input_changed = !pending.is_empty();
+        submitted = pending.pop_front().and_then(|event| ui.input(event));
     }
     drop(screen);
     if let Some(id) = ui.journal.as_ref().and_then(sessions::Journal::id) {
