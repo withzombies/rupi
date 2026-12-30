@@ -24,6 +24,8 @@ A fast provider could start a shell before the first redraw connected Enter to t
 
 In 12 pairs of release-terminal runs, a scripted provider requested a blocking shell followed by a write in one response. Enter during the shell skipped the write in all 12 runs. Tab let the write finish and started the queued prompt separately in all 12 runs. A command that has already started still needs an explicit `/kill` to stop it.
 
+Three scripted terminal runs checked [queued messages](../src/ui/queue/tests.rs) and [live mode commands](../src/ui/commands/tests.rs). Two queued a plain question during Chat and a two-worker Swarm respectively. The third recalled a one-off `/goal` with Up and queued the entire line as Chat text. All three kept a typed `/persistent` draft through the waiting turn. The provider received the task only after a manual Enter, followed by one review.
+
 [Shell timers](sandbox.md#commands-and-deadlines) are optional. The [supervisor tests](../src/tools/shell/tests.rs) use a real child and an advanced clock to check silent builds beyond the previous limit. The [terminal tests](../tests/http/terminal.rs) exercise adding and clearing a deadline, stopping the command and returning partial output.
 
 ## Boundaries
