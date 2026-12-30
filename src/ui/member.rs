@@ -4,9 +4,27 @@ use super::*;
 use tokio::sync::oneshot;
 
 struct Inference {
-    started: tokio::time::Instant,
+    started: Instant,
+    first: Option<Instant>,
     retry: Option<oneshot::Sender<()>>,
     bytes: usize,
+}
+
+impl Inference {
+    fn durations(&self, at: Instant) -> (Duration, Option<Duration>) {
+        let wait = self.first.unwrap_or(at).duration_since(self.started);
+        (wait, self.first.map(|first| at.duration_since(first)))
+    }
+
+    fn timing(&self, at: Instant, completed: bool) -> String {
+        let (wait, stream) = self.durations(at);
+        let wait = wait.as_secs_f64();
+        match stream {
+            Some(s) => format!("wait {wait:.1}s · stream {:.1}s", s.as_secs_f64()),
+            None if completed => format!("{wait:.1}s · no streamed output"),
+            None => format!("waiting {wait:.1}s"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,12 +106,13 @@ impl Member {
     pub fn start_request(
         &mut self,
         meter: &mut Meter,
-        started: tokio::time::Instant,
+        started: Instant,
         retry: oneshot::Sender<()>,
     ) -> bool {
         let replaced = self.end_request(meter);
         self.request = Some(Inference {
             started,
+            first: None,
             retry: Some(retry),
             bytes: 0,
         });
@@ -101,8 +120,11 @@ impl Member {
         replaced
     }
 
-    pub fn received(&mut self, bytes: usize) {
-        if let Some(request) = &mut self.request {
+    pub fn received(&mut self, bytes: usize, at: Instant) {
+        if bytes > 0
+            && let Some(request) = &mut self.request
+        {
+            request.first.get_or_insert(at);
             request.bytes += bytes;
         }
     }
@@ -111,9 +133,25 @@ impl Member {
         self.request.as_ref().map_or(0, |r| r.bytes)
     }
 
-    pub fn usage(&mut self, meter: &mut Meter, tokens: Option<u64>, bytes: usize) {
-        self.request = None;
-        meter.record(tokens, bytes);
+    pub fn usage(
+        &mut self,
+        meter: &mut Meter,
+        who: &str,
+        tokens: Option<u64>,
+        bytes: usize,
+        at: Instant,
+    ) {
+        let count = meter.record(tokens, bytes);
+        if let Some(request) = self.request.take() {
+            let mark = if tokens.is_none() { "~" } else { "" };
+            meter.recent.push_back(format!(
+                "{who} · {} · {mark}{count} tokens",
+                request.timing(at, true)
+            ));
+            if meter.recent.len() > 12 {
+                meter.recent.pop_front();
+            }
+        }
     }
 
     /// Discarded attempts may never receive a usage event. Account for the
@@ -148,22 +186,26 @@ impl Member {
         self.request.as_mut()?.retry.take()
     }
 
-    pub fn slow_request(&self) -> Option<(tokio::time::Instant, String)> {
+    pub fn slow_request(&self) -> Option<(Instant, String)> {
         let request = self.request.as_ref()?;
-        let seconds = request.started.elapsed().as_secs();
-        if seconds < 10 {
+        let now = Instant::now();
+        if now.duration_since(request.started) < Duration::from_secs(10) {
             return None;
         }
-        let label = if request.bytes == 0 {
-            format!("model {seconds}s · waiting")
-        } else if matches!(self.phase, Phase::Preparing(_)) {
-            format!("{} · {seconds}s", self.state())
+        let (wait, stream) = request.durations(now);
+        let label = if let Some(stream) = stream {
+            let elapsed = format!("{}s · wait {}s", stream.as_secs(), wait.as_secs());
+            if matches!(self.phase, Phase::Preparing(_)) {
+                format!("{} · {elapsed}", self.state())
+            } else {
+                format!(
+                    "{} {elapsed} · {:.1} KiB",
+                    self.state(),
+                    request.bytes as f64 / 1024.
+                )
+            }
         } else {
-            format!(
-                "{} {seconds}s · {:.1} KiB",
-                self.state(),
-                request.bytes as f64 / 1024.
-            )
+            format!("model {}s · waiting", wait.as_secs())
         };
         Some((request.started, label))
     }
@@ -181,6 +223,7 @@ pub(super) struct Meter {
     pub elapsed: Duration,
     pub tokens: u64,
     pub estimated: bool,
+    pub(super) recent: VecDeque<String>,
 }
 impl Meter {
     pub fn time(&self) -> Duration {
@@ -190,8 +233,39 @@ impl Meter {
         self.elapsed = self.time();
         self.started = None
     }
-    fn record(&mut self, tokens: Option<u64>, bytes: usize) {
+    fn record(&mut self, tokens: Option<u64>, bytes: usize) -> u64 {
         self.estimated |= tokens.is_none();
-        self.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
+        let count = tokens.unwrap_or(bytes.div_ceil(4) as u64);
+        self.tokens += count;
+        count
+    }
+}
+
+impl Ui {
+    pub(super) fn output_tokens(&self) -> (u64, &'static str) {
+        let pending: usize = self.members.values().map(Member::pending_bytes).sum();
+        let tokens = self.meter.tokens + pending.div_ceil(4) as u64;
+        let mark = if self.meter.estimated || pending > 0 {
+            "~"
+        } else {
+            ""
+        };
+        (tokens, mark)
+    }
+
+    pub(super) fn show_usage(&mut self) {
+        let (tokens, mark) = self.output_tokens();
+        let mut lines = vec![format!(
+            "Turn · {mark}{tokens} output tokens · {}",
+            self.usage_label()
+        )];
+        lines.extend(self.meter.recent.iter().cloned());
+        let now = Instant::now();
+        for (name, member) in &self.members {
+            if let Some(request) = &member.request {
+                lines.push(format!("{name} · {} · active", request.timing(now, false)));
+            }
+        }
+        self.note(lines.join("\n"), LILAC);
     }
 }

@@ -46,9 +46,9 @@ use ratatui_textarea::TextArea;
 use rupi::discovery::Choice;
 use std::{
     collections::{BTreeMap, VecDeque},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use view::{GOLD, LILAC, MINT, MUTED, Screen};
 
 use crate::activity::short;

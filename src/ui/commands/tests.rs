@@ -42,12 +42,12 @@ fn copy_buffer_excludes_discarded_text_but_keeps_the_previous_step() {
     let mut ui = testing::ui();
     let start = || Update::Inference(tokio::time::Instant::now(), oneshot::channel().0);
     ui.update("lead".into(), start());
-    ui.update("lead".into(), Update::Text("Verified ✓\n".into(), false));
-    ui.update("lead".into(), Update::Usage(Some(2), 12));
+    ui.update("lead".into(), Update::text("Verified ✓\n".into(), false));
+    ui.update("lead".into(), Update::usage(Some(2), 12));
     ui.update("lead".into(), start());
-    ui.update("lead".into(), Update::Text("unfinished".into(), false));
+    ui.update("lead".into(), Update::text("unfinished".into(), false));
     ui.update("lead".into(), start());
-    ui.update("lead".into(), Update::Text("done".into(), false));
+    ui.update("lead".into(), Update::text("done".into(), false));
     assert_eq!(ui.partial_answer, "Verified ✓\ndone");
 }
 
@@ -58,7 +58,7 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
     ui.last_answer = "previous".into();
     // Inference can complete while the terminal is waiting for keyboard
     // input. The journal will have marked this turn interrupted on stop.
-    tx.send(("lead".into(), Update::Text("late text".into(), false)))
+    tx.send(("lead".into(), Update::text("late text".into(), false)))
         .unwrap();
     tx.send((
         "lead".into(),

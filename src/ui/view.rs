@@ -180,13 +180,7 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
     }
     let time = ui.meter.time().as_secs_f64();
     if time > 0.0 && (!narrow || ui.busy()) {
-        let pending: usize = ui.members.values().map(Member::pending_bytes).sum();
-        let tokens = ui.meter.tokens + pending.div_ceil(4) as u64;
-        let mark = if ui.meter.estimated || pending > 0 {
-            "~"
-        } else {
-            ""
-        };
+        let (tokens, mark) = ui.output_tokens();
         if tokens > 0 {
             let rate = tokens as f64 / time.max(0.1);
             let speed = if narrow {

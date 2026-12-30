@@ -100,12 +100,7 @@ async fn document_commands_preview_the_next_turn_without_rewriting_the_last_one(
     ui.pending.clear();
     ui.submit("/scope repo");
     ui.submit("/context full");
-    let output = ui
-        .pending
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let output = testing::shown(&ui);
     for label in [
         "Last turn",
         "Details",

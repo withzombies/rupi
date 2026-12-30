@@ -11,11 +11,7 @@ fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
         Update::WorkerFailed("inference unavailable".into()),
     );
     u.update("dev".into(), Update::Done);
-    let text = u
-        .pending
-        .iter()
-        .map(ToString::to_string)
-        .collect::<String>();
+    let text = testing::shown(&u);
     assert!(text.contains("inference unavailable") && !text.contains("✓ dev"));
     assert_eq!(u.last_error, "inference unavailable");
     assert!(u.members["dev"].done());
@@ -90,15 +86,18 @@ async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reas
     );
     u.open(Panel::Board);
     assert!(render(&mut u, 40, 20).contains("model 74s"));
-    u.update("docs".into(), Update::Text("secret".repeat(512), true));
+    u.update("docs".into(), Update::text("secret".repeat(512), true));
+    tokio::time::advance(Duration::from_secs(3)).await;
     u.open(Panel::Agents);
     let generating = render(&mut u, 40, 12);
     assert!(
-        generating.contains("thinking 74s") && generating.contains("3.0 KiB"),
+        generating.contains("thinking 3s")
+            && generating.contains("wait 74s")
+            && generating.contains("3.0 KiB"),
         "{generating}"
     );
     assert!(!generating.contains("secret"));
-    u.update("docs".into(), Update::Usage(Some(120), 3072));
+    u.update("docs".into(), Update::usage(Some(120), 3072));
     assert!(!render(&mut u, 40, 12).contains("74s"));
     u.cancel();
 }
@@ -108,9 +107,9 @@ fn panels_render_and_switch_at_small_sizes() {
     ui.update("worker".into(), Update::Start("Review docs".into()));
     ui.update(
         "worker".into(),
-        Update::Text("thinking detail".into(), true),
+        Update::text("thinking detail".into(), true),
     );
-    ui.update("worker".into(), Update::Usage(Some(15), 0));
+    ui.update("worker".into(), Update::usage(Some(15), 0));
     ui.open(Panel::Agents);
     let text = render(&mut ui, 90, 22);
     assert!(text.contains("Review docs"));
@@ -461,7 +460,7 @@ fn page_up_immediately_leaves_follow_mode_and_keeps_the_position_as_output_arriv
     for i in 0..70 {
         ui.update(
             "lead".into(),
-            Update::Text(format!("output-{i:02}\n"), false),
+            Update::text(format!("output-{i:02}\n"), false),
         );
     }
     ui.open(Panel::Agents);
@@ -473,7 +472,7 @@ fn page_up_immediately_leaves_follow_mode_and_keeps_the_position_as_output_arriv
         !scrolled.contains("output-69") && scrolled.contains("output-61"),
         "{scrolled}"
     );
-    ui.update("lead".into(), Update::Text("output-70\n".into(), false));
+    ui.update("lead".into(), Update::text("output-70\n".into(), false));
     let frozen = render(&mut ui, 100, 17);
     assert!(frozen.contains("output-61") && !frozen.contains("output-70"));
     testing::key(&mut ui, K::PageDown, Mod::NONE);

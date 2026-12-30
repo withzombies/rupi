@@ -116,6 +116,10 @@ const ALWAYS: &[Entry] = &[
         "/effort LEVEL",
         "Set reasoning effort · auto for profile · none for direct · default for server settings",
     ),
+    (
+        "/usage",
+        "Show output tokens, initial wait and streaming time",
+    ),
     ("/limits", "Show model limits and token budget"),
     ("/tokens N", "Set output token cap for new requests"),
     ("/thinking [on|off]", "Toggle display of thinking blocks"),

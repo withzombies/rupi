@@ -121,12 +121,12 @@ impl Ui {
                     self.partial_start = self.partial_answer.len();
                 }
             }
-            Update::Text(text, thinking) => {
+            Update::Text(text, thinking, at) => {
                 if lead && !thinking {
                     self.partial_answer.push_str(&text);
                 }
                 let m = member.or_default();
-                m.received(text.len());
+                m.received(text.len(), at);
                 m.phase = if thinking {
                     Phase::Thinking
                 } else {
@@ -137,17 +137,17 @@ impl Ui {
                     self.pending.extend(lines);
                 }
             }
-            Update::Preparing(name, bytes, added) => {
+            Update::Preparing(name, bytes, added, at) => {
                 let m = member.or_default();
                 m.phase = Phase::Preparing(format!(
                     "preparing {name} · {:.1} KiB",
                     bytes as f64 / 1024.0
                 ));
-                m.received(added);
+                m.received(added, at);
             }
-            Update::Usage(tokens, bytes) => {
+            Update::Usage(tokens, bytes, at) => {
                 let m = member.or_default();
-                m.usage(&mut self.meter, tokens, bytes);
+                m.usage(&mut self.meter, &who, tokens, bytes, at);
                 if who == "review" {
                     m.finish(&mut self.meter, End::Reviewed);
                 }

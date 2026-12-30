@@ -70,6 +70,7 @@ impl Ui {
     ) -> bool {
         match cmd {
             "/queue" => self.queue_command(arg, origin),
+            "/usage" if arg.is_empty() => self.show_usage(),
             "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
             "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
             "/timeout" | "/kill" | "/jobs" | "/logs" => self.bash_command(cmd, arg),

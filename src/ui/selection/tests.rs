@@ -33,9 +33,9 @@ fn copy_mode_freezes_logical_lines_and_supports_unicode_ranges() {
 #[test]
 fn agent_view_and_copy_keep_live_and_finished_thoughts_consistent() {
     let mut u = ui();
-    u.update("dev".into(), Update::Text("answer\n".into(), false));
-    u.update("dev".into(), Update::Text("idea\npar".into(), true));
-    u.update("dev".into(), Update::Text("tial".into(), true));
+    u.update("dev".into(), Update::text("answer\n".into(), false));
+    u.update("dev".into(), Update::text("idea\npar".into(), true));
+    u.update("dev".into(), Update::text("tial".into(), true));
     u.open(Panel::Agents);
     for show in [false, true] {
         u.thinking = show;
@@ -64,17 +64,17 @@ fn agent_view_and_copy_keep_live_and_finished_thoughts_consistent() {
 #[test]
 fn streaming_and_flushed_answer_lines_match_without_copying_hidden_reasoning() {
     let mut u = ui();
-    u.update("lead".into(), Update::Text("thinking".into(), true));
+    u.update("lead".into(), Update::text("thinking".into(), true));
     u.select_output();
     assert!(u.panel == Panel::None);
-    u.update("lead".into(), Update::Text("a".into(), false));
-    u.update("lead".into(), Update::Text("b\n\nc".into(), false));
-    u.update("lead".into(), Update::Text("invisible\n".into(), true));
-    u.update("lead".into(), Update::Text("d".into(), false));
+    u.update("lead".into(), Update::text("a".into(), false));
+    u.update("lead".into(), Update::text("b\n\nc".into(), false));
+    u.update("lead".into(), Update::text("invisible\n".into(), true));
+    u.update("lead".into(), Update::text("d".into(), false));
     assert_eq!(u.partial_answer, "ab\n\ncd");
     for finished in [false, true] {
         if finished {
-            u.update("lead".into(), Update::Usage(Some(9), 9))
+            u.update("lead".into(), Update::usage(Some(9), 9))
         }
         u.select_output();
         key(&mut u, K::Char('a'), Mod::NONE);

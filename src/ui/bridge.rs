@@ -4,12 +4,12 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 pub(super) enum Update {
     Changes(String),
     Context(u64, u64),
-    Inference(tokio::time::Instant, oneshot::Sender<()>),
+    Inference(Instant, oneshot::Sender<()>),
     Lead(LeadInput),
     Swarm(SwarmInput),
     Shell(tools::ShellControl),
-    Text(String, bool),
-    Preparing(String, usize, usize),
+    Text(String, bool, Instant),
+    Preparing(String, usize, usize, Instant),
     Tool(Call),
     Result(ToolResult),
     Start(String),
@@ -19,10 +19,24 @@ pub(super) enum Update {
     Note(String),
     Post(Post),
     Plan(Vec<Todo>),
-    Usage(Option<u64>, usize),
+    Usage(Option<u64>, usize, Instant),
     Input(Prompt),
     Finished(Session, Result<String>),
 }
+// Capture timing at the producer. Rendering, clipboard work or model
+// discovery can keep the terminal from draining the channel immediately.
+impl Update {
+    pub fn text(text: String, thinking: bool) -> Self {
+        Self::Text(text, thinking, Instant::now())
+    }
+    pub fn preparing(name: String, bytes: usize, added: usize) -> Self {
+        Self::Preparing(name, bytes, added, Instant::now())
+    }
+    pub fn usage(tokens: Option<u64>, bytes: usize) -> Self {
+        Self::Usage(tokens, bytes, Instant::now())
+    }
+}
+
 pub(super) type Channel = UnboundedSender<(String, Update)>;
 pub(super) struct Bridge(pub Channel, pub PathBuf, pub sessions::Recorder);
 impl Bridge {
@@ -47,11 +61,11 @@ impl Observer for Bridge {
         let u = match event {
             Event::Shell(control) => Update::Shell(control),
             Event::Swarm(input) => Update::Swarm(input),
-            Event::Delta(s) => Update::Text(clean(s), false),
-            Event::Thinking(s) => Update::Text(clean(s), true),
-            Event::Usage { tokens, bytes } => Update::Usage(tokens, bytes),
+            Event::Delta(s) => Update::text(clean(s), false),
+            Event::Thinking(s) => Update::text(clean(s), true),
+            Event::Usage { tokens, bytes } => Update::usage(tokens, bytes),
             Event::Plan(t) => Update::Plan(t.to_vec()),
-            Event::Preparing(p) => Update::Preparing(short(p.name, 48), p.bytes, p.added),
+            Event::Preparing(p) => Update::preparing(short(p.name, 48), p.bytes, p.added),
             Event::Tool(c) => Update::Tool(c.clone()),
             Event::Result(t) => Update::Result(t.clone()),
             Event::Post(p) => Update::Post(p.clone()),

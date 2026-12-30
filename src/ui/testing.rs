@@ -20,6 +20,14 @@ pub(super) fn render(ui: &mut Ui, w: u16, h: u16) -> String {
         .collect()
 }
 
+pub(super) fn shown(ui: &Ui) -> String {
+    ui.pending
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Default)]
 pub(super) struct MemoryClipboard(pub Option<clipboard::Content>);
 
