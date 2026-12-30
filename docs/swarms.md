@@ -18,6 +18,8 @@ Use `/swarm` when work can proceed in parallel **and** the parts need to agree. 
 
 Inspection and assignment use different tools. Some local models answer the inspection request with text saying they cannot start workers. Rupi discards that reply and switches to the assignment tool. When the budget permits, the lead can retry once if it returns only text or unavailable tools. It also gets one chance to correct a rejected assignment batch, such as two workers with the same name. A second failure of either kind ends the run with a launch error.
 
+The advertised `subagent` tool takes a `tasks` array of `{name, task}` objects. Some models send a single object directly. Rupi treats exactly those two string fields as a one-item batch. The same worker limits and permissions apply, including the minimum team size at swarm startup.
+
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 
 During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Open the board with **b** to see who needs help. Reassigning a failed worker clears its failure marker.

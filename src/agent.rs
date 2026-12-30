@@ -155,6 +155,21 @@ struct Job {
     name: String,
     task: String,
 }
+
+// Nemo sometimes returns a single array item as the whole call. Keep one
+// advertised schema and apply all the usual batch checks, including minimum
+// team size. Don't infer intent if there are any additional fields.
+fn normalize_assignment(call: &mut Call) {
+    if call.name == "subagent"
+        && call.args.as_object().is_some_and(|obj| obj.len() == 2)
+        && call.args["name"].is_string()
+        && call.args["task"].is_string()
+    {
+        let job = call.args.take();
+        call.args = json!({"tasks": [job]});
+    }
+}
+
 type Owners = Mutex<HashMap<PathBuf, String>>;
 struct Run<'a> {
     progress: Option<&'a mut swarm::Progress>,
@@ -589,6 +604,7 @@ impl Agent {
                 retried_length = false;
                 for call in &mut reply.calls {
                     tools::normalize_inspection_keys(call);
+                    normalize_assignment(call);
                 }
                 // A failed inference is not the inspection round. Retry with
                 // read tools still available before switching to delegation.

@@ -1561,6 +1561,56 @@ async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
 }
 
 #[tokio::test]
+async fn one_named_task_uses_the_batch_path_and_respects_the_swarm_minimum() -> Result<()> {
+    struct Single;
+    #[async_trait::async_trait]
+    impl Model for Single {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert_eq!(r.agent, "backend-review");
+                return Ok(say("checked"));
+            }
+            if !r.options.require_tool
+                && let Some(Message::Results(v)) = r.messages.last()
+            {
+                return Ok(say(&v[0].content));
+            }
+            let schema = &r
+                .tools
+                .iter()
+                .find(|t| t.name == "subagent")
+                .unwrap()
+                .schema;
+            assert_eq!(schema["required"], json!(["tasks"]));
+            let mut args = json!({"name":"backend-review", "task":"Check the event interface"});
+            if matches!(&r.messages[0], Message::User(s) if s == "ambiguous") {
+                args["other"] = json!(true);
+            }
+            Ok(call("subagent", args))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.model = Arc::new(Single);
+    let mut session = Session::default();
+    let answer = a.run(&mut session, "inspect", Mode::Chat).await?;
+    assert!(answer.contains("[backend-review] checked"), "{answer}");
+    let Message::Assistant(reply) = &session.messages[1] else {
+        panic!()
+    };
+    assert_eq!(reply.calls[0].args["tasks"][0]["name"], "backend-review");
+    let rejected = a
+        .run(&mut Session::default(), "ambiguous", Mode::Chat)
+        .await?;
+    assert!(rejected.contains("tasks array"), "{rejected}");
+    let mut swarm = Session::default();
+    let error = a.run(&mut swarm, "inspect", Mode::Swarm).await.unwrap_err();
+    assert!(error.to_string().contains("at least 2"), "{error}");
+    assert!(swarm.posts.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejected_assignments_explain_the_schema_and_cannot_consume_the_swarm_budget() -> Result<()>
 {
     use std::sync::atomic::{AtomicUsize, Ordering};
