@@ -27,11 +27,11 @@ Use `cargo test --locked --test agent -- --list` or `cargo test --locked --test 
 
 The [interactive fixture](../src/ui/testing.rs) keeps the actual key handler, agent loop, and event channel. A test controls the provider reply.
 
-1. Build a UI with `testing::ui_with_model()`, point the workspace and journal at separate temporary directories, and install `testing::script(&mut ui)`.
+1. Start with `let (_root, mut ui, mut model) = testing::project()?;`. Keep the directory handle alive for the test. The fixture isolates the workspace, journal and clipboard.
 2. Submit the first prompt and await `model.next(&mut ui)`. The request is now pending. Send real key events while holding the reply.
 3. Answer that request. Check the user messages on the next request, including which queued prompts are still absent.
-4. Finish the script and reload the journal. Assert the number of saved turns and their answers. Wrap the scenario in a timeout so a lost event gives a bounded failure.
+4. Use `model.complete(&mut ui, "answer").await` to finish just one turn, including when a follow-up is queued. For approvals and questions, wait on `model.prompt(&mut ui).await`. The fixture bounds each wait and drives the same updates as the terminal. Finally, reload the journal and check the saved turns.
 
-Use a paused Tokio clock for elapsed-time decisions. Keep process supervision tests on real shells in temporary workspaces. For request encoding and stream handling, the [HTTP fixture](../tests/http/main.rs) records the actual headers and JSON received over loopback.
+Use a paused Tokio clock for elapsed-time decisions. Keep process supervision tests on real shells in temporary workspaces. For request encoding and stream handling, the [HTTP fixture](../tests/http/fixture.rs) records the actual headers and JSON received over loopback.
 
 Before merging, run the [feature matrix](../README.md#testing). Live provider checks are optional and documented separately in [model evaluation](evaluation.md).

@@ -162,18 +162,10 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_checkpoints_undelivered_input_before_going_idle() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let logs = tempfile::tempdir()?;
-        let mut ui = testing::ui_with_model();
-        ui.settings.workspace = Workspace::new(root.path())?;
-        ui.journal = Some(sessions::Journal::new(
-            logs.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
-        let mut model = testing::script(&mut ui);
+        let (_root, mut ui, mut model) = testing::project()?;
         ui.submit("/queue save on");
         ui.submit("original");
-        let _held = tokio::time::timeout(Duration::from_secs(4), model.next(&mut ui)).await?;
+        let _held = model.next(&mut ui).await;
         let enter = KeyEvent::new(K::Enter, Mod::NONE);
         ui.input(Event::Paste("correct this".into()));
         ui.input(Event::Key(enter));

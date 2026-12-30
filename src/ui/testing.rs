@@ -34,7 +34,27 @@ pub(super) fn ui() -> Ui {
     )
 }
 
+/// A real workspace and sibling journal, both removed with the returned
+/// directory. The provider is always driven in process.
+pub(super) fn project() -> Result<(tempfile::TempDir, Ui, Script)> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let (mut ui, script) = scripted_ui();
+    ui.settings.workspace = Workspace::new(workspace)?;
+    ui.journal = Some(sessions::Journal::new(
+        root.path().join("logs"),
+        ui.settings.workspace.root().into(),
+    ));
+    Ok((root, ui, script))
+}
+
+/// An editor-only test has no live provider even if it starts a task.
 pub(super) fn ui_with_model() -> Ui {
+    scripted_ui().0
+}
+
+fn scripted_ui() -> (Ui, Script) {
     let mut ui = ui();
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();
@@ -48,14 +68,14 @@ pub(super) fn ui_with_model() -> Ui {
         input_limit: None,
         output_limit: Some(3072),
     };
-    // Tests that drive the editor alone must never initiate HTTP requests.
-    drop(script(&mut ui));
     ui.choice = Some(choice.clone());
     ui.list.models.push(choice);
-    ui
+    let provider = script(&mut ui);
+    (ui, provider)
 }
 
 pub(super) struct Inference {
+    pub agent: String,
     pub users: Vec<String>,
     pub images: usize,
     pub results: Vec<ToolResult>,
@@ -121,6 +141,7 @@ impl Model for Scripted {
             .collect();
         self.0
             .send(Inference {
+                agent: request.agent.to_owned(),
                 users,
                 images,
                 results,
@@ -133,57 +154,77 @@ impl Model for Scripted {
 
 pub(super) struct Script(mpsc::UnboundedReceiver<Inference>);
 
-pub(super) fn script(ui: &mut Ui) -> Script {
+fn script(ui: &mut Ui) -> Script {
     let (tx, rx) = mpsc::unbounded_channel();
     ui.model_for = Arc::new(move |_| Arc::new(Scripted(tx.clone())));
     Script(rx)
 }
 
 impl Script {
-    async fn pump(&mut self, ui: &mut Ui) -> Option<Inference> {
-        loop {
-            ui.tick().await;
-            if !ui.busy() {
-                return None;
-            }
-            tokio::select! {
-                biased;
-                update = ui.rx.recv() => {
-                    let (who, update) = update.expect("agent exited without finishing");
-                    ui.update(who, update);
+    async fn pump_until(&mut self, ui: &mut Ui, ready: impl Fn(&Ui) -> bool) -> Option<Inference> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                ui.tick().await;
+                if !ui.busy() || ready(ui) {
+                    return None;
                 }
-                request = self.0.recv() => return Some(request.expect("script disconnected")),
+                tokio::select! {
+                    biased;
+                    update = ui.rx.recv() => {
+                        let (who, update) = update.expect("agent exited without finishing");
+                        ui.update(who, update);
+                    }
+                    request = self.0.recv() => return Some(request.expect("script disconnected")),
+                }
             }
-        }
+        })
+        .await
+        .expect("agent did not reach the expected interaction")
     }
     pub async fn prompt(&mut self, ui: &mut Ui) {
-        loop {
-            ui.tick().await;
-            if !ui.inputs.is_empty() {
-                return;
-            }
-            assert!(ui.busy(), "turn ended before input was requested");
-            tokio::select! {
-                biased;
-                update = ui.rx.recv() => {
-                    let (who, update) = update.expect("expected user interaction");
-                    ui.update(who, update);
-                }
-                _ = self.0.recv() => panic!("inference arrived before user interaction"),
-            }
-        }
+        assert!(
+            self.pump_until(ui, |ui| !ui.inputs.is_empty())
+                .await
+                .is_none(),
+            "inference arrived before user interaction"
+        );
+        assert!(
+            !ui.inputs.is_empty(),
+            "turn ended before input was requested"
+        );
+    }
+
+    /// Finish the current turn through the real agent, stopping before the
+    /// next queued turn asks for its own response.
+    pub async fn complete(&mut self, ui: &mut Ui, answer: &str) {
+        let id = ui.job.as_ref().expect("no active turn").id();
+        self.next(ui).await.answer(answer);
+        let extra = self
+            .pump_until(ui, |ui| ui.job.as_ref().is_some_and(|job| job.id() != id))
+            .await;
+        assert!(
+            extra.is_none(),
+            "unexpected extra inference in the same turn"
+        );
+        assert_eq!(ui.last_answer, answer, "{}", ui.last_error);
     }
     pub async fn next(&mut self, ui: &mut Ui) -> Inference {
-        self.pump(ui)
+        self.pump_until(ui, |_| false)
             .await
             .unwrap_or_else(|| panic!("expected inference, got {}", ui.last_error))
     }
+    async fn idle(&mut self, ui: &mut Ui) {
+        assert!(
+            self.pump_until(ui, |_| false).await.is_none(),
+            "unexpected extra inference"
+        );
+    }
     pub async fn failed(&mut self, ui: &mut Ui, expected: &str) {
-        assert!(self.pump(ui).await.is_none(), "unexpected extra inference");
+        self.idle(ui).await;
         assert!(ui.last_error.contains(expected), "{}", ui.last_error);
     }
     pub async fn finish(&mut self, ui: &mut Ui, expected: &str) {
-        assert!(self.pump(ui).await.is_none(), "unexpected extra inference");
+        self.idle(ui).await;
         // A recovered tool error remains available to /copy error.
         assert_eq!(ui.last_answer, expected, "{}", ui.last_error);
     }
@@ -191,23 +232,17 @@ impl Script {
 
 #[tokio::test]
 async fn retry_replaces_only_the_inflight_request_and_preserves_the_draft() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let mut ui = ui_with_model();
-    ui.settings.workspace = Workspace::new(root.path())?;
-    let mut model = script(&mut ui);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        ui.submit("original");
-        let old = model.next(&mut ui).await;
-        ui.edit = editor("still drafting");
-        ui.commands.set_live("/retry");
-        ui.key(KeyEvent::new(K::Enter, Mod::NONE));
-        let retry = model.next(&mut ui).await;
-        assert!(old.reply.is_closed());
-        assert_eq!(retry.users, old.users);
-        retry.answer("answer");
-        model.finish(&mut ui, "answer").await;
-    })
-    .await?;
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("original");
+    let old = model.next(&mut ui).await;
+    ui.edit = editor("still drafting");
+    ui.commands.set_live("/retry");
+    ui.key(KeyEvent::new(K::Enter, Mod::NONE));
+    let retry = model.next(&mut ui).await;
+    assert!(old.reply.is_closed());
+    assert_eq!(retry.users, old.users);
+    retry.answer("answer");
+    model.finish(&mut ui, "answer").await;
     assert_eq!(ui.edit.lines(), ["still drafting"]);
     assert_eq!(ui.last_answer, "answer");
     Ok(())
@@ -215,27 +250,29 @@ async fn retry_replaces_only_the_inflight_request_and_preserves_the_draft() -> R
 
 #[tokio::test]
 async fn cancelling_an_inflight_request_preserves_its_job_notification() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let mut ui = ui_with_model();
-    ui.settings.workspace = Workspace::new(root.path())?;
-    let mut model = script(&mut ui);
+    let (_root, mut ui, mut model) = project()?;
     ui.submit("/bg printf job-output");
+    wait_for_jobs(&ui).await?;
+    assert_eq!(ui.session.jobs.notifications().len(), 1);
+    ui.submit("check the job");
+    let original = model.next(&mut ui).await;
+    assert!(original.users[0].starts_with("[Background Bash result"));
+    assert!(original.users[0].ends_with("job-output"));
+    ui.key(KeyEvent::new(K::Esc, Mod::NONE));
+    ui.submit("retry");
+    let retry = model.next(&mut ui).await;
+    assert_eq!(retry.users, [original.users[0].as_str(), "retry"]);
+    retry.answer("ok");
+    model.finish(&mut ui, "ok").await;
+    assert!(ui.session.jobs.notifications().is_empty());
+    Ok(())
+}
+
+pub(super) async fn wait_for_jobs(ui: &Ui) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), async {
-        while ui.session.jobs.running() > 0 {
+        while ui.session.jobs.running() != 0 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(ui.session.jobs.notifications().len(), 1);
-        ui.submit("check the job");
-        let original = model.next(&mut ui).await;
-        assert!(original.users[0].starts_with("[Background Bash result"));
-        assert!(original.users[0].ends_with("job-output"));
-        ui.key(KeyEvent::new(K::Esc, Mod::NONE));
-        ui.submit("retry");
-        let retry = model.next(&mut ui).await;
-        assert_eq!(retry.users, [original.users[0].as_str(), "retry"]);
-        retry.answer("ok");
-        model.finish(&mut ui, "ok").await;
-        assert!(ui.session.jobs.notifications().is_empty());
     })
     .await?;
     Ok(())

@@ -38,12 +38,7 @@ async fn edit_and_remove_in_order() {
 }
 #[tokio::test]
 async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
-    let mut ui = testing::ui_with_model();
-    let d = tempfile::tempdir()?;
-    ui.journal = Some(sessions::Journal::new(
-        d.path().into(),
-        ui.settings.workspace.root().into(),
-    ));
+    let (_root, mut ui, mut model) = testing::project()?;
     ui.start("initial", Mode::Chat);
     ui.commands.set_live("/queue save on");
     key(&mut ui, K::Enter, Mod::NONE);
@@ -61,10 +56,10 @@ async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
     ui.submit("/queue resume");
     assert_eq!(ui.last_prompt, "!echo literal");
     assert!(ui.user_shell.is_none());
-    finish(&mut ui, "ok");
+    model.complete(&mut ui, "ok").await;
     assert_eq!(ui.last_prompt, "/yolo");
     assert_eq!(ui.settings.access, Access::Ask);
-    finish(&mut ui, "ok");
+    model.complete(&mut ui, "ok").await;
     assert!(
         ui.journal
             .as_ref()
@@ -80,28 +75,22 @@ fn key(ui: &mut Ui, code: K, modifiers: Mod) {
     assert!(ui.key(KeyEvent::new(code, modifiers)).is_none());
 }
 
-fn finish(ui: &mut Ui, answer: &str) {
-    // A synchronous fake completion keeps these tests off the network.
-    ui.job.take().unwrap().abort();
-    let mut session = ui.session.clone();
-    session.messages.push(Message::User(ui.last_prompt.clone()));
-    session.messages.push(Message::Assistant(Reply {
-        text: answer.into(),
-        ..Default::default()
-    }));
-    ui.update("lead".into(), Update::Finished(session, Ok(answer.into())));
-}
-
 #[tokio::test]
 async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Result<()> {
-    let mut ui = testing::ui_with_model();
-    let dir = tempfile::tempdir()?;
-    ui.journal = Some(sessions::Journal::new(
-        dir.path().into(),
-        ui.settings.workspace.root().into(),
-    ));
+    let (_root, mut ui, mut model) = testing::project()?;
     ui.submit("/vision on");
+    // With two steps the lead must join its worker before reporting.
+    ui.settings.max_steps = 2;
+    ui.settings.workers = 1;
     ui.start("initial", Mode::Swarm);
+    let lead = model.next(&mut ui).await;
+    assert_eq!(lead.agent, "lead");
+    lead.call(
+        "subagent",
+        serde_json::json!({"tasks":[{"name":"qa","task":"check the result"}]}),
+    );
+    let worker = model.next(&mut ui).await;
+    assert_eq!(worker.agent, "qa");
     ui.commands.suggest = true;
     key(&mut ui, K::Tab, Mod::NONE);
     assert!(ui.queue.items.is_empty());
@@ -115,15 +104,16 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
     assert!(view::tests::render(&mut ui, 40, 6).contains("2 queued"));
     ui.edit = editor("still typing");
     ui.images.push(Image::new("image/jpeg", b"unsent")?);
-    finish(&mut ui, "integrated");
+    worker.answer("checked");
+    model.complete(&mut ui, "integrated").await;
     assert_eq!(ui.active, Mode::Chat);
     assert_eq!(ui.last_prompt, long);
     assert!(ui.commands.task.is_none());
-    finish(&mut ui, "tested");
+    model.complete(&mut ui, "tested").await;
     assert_eq!(ui.last_prompt, "then document it");
     assert!(ui.commands.task.is_none());
     ui.commands.suggest = false;
-    finish(&mut ui, "documented");
+    model.complete(&mut ui, "documented").await;
     assert!(!ui.busy());
     assert_eq!(ui.edit.lines(), ["still typing"]);
     assert_eq!(ui.images[0].media_type(), "image/jpeg");
@@ -143,7 +133,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
 
 #[tokio::test]
 async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.submit("/persistent");
     ui.submit("initial");
     let ready = ui.queue.watch();
@@ -155,15 +145,15 @@ async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
     key(&mut ui, K::Tab, Mod::NONE);
     ui.edit = editor("second");
     key(&mut ui, K::Tab, Mod::NONE);
-    finish(&mut ui, "answer");
+    model.complete(&mut ui, "answer").await;
     assert_eq!(ui.active, Mode::Chat);
     assert_eq!(ui.last_prompt, "first");
     assert!(*ready.borrow());
-    finish(&mut ui, "first response");
+    model.complete(&mut ui, "first response").await;
     assert_eq!(ui.active, Mode::Chat);
     assert_eq!(ui.last_prompt, "second");
     assert!(!*ready.borrow());
-    finish(&mut ui, "second response");
+    model.complete(&mut ui, "second response").await;
     ui.submit("manual");
     assert_eq!(ui.active, Mode::Persistent);
     ui.cancel();
@@ -197,14 +187,14 @@ async fn stop_pauses_until_explicit_resume_or_recall() {
 
 #[tokio::test]
 async fn automatic_start_preserves_history_navigation_and_its_unsent_draft() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.start("initial", Mode::Chat);
     ui.edit = editor("next");
     key(&mut ui, K::Tab, Mod::NONE);
     ui.edit = editor("unfinished");
     key(&mut ui, K::Up, Mod::NONE);
     assert_eq!(ui.edit.lines(), ["initial"]);
-    finish(&mut ui, "done");
+    model.complete(&mut ui, "done").await;
     assert_eq!(ui.edit.lines(), ["initial"]);
     key(&mut ui, K::Down, Mod::NONE);
     assert_eq!(ui.edit.lines(), ["next"]);
@@ -247,18 +237,18 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
 
 #[tokio::test]
 async fn error_and_failed_launch_preserve_queue_and_images() -> Result<()> {
-    let mut ui = testing::ui();
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/vision on");
+    ui.submit("initial");
+    let request = model.next(&mut ui).await;
     ui.images.push(Image::new("image/png", b"example")?);
     key(&mut ui, K::Enter, Mod::NONE);
     assert_eq!(ui.images.len(), 1);
     key(&mut ui, K::Tab, Mod::NONE);
-    ui.job.take().unwrap().abort();
-    ui.update(
-        "lead".into(),
-        Update::Finished(Session::default(), Err(anyhow::anyhow!("failed"))),
-    );
+    request.fail("provider failed");
+    model.failed(&mut ui, "provider failed").await;
     assert!(ui.queue.paused);
+    ui.choice = None;
     key(&mut ui, K::Down, Mod::ALT);
     assert!(ui.queue.paused && !ui.busy());
     key(&mut ui, K::Up, Mod::ALT);
@@ -269,7 +259,7 @@ async fn error_and_failed_launch_preserve_queue_and_images() -> Result<()> {
 
 #[tokio::test]
 async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.start("initial", Mode::Chat);
     ui.open(Panel::Agents);
     key(&mut ui, K::Tab, Mod::NONE);
@@ -282,7 +272,7 @@ async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
     key(&mut ui, K::Esc, Mod::NONE);
     ui.edit = editor("/yolo");
     key(&mut ui, K::Tab, Mod::NONE);
-    finish(&mut ui, "done");
+    model.complete(&mut ui, "done").await;
     assert_eq!(ui.last_prompt, "/yolo");
     assert_eq!(ui.settings.access, Access::Ask);
     ui.cancel();
@@ -290,33 +280,22 @@ async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
 
 #[tokio::test]
 async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut ui = testing::ui_with_model();
-    ui.settings.workspace = Workspace::new(dir.path())?;
-    let logs = tempfile::tempdir()?;
-    ui.journal = Some(sessions::Journal::new(
-        logs.path().into(),
-        ui.settings.workspace.root().into(),
-    ));
-    let mut model = testing::script(&mut ui);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        ui.submit("original");
-        let first = model.next(&mut ui).await;
-        assert_eq!(first.users, ["original"]);
-        ui.edit = editor("correction");
-        key(&mut ui, K::Enter, Mod::NONE);
-        ui.edit = editor("later");
-        key(&mut ui, K::Tab, Mod::NONE);
-        first.answer("initial answer");
-        let second = model.next(&mut ui).await;
-        assert_eq!(second.users, ["original", "correction"]);
-        second.answer("corrected");
-        let third = model.next(&mut ui).await;
-        assert_eq!(third.users, ["original", "correction", "later"]);
-        third.answer("done");
-        model.finish(&mut ui, "done").await;
-    })
-    .await?;
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("original");
+    let first = model.next(&mut ui).await;
+    assert_eq!(first.users, ["original"]);
+    ui.edit = editor("correction");
+    key(&mut ui, K::Enter, Mod::NONE);
+    ui.edit = editor("later");
+    key(&mut ui, K::Tab, Mod::NONE);
+    first.answer("initial answer");
+    let second = model.next(&mut ui).await;
+    assert_eq!(second.users, ["original", "correction"]);
+    second.answer("corrected");
+    let third = model.next(&mut ui).await;
+    assert_eq!(third.users, ["original", "correction", "later"]);
+    third.answer("done");
+    model.finish(&mut ui, "done").await;
     let saved = ui.journal.as_ref().unwrap().load("latest")?;
     assert_eq!(saved.turns.len(), 2);
     assert_eq!(saved.turns[0].answer.as_deref(), Some("corrected"));
@@ -326,8 +305,6 @@ async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()
 
 #[tokio::test]
 async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let logs = tempfile::tempdir()?;
     for text in [
         "/yolo",
         "  /quit discard",
@@ -336,12 +313,7 @@ async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() ->
         r"\!literal",
         r"\/literal",
     ] {
-        let mut ui = testing::ui_with_model();
-        ui.settings.workspace = Workspace::new(dir.path())?;
-        ui.journal = Some(sessions::Journal::new(
-            logs.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
+        let (_root, mut ui, mut model) = testing::project()?;
         ui.restore_queue(vec![(text.into(), Mode::Chat)]);
         key(&mut ui, K::Up, Mod::ALT);
         for source in ["queue", "unfinished prompt", "history"] {
@@ -360,7 +332,7 @@ async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() ->
                 ui.cancel();
                 ui.session_command("/restart", "")?;
             } else {
-                finish(&mut ui, "ok");
+                model.complete(&mut ui, "ok").await;
                 key(&mut ui, K::Up, Mod::NONE);
             }
         }
@@ -370,20 +342,20 @@ async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() ->
 
 #[tokio::test]
 async fn a_recalled_message_can_be_edited_then_queued_again_without_changing_its_meaning() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.start("original", Mode::Chat);
     ui.restore_queue(vec![("!example".into(), Mode::Chat)]);
     key(&mut ui, K::Up, Mod::ALT);
     ui.edit.insert_str(" again");
     key(&mut ui, K::Tab, Mod::NONE);
-    finish(&mut ui, "ok");
+    model.complete(&mut ui, "ok").await;
     assert_eq!(ui.last_prompt, "!example again");
     ui.cancel();
 }
 
 #[tokio::test]
 async fn an_invalid_resume_cannot_release_any_paused_prompt() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.restore_queue(vec![
         ("first".into(), Mode::Chat),
         ("second".into(), Mode::Chat),
@@ -394,14 +366,14 @@ async fn an_invalid_resume_cannot_release_any_paused_prompt() {
     ui.start("manual", Mode::Chat);
     ui.commands.set_live("/queue resume later");
     key(&mut ui, K::Enter, Mod::NONE);
-    finish(&mut ui, "answer");
+    model.complete(&mut ui, "answer").await;
     assert!(ui.queue.paused && !ui.busy());
     assert_eq!(ui.queue.items.len(), 2);
 }
 
 #[tokio::test]
 async fn invalid_queue_commands_leave_running_followups_unchanged() {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, mut model) = testing::project().unwrap();
     ui.start("initial", Mode::Chat);
     ui.edit = editor("waiting");
     key(&mut ui, K::Tab, Mod::NONE);
@@ -418,26 +390,24 @@ async fn invalid_queue_commands_leave_running_followups_unchanged() {
         assert!(!ui.queue.save && !ui.queue.paused, "{command}");
         assert_eq!(ui.queue.items[0].draft, "waiting");
     }
-    finish(&mut ui, "answer");
+    model.complete(&mut ui, "answer").await;
     assert_eq!(ui.last_prompt, "waiting");
     ui.cancel();
 }
 
 #[tokio::test]
 async fn a_dispatched_prompt_checkpoints_the_remaining_queue_only_once() -> Result<()> {
-    let logs = tempfile::tempdir()?;
-    let mut ui = testing::ui_with_model();
-    ui.journal = Some(sessions::Journal::new(
-        logs.path().into(),
-        ui.settings.workspace.root().into(),
-    ));
+    let (root, mut ui, _) = testing::project()?;
     ui.restore_queue(vec![
         ("first".into(), Mode::Chat),
         ("later".into(), Mode::Chat),
     ]);
     ui.resume_queued();
     let log = ui.journal.as_ref().unwrap();
-    let path = logs.path().join(format!("{}.jsonl", log.id().unwrap()));
+    let path = root
+        .path()
+        .join("logs")
+        .join(format!("{}.jsonl", log.id().unwrap()));
     let size = std::fs::metadata(&path)?.len();
     assert_eq!(
         log.load("latest")?.waiting,
@@ -456,12 +426,7 @@ async fn a_dispatched_prompt_checkpoints_the_remaining_queue_only_once() -> Resu
 #[tokio::test]
 async fn remove_and_recall_clear_pause_and_checkpoint_the_empty_queue_the_same_way() -> Result<()> {
     for recall in [true, false] {
-        let logs = tempfile::tempdir()?;
-        let mut ui = testing::ui_with_model();
-        ui.journal = Some(sessions::Journal::new(
-            logs.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
+        let (_root, mut ui, _) = testing::project()?;
         ui.start("first", Mode::Chat);
         ui.restore_queue(vec![("waiting".into(), Mode::Chat)]);
         if recall {

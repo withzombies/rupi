@@ -3,13 +3,8 @@ use super::*;
 
 #[tokio::test]
 async fn text_only_switch_keeps_a_queued_image_out_of_the_journal() -> Result<()> {
-    let mut ui = testing::ui_with_model();
+    let (_root, mut ui, _) = testing::project()?;
     ui.submit("/vision on");
-    let logs = tempfile::tempdir()?;
-    ui.journal = Some(sessions::Journal::new(
-        logs.path().into(),
-        ui.settings.workspace.root().into(),
-    ));
     ui.images.push(Image::new("image/png", b"example")?);
     ui.edit = editor("inspect this");
     ui.queue_turn();
@@ -34,28 +29,22 @@ async fn text_only_switch_keeps_a_queued_image_out_of_the_journal() -> Result<()
 
 #[tokio::test]
 async fn text_model_gets_previous_captions_but_only_a_vision_model_gets_the_pixels() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut ui = testing::ui_with_model();
-    ui.settings.workspace = Workspace::new(dir.path())?;
+    let (_root, mut ui, mut model) = testing::project()?;
     ui.submit("/vision on");
     let mut text = ui.choice.clone().unwrap();
     text.id = "text".into();
     text.vision = Some(false);
     ui.list.models.push(text);
-    let mut model = testing::script(&mut ui);
     ui.images.push(Image::new("image/png", b"pixels")?);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        for (id, prompt, images) in [(0, "caption", 1), (1, "follow up", 0), (0, "look again", 1)] {
-            ui.choose(id);
-            ui.submit(prompt);
-            let request = model.next(&mut ui).await;
-            assert_eq!(request.images, images);
-            assert!(request.users[0].starts_with("caption"));
-            request.answer("done");
-            model.finish(&mut ui, "done").await;
-        }
-    })
-    .await?;
+    for (id, prompt, images) in [(0, "caption", 1), (1, "follow up", 0), (0, "look again", 1)] {
+        ui.choose(id);
+        ui.submit(prompt);
+        let request = model.next(&mut ui).await;
+        assert_eq!(request.images, images);
+        assert!(request.users[0].starts_with("caption"));
+        request.answer("done");
+        model.finish(&mut ui, "done").await;
+    }
     Ok(())
 }
 #[tokio::test]
@@ -80,13 +69,10 @@ async fn a_long_composer_caption_still_requires_file_confirmation() {
 
 #[tokio::test]
 async fn confirm_sends_a_folded_caption_once_and_only_after_consent() -> Result<()> {
-    let d = tempfile::tempdir()?;
-    let path = d.path().join("one picture.png");
+    let (_root, mut ui, mut model) = testing::project()?;
+    let path = ui.settings.workspace.root().join("one picture.png");
     image::RgbaImage::new(3, 2).save(&path)?;
-    let mut ui = testing::ui_with_model();
-    ui.settings.workspace = Workspace::new(d.path())?;
     ui.submit("/vision on");
-    let mut model = testing::script(&mut ui);
     let caption = format!("A literal [pasted 1 lines #1]\n{}\n", "🙂".repeat(300));
     ui.paste_text(&format!("'{}' {}", path.display(), caption));
     let text = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
@@ -96,14 +82,11 @@ async fn confirm_sends_a_folded_caption_once_and_only_after_consent() -> Result<
     ui.key(KeyEvent::new(K::Char('y'), Mod::CONTROL));
     assert!(!ui.busy() && ui.panel == Panel::Import);
     ui.key(KeyEvent::new(K::Enter, Mod::NONE));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let request = model.next(&mut ui).await;
-        assert_eq!(request.images, 1);
-        assert_eq!(request.users, [caption]);
-        request.answer("ok");
-        model.finish(&mut ui, "ok").await;
-    })
-    .await?;
+    let request = model.next(&mut ui).await;
+    assert_eq!(request.images, 1);
+    assert_eq!(request.users, [caption]);
+    request.answer("ok");
+    model.finish(&mut ui, "ok").await;
     assert!(ui.images.is_empty());
     Ok(())
 }

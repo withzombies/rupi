@@ -793,12 +793,7 @@ async fn kill_before_background_task_first_poll() -> Result<()> {
     ui.settings.workspace = Workspace::new(dir.path())?;
     ui.adjust_bash("/bg", "touch unwanted")?;
     ui.adjust_bash("/kill", "#1")?;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while ui.session.jobs.running() > 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    testing::wait_for_jobs(&ui).await?;
     assert!(!dir.path().join("unwanted").exists());
     assert!(ui.session.jobs.status("#1")?.contains("stopped"));
     assert_eq!(ui.session.jobs.notifications().len(), 1);
@@ -832,12 +827,7 @@ async fn live_commands_cannot_expand_markers_owned_by_the_main_draft() -> Result
     ui.live_submit(&format!("/queue edit 1 {marker}"));
     assert_eq!(ui.pastes.expand(&ui.queue.items[0].draft), marker);
     ui.live_submit(&format!("/bg printf '%s' '{marker}'"));
-    tokio::time::timeout(Duration::from_secs(4), async {
-        while ui.session.jobs.running() != 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    testing::wait_for_jobs(&ui).await?;
     assert!(ui.session.jobs.status("#1")?.contains(&marker));
     assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), draft);
     ui.cancel();
