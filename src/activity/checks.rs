@@ -40,6 +40,11 @@ pub(crate) fn reported_counts(output: &str) -> Option<String> {
 }
 
 fn ctest(line: &str) -> Option<(u32, u32)> {
+    // CTest also prints this shorter form when there were skips.
+    // Report total and failed, never the number actually executed.
+    if let Some(total) = line.strip_prefix("100% tests passed out of ") {
+        return Some((total.parse().ok()?, 0));
+    }
     let (percentage, rest) = line.split_once("% tests passed, ")?;
     let (failed, total) = rest.split_once(" tests failed out of ")?;
     let failed = failed.parse().ok()?;

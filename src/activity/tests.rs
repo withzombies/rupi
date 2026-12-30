@@ -139,3 +139,21 @@ fn only_recognized_runner_summaries_contribute_counts() {
         Some("Rust tests reported 0 passed, 1 failed, 0 ignored")
     );
 }
+
+#[test]
+fn ctest_zero_failures_does_not_imply_every_case_executed() {
+    for (report, n) in [
+        ("100% tests passed out of 1", 1),
+        (
+            "100% tests passed out of 2\nThe following tests did not run:\n  2 - optional (Skipped)",
+            2,
+        ),
+        ("100% tests passed out of 32", 32),
+    ] {
+        assert_eq!(
+            reported_counts(report),
+            Some(format!("CTest reported {n} total, 0 failed"))
+        );
+    }
+    assert!(reported_counts("50% tests passed out of 2").is_none());
+}

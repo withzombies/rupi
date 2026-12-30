@@ -338,6 +338,10 @@ fn recovery_keeps_test_counts_and_action_time_without_reinterpreting_the_exit_st
     };
     for (output, expected) in [
         (
+            "100% tests passed out of 32",
+            "CTest reported 32 total, 0 failed",
+        ),
+        (
             "private output\n100% tests passed, 0 tests failed out of 32\n",
             "CTest reported 32 total, 0 failed",
         ),
