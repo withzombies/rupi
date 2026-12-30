@@ -4,6 +4,7 @@ mod bridge;
 pub(super) mod clipboard;
 mod commands;
 mod compose;
+mod inline;
 mod input;
 mod resume;
 mod selection;

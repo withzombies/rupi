@@ -6,12 +6,12 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
-    Frame, Terminal, TerminalOptions, Viewport,
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::{Constraint::*, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::Span,
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Widget, Wrap},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 use std::io::{Stdout, stdout};
 type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -29,7 +29,7 @@ impl Drop for Guard {
     }
 }
 pub(super) struct Screen {
-    main: Term,
+    main: inline::Inline,
     overlay: Option<Term>,
     _guard: Guard,
 }
@@ -38,14 +38,8 @@ impl Screen {
         terminal::enable_raw_mode()?;
         let guard = Guard;
         execute!(stdout(), DisableMouseCapture, EnableBracketedPaste)?;
-        let main = Terminal::with_options(
-            CrosstermBackend::new(stdout()),
-            TerminalOptions {
-                viewport: Viewport::Inline(6),
-            },
-        )?;
         Ok(Self {
-            main,
+            main: inline::Inline::default(),
             overlay: None,
             _guard: guard,
         })
@@ -53,7 +47,7 @@ impl Screen {
     fn close_panel(&mut self) -> Result<()> {
         if self.overlay.take().is_some() {
             execute!(stdout(), LeaveAlternateScreen)?;
-            self.main.clear()?
+            self.main.invalidate()
         }
         Ok(())
     }
@@ -69,25 +63,18 @@ impl Screen {
             return Ok(());
         }
         self.close_panel()?;
-        if !ui.pending.is_empty() {
-            let width = self.main.size()?.width.max(1);
-            let lines = std::mem::take(&mut ui.pending);
-            ui.scrollback.push(&lines);
-            for chunk in lines.chunks(100) {
-                let text = Paragraph::new(chunk.to_vec()).wrap(Wrap { trim: false });
-                let n = text.line_count(width).clamp(1, u16::MAX as usize) as u16;
-                self.main
-                    .insert_before(n, |buf| text.render(buf.area, buf))?;
-            }
-        }
-        self.main.draw(|f| footer(f, ui))?;
+        self.main.draw(ui)?;
         Ok(())
     }
 }
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.close_panel();
-        let _ = self.main.clear();
+        let _ = execute!(
+            stdout(),
+            crossterm::style::Print("\r"),
+            terminal::Clear(terminal::ClearType::FromCursorDown)
+        );
     }
 }
 fn status(ui: &Ui, width: u16) -> Line<'static> {
@@ -196,7 +183,7 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
     );
     Line::from(spans)
 }
-fn footer(f: &mut Frame, ui: &Ui) {
+pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     let [head, body, keys] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(f.area());
     f.render_widget(status(ui, head.width), head);
     let narrow = head.width < 64 || f.area().height < 6;
