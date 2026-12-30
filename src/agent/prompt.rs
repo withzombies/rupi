@@ -140,7 +140,7 @@ impl Agent {
             }
         }
         if has("wait_for_workers") {
-            lines.push("Worker reports arrive privately as each finishes. Avoid duplicate work. If blocked, call wait_for_workers instead of polling. Review the results and verify before finishing.".into());
+            lines.push("Worker reports arrive privately as each finishes. Do independent work now. Call wait_for_workers until the relevant workers finish before running checks that depend on their files. Avoid polling. Review their reports and verify the integrated result.".into());
         }
         if has("ask_user") {
             lines.push("Use ask_user for blocking decisions.".into());

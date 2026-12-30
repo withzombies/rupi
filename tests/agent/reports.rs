@@ -229,6 +229,10 @@ async fn chat_delivers_reports_in_completion_order_before_accepting_a_final_answ
                     }
                     assert!(history.contains("Still running: slow"));
                     assert!(r.tools.iter().any(|t| t.name == "wait_for_workers"));
+                    assert!(
+                        r.system
+                            .contains("before running checks that depend on their files")
+                    );
                     self.0.notify_one();
                     Ok(say("premature answer"))
                 }
