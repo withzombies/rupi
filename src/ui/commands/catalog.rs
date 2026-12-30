@@ -118,7 +118,7 @@ const ALWAYS: &[Entry] = &[
     ),
     (
         "/usage",
-        "Show output tokens, initial wait and streaming time",
+        "Show output tokens, turn and 1m rates, wait and stream times",
     ),
     ("/limits", "Show model limits and token budget"),
     ("/tokens N", "Set output token cap for new requests"),

@@ -13,6 +13,137 @@ fn infer(u: &mut Ui, name: &str) -> oneshot::Receiver<()> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn rolling_rate_combines_agents_expires_idle_seconds_and_freezes_at_turn_end() {
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Goal);
+    u.meter.started = Some(Instant::now());
+    let _lead = infer(&mut u, "lead");
+    u.update("lead".into(), Update::usage(Some(600), 0));
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let early = render(&mut u, 120, 6);
+    assert!(early.contains("turn 60.0 · 1m 60.0 tok/s"), "{early}");
+
+    tokio::time::advance(Duration::from_secs(40)).await;
+    let _worker = infer(&mut u, "dev");
+    u.update("dev".into(), Update::usage(Some(300), 0));
+    u.update("dev".into(), Update::Done);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let frame = render(&mut u, 120, 6);
+    assert!(frame.contains("turn 15.0 · 1m 5.0 tok/s"), "{frame}");
+    let compact = render(&mut u, 52, 6);
+    assert!(
+        compact.contains("1m 5") && compact.contains("0/1w"),
+        "{compact}"
+    );
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    u.cancel();
+    tokio::time::advance(Duration::from_secs(100)).await;
+    u.submit("/usage");
+    let report = shown(&u);
+    assert!(report.contains("turn 7.5 · 1m 0.0 tok/s"), "{report}");
+    u.submit("next");
+    u.pending.clear();
+    u.show_usage();
+    assert!(!shown(&u).contains("tok/s"));
+    u.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rolling_rate_fits_a_busy_eighty_column_terminal() -> Result<()> {
+    let mut u = testing::ui_with_model();
+    testing::mark_busy(&mut u, Mode::Goal);
+    u.meter.started = Some(Instant::now());
+    u.settings.access = Access::All;
+    u.settings.workspace.set_shell_sandbox(false);
+    u.settings.search = Some(Arc::new(search::Exa::new(
+        "test".into(),
+        "http://127.0.0.1:1",
+    )?));
+    u.context.overhead = 4200;
+    u.session.todos = vec![Todo {
+        step: "check".into(),
+        status: Status::InProgress,
+    }];
+    for name in ["first", "second"] {
+        u.update(name.into(), Update::Start("test".into()));
+    }
+    let _lead = infer(&mut u, "lead");
+    u.update("lead".into(), Update::usage(Some(6000), 0));
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let frame = render(&mut u, 80, 6);
+    for label in ["/compact", "2/2", "0/1", "200 t/s", "1m 200"] {
+        assert!(frame.contains(label), "{label} missing in {frame}");
+    }
+    u.cancel();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn rolling_rate_reconciles_long_streams_at_their_original_output_times() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::Chat);
+    u.meter.started = Some(Instant::now());
+    let _worker = infer(&mut u, "worker");
+    let old = Update::text("x".repeat(800), true);
+    tokio::time::advance(Duration::from_secs(70)).await;
+    // Simulate an old event being processed late, followed by tool arguments.
+    u.update("worker".into(), old);
+    u.update("worker".into(), Update::preparing("edit".into(), 400, 400));
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let partial = render(&mut u, 120, 6);
+    assert!(partial.contains("turn ~3.8 · 1m ~1.7 tok/s"), "{partial}");
+    u.update("worker".into(), Update::usage(Some(1200), 1200));
+    let done = render(&mut u, 120, 6);
+    assert!(done.contains("turn 15.0 · 1m ~6.7 tok/s"), "{done}");
+    // The last bytes were at 70s, not when the provider reported usage at 80s.
+    tokio::time::advance(Duration::from_secs(50)).await;
+    u.show_usage();
+    assert!(shown(&u).contains("1m 0.0 tok/s"), "{}", shown(&u));
+    u.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rolling_rate_uses_exact_totals_until_a_completed_stream_straddles_the_cutoff() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::Swarm);
+    u.meter.started = Some(Instant::now());
+    let _lead = infer(&mut u, "lead");
+    let _worker = infer(&mut u, "dev");
+    tokio::time::advance(Duration::from_secs(70)).await;
+    u.update("dev".into(), Update::text("a".repeat(120), false));
+    tokio::time::advance(Duration::from_secs(10)).await;
+    u.update("lead".into(), Update::usage(Some(60), 0));
+    u.update("dev".into(), Update::text("b".repeat(360), false));
+    u.update("dev".into(), Update::usage(Some(240), 480));
+    u.show_usage();
+    assert!(shown(&u).contains("1m 5.0 tok/s"), "{}", shown(&u));
+    tokio::time::advance(Duration::from_secs(50)).await;
+    u.pending.clear();
+    u.show_usage();
+    assert!(shown(&u).contains("1m ~4.0 tok/s"), "{}", shown(&u));
+    u.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rolling_rate_keeps_failed_attempts_once_and_ages_them_out_on_retry() {
+    let mut u = ui();
+    testing::mark_busy(&mut u, Mode::Chat);
+    u.meter.started = Some(Instant::now());
+    let _first = infer(&mut u, "lead");
+    u.update("lead".into(), Update::text("x".repeat(2400), false));
+    tokio::time::advance(Duration::from_secs(50)).await;
+    let _retry = infer(&mut u, "lead");
+    u.update("lead".into(), Update::usage(Some(120), 480));
+    let before = render(&mut u, 120, 6);
+    assert!(before.contains("turn ~14.4 · 1m ~14.4 tok/s"), "{before}");
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let after = render(&mut u, 120, 6);
+    assert!(after.contains("turn ~12.0 · 1m 2.0 tok/s"), "{after}");
+    u.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn worker_reassignment_never_inherits_a_failed_requests_timer_or_retry_handle() {
     let mut u = ui();
     u.update("dev".into(), Update::Start("change".into()));

@@ -108,6 +108,8 @@ The footer shows the latest output and any active deadline. `/timeout` lists for
 
 **Waiting for a reply?** Use `/usage` during or after a turn to see output tokens, context usage, active requests and the last 12 completed requests. **Wait** runs from the start of a request to the first text, thinking or tool argument bytes. It includes local scheduling and network time. **Stream** measures the rest of the request through completion. These timings describe what Rupi observed, and reset at the next turn. A `~` marks an estimate.
 
+The status line and `/usage` show combined output from the lead and workers in tokens per second. **turn** averages over the whole turn, including tool calls and waits. **1m** covers the last 60 seconds or the elapsed time so far on shorter turns. Rupi estimates live output from streamed bytes and uses the provider’s token total when available. If a request spans the cutoff, it estimates the share inside the minute from the bytes received each second. Both rates freeze when the turn ends. On small screens, use `/usage` for the full figures.
+
 **A model stuck thinking?** Use `/retry` for a single outstanding model request or `/retry tests` to restart just that worker's current request. Use `lead` or `review` for the coordinator or persistent reviewer. Rupi discards the unfinished reply and uses the latest token and effort settings. Completed tool calls stay in the conversation and other agents continue. The provider may still bill for the discarded response.
 
 ## Connect a model

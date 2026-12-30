@@ -125,7 +125,7 @@ impl Ui {
                     self.partial_answer.push_str(&text);
                 }
                 let m = member.or_default();
-                m.received(text.len(), at);
+                m.received(&self.meter, text.len(), at);
                 m.phase = if thinking {
                     Phase::Thinking
                 } else {
@@ -142,7 +142,7 @@ impl Ui {
                     "preparing {name} · {:.1} KiB",
                     bytes as f64 / 1024.0
                 ));
-                m.received(added, at);
+                m.received(&self.meter, added, at);
             }
             Update::Usage(tokens, bytes, at) => {
                 let m = member.or_default();

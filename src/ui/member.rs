@@ -3,11 +3,15 @@
 use super::*;
 use tokio::sync::oneshot;
 
+mod rate;
+use rate::Minute;
+
 struct Inference {
     started: Instant,
     first: Option<Instant>,
     retry: Option<oneshot::Sender<()>>,
     bytes: usize,
+    streamed: Minute<usize>,
 }
 
 impl Inference {
@@ -115,17 +119,19 @@ impl Member {
             first: None,
             retry: Some(retry),
             bytes: 0,
+            streamed: Minute::default(),
         });
         self.phase = Phase::Working;
         replaced
     }
 
-    pub fn received(&mut self, bytes: usize, at: Instant) {
+    pub fn received(&mut self, meter: &Meter, bytes: usize, at: Instant) {
         if bytes > 0
             && let Some(request) = &mut self.request
         {
             request.first.get_or_insert(at);
             request.bytes += bytes;
+            *request.streamed.bucket(meter.second(at)) += bytes;
         }
     }
 
@@ -141,7 +147,7 @@ impl Member {
         bytes: usize,
         at: Instant,
     ) {
-        let count = meter.record(tokens, bytes);
+        let count = meter.record(tokens, bytes, self.request.as_ref(), at);
         if let Some(request) = self.request.take() {
             let mark = if tokens.is_none() { "~" } else { "" };
             meter.recent.push_back(format!(
@@ -161,7 +167,7 @@ impl Member {
             return false;
         };
         if request.bytes > 0 {
-            meter.record(None, request.bytes);
+            meter.record(None, request.bytes, Some(&request), Instant::now());
         }
         true
     }
@@ -224,6 +230,7 @@ pub(super) struct Meter {
     pub tokens: u64,
     pub estimated: bool,
     pub(super) recent: VecDeque<String>,
+    pub(super) minute: Minute<rate::Tokens>,
 }
 impl Meter {
     pub fn time(&self) -> Duration {
@@ -232,12 +239,6 @@ impl Meter {
     pub fn finish(&mut self) {
         self.elapsed = self.time();
         self.started = None
-    }
-    fn record(&mut self, tokens: Option<u64>, bytes: usize) -> u64 {
-        self.estimated |= tokens.is_none();
-        let count = tokens.unwrap_or(bytes.div_ceil(4) as u64);
-        self.tokens += count;
-        count
     }
 }
 
@@ -259,6 +260,9 @@ impl Ui {
             "Turn · {mark}{tokens} output tokens · {}",
             self.usage_label()
         )];
+        if let Some(rates) = self.output_rates() {
+            lines.push(format!("All agents · {}", rates.full()));
+        }
         lines.push(self.context.history.breakdown());
         lines.extend(self.meter.recent.iter().cloned());
         let now = Instant::now();

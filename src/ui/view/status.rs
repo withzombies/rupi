@@ -68,28 +68,25 @@ pub(super) fn status(ui: &Ui, width: u16) -> Line<'static> {
             spans.push(format!(" [image #{i}]").fg(LILAC))
         }
     }
-    worker_progress(ui, narrow, &mut spans);
-    if !ui.session.todos.is_empty() {
-        let done = ui
-            .session
-            .todos
-            .iter()
-            .filter(|t| t.status == Status::Completed)
-            .count();
-        let suffix = " checklist";
-        spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
-    }
-    let time = ui.meter.time().as_secs_f64();
-    if time > 0.0 && (!narrow || ui.busy()) {
-        let (tokens, mark) = ui.output_tokens();
-        if tokens > 0 {
-            let rate = tokens as f64 / time.max(0.1);
-            let speed = if narrow {
-                format!("  {mark}{rate:.0} t/s")
-            } else {
-                format!("  {mark}{rate:.1} tok/s")
-            };
-            spans.push(speed.fg(MINT))
+    let before_progress = spans.len();
+    progress(ui, narrow, &mut spans);
+    if (!narrow || ui.busy())
+        && let Some(rates) = ui.output_rates()
+    {
+        let available = |parts: &[Span]| {
+            (width as usize).saturating_sub(parts.iter().map(Span::width).sum::<usize>() + 2)
+        };
+        let compact = rates.compact();
+        if ui.busy() && !narrow && compact.len() > available(&spans) {
+            spans.truncate(before_progress);
+            progress(ui, true, &mut spans);
+        }
+        let left = available(&spans);
+        if let Some(speed) = [rates.full(), compact, rates.turn_only()]
+            .into_iter()
+            .find(|label| label.chars().count() <= left)
+        {
+            spans.push(format!("  {speed}").fg(MINT));
         }
     }
     if narrow && ui.busy() {
@@ -134,7 +131,7 @@ pub(super) fn status(ui: &Ui, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-fn worker_progress(ui: &Ui, narrow: bool, spans: &mut Vec<Span<'static>>) {
+fn progress(ui: &Ui, narrow: bool, spans: &mut Vec<Span<'static>>) {
     let mut total = 0;
     let mut active = 0;
     let mut failed = 0;
@@ -168,5 +165,19 @@ fn worker_progress(ui: &Ui, narrow: bool, spans: &mut Vec<Span<'static>>) {
             };
             spans.push(warning.fg(Color::LightRed));
         }
+    }
+    if !ui.session.todos.is_empty() {
+        let done = ui
+            .session
+            .todos
+            .iter()
+            .filter(|t| t.status == Status::Completed)
+            .count();
+        let suffix = if narrow && ui.busy() {
+            "✓"
+        } else {
+            " checklist"
+        };
+        spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
     }
 }
