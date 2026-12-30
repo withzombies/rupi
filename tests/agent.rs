@@ -973,6 +973,126 @@ async fn stale_siblings_are_blocked_and_idle_follow_up_keeps_context() {
     );
 }
 
+#[derive(Default)]
+struct Handoff {
+    wrote: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+    idle: tokio::sync::Notify,
+    integrated: tokio::sync::Notify,
+}
+impl Observer for Handoff {
+    fn event(&self, who: &str, event: Event<'_>) {
+        if who == "docs" && matches!(event, Event::Done) {
+            self.idle.notify_one();
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Model for Handoff {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let results: Vec<_> = r
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Results(v) => Some(&v[0]),
+                _ => None,
+            })
+            .collect();
+        let edit = || {
+            call(
+                "edit",
+                json!({"path":"README","oldText":"draft","newText":"tested"}),
+            )
+        };
+        let read = || call("read", json!({"path":"README"}));
+        Ok(match (r.agent, results.len()) {
+            ("docs", 0) => call("write", json!({"path":"README","content":"worker draft"})),
+            ("docs", _) => {
+                self.wrote.notify_one();
+                self.finish.notified().await;
+                say("docs done")
+            }
+            ("other", _) => {
+                self.integrated.notified().await;
+                say("other done")
+            }
+            ("lead", 0) => call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"docs","task":"write docs"},{"name":"other","task":"other work"}
+                ]}),
+            ),
+            ("lead", 1) => {
+                self.wrote.notified().await;
+                read()
+            }
+            ("lead", 2) => edit(),
+            ("lead", 3) => {
+                assert!(results[2].error);
+                self.finish.notify_one();
+                self.idle.notified().await;
+                edit()
+            }
+            ("lead", 4) => {
+                assert!(results[3].error, "stale read must not qualify");
+                read()
+            }
+            ("lead", 5) => {
+                assert_eq!(results[4].content, "worker draft");
+                call("write", json!({"path":"README","content":"clobbered"}))
+            }
+            ("lead", 6) => {
+                assert!(results[5].error, "must preserve the worker's other edits");
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"docs","task":"follow up"}]}),
+                )
+            }
+            ("lead", 7) => {
+                assert!(!results[6].error);
+                self.wrote.notified().await;
+                edit()
+            }
+            ("lead", 8) => {
+                assert!(results[7].error, "follow-up must invalidate handoff");
+                self.finish.notify_one();
+                self.idle.notified().await;
+                read()
+            }
+            ("lead", 9) => {
+                assert_eq!(results[8].content, "worker draft");
+                edit()
+            }
+            ("lead", _) => {
+                assert!(!results[9].error, "{}", results[9].content);
+                self.integrated.notify_one();
+                say("done")
+            }
+            _ => unreachable!(),
+        })
+    }
+}
+#[tokio::test]
+async fn lead_can_integrate_after_a_fresh_read_while_an_unrelated_worker_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    let handoff = Arc::new(Handoff::default());
+    a.model = handoff.clone();
+    a.observer = handoff;
+    a.access = Access::Write;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        a.run(&mut Session::default(), "team", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("README")).unwrap(),
+        "worker tested"
+    );
+}
+
 struct FailedEdit(tokio::sync::Notify);
 #[async_trait::async_trait]
 impl Model for FailedEdit {

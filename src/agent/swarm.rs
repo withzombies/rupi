@@ -350,6 +350,7 @@ impl Pool {
         let run = Run {
             progress: Some(&mut progress),
             owners: Some(&self.owners),
+            handoffs: HashSet::new(),
             who: &name,
             mode: Mode::Swarm,
             board,

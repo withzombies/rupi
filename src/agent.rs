@@ -1,3 +1,4 @@
+mod ownership;
 mod prompt;
 mod review;
 mod shell;
@@ -142,6 +143,8 @@ type Owners = Mutex<HashMap<PathBuf, String>>;
 struct Run<'a> {
     progress: Option<&'a mut swarm::Progress>,
     owners: Option<&'a Owners>,
+    // Paths the lead read after their writer finished, since the last launch.
+    handoffs: HashSet<PathBuf>,
     mode: Mode,
     board: &'a Board,
     who: &'a str,
@@ -303,6 +306,7 @@ impl Agent {
         let run = Run {
             progress: None,
             owners: (mode == Mode::Swarm).then_some(&board.pool.owners),
+            handoffs: HashSet::new(),
             mode,
             board: &board,
             who: "lead",
@@ -625,6 +629,8 @@ impl Agent {
                         self.invoke(&mut run, call, &mut files).await
                     };
                     if call.name == "subagent" && outcome.is_ok() {
+                        // A follow-up may put any former writer back to work.
+                        run.handoffs.clear();
                         launching = false
                     }
                     let mut result = ToolResult::from_call(call, outcome);
@@ -796,37 +802,13 @@ impl Agent {
                 } else {
                     None
                 };
-                // Reserve before dispatch so two concurrent first writes cannot
-                // both succeed. Only successful mutations keep the reservation.
-                let new_claim = if matches!(name, "write" | "edit")
-                    && (!run.lead() || run.board.pool.active())
-                    && let Some(owners) = run.owners
-                {
-                    let path = files.resolve(field(a, "path")?)?;
-                    let mut claims = owners.lock().unwrap();
-                    if let Some(owner) = claims.get(&path) {
-                        ensure!(
-                            owner == run.who,
-                            "file owned by {owner} in this batch. Coordinate with the lead."
-                        );
-                        None
-                    } else {
-                        claims.insert(path.clone(), run.who.to_owned());
-                        Some((owners, path))
-                    }
-                } else {
-                    None
-                };
+                let claim = run.claim(files, call)?;
                 let result = files
                     .execute_checked(name, a, preview, |control| {
                         self.observer.event(run.who, Event::Shell(control))
                     })
                     .await;
-                if result.is_err()
-                    && let Some((owners, path)) = new_claim
-                {
-                    owners.lock().unwrap().remove(&path);
-                }
+                claim.finish(run, result.is_ok());
                 result
             }
         }
@@ -879,6 +861,7 @@ impl Agent {
                 let child = Run {
                     progress: Some(&mut progress),
                     owners: Some(owners),
+                    handoffs: HashSet::new(),
                     who,
                     mode: run.mode,
                     board: run.board,
@@ -948,6 +931,7 @@ mod tests {
             progress: None,
             board: &board,
             owners: None,
+            handoffs: HashSet::new(),
             mode: Mode::Swarm,
             roster: &[],
             cursor: board.read("client", 0).0,
