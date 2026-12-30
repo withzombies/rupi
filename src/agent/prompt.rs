@@ -61,7 +61,7 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Use post to settle shared decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Use post to settle shared decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) to wait for workers. Avoid sleep and polling. Integrate and verify.{more}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()

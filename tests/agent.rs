@@ -1159,6 +1159,7 @@ impl Model for Manager {
             assert!(has("board") && has("post") && has("subagent"));
             assert!(has("bash") && has("write") && has("read") && has("web_search"));
             assert!(r.system.contains("Coordinate") && r.system.contains("web_search"));
+            assert!(r.system.contains("board(wait=120)") && r.system.contains("sleep"));
             assert!(history.contains("Started impl, qa"));
             return Ok(call("write", json!({"path":"lead","content":"own work"})));
         }
