@@ -471,7 +471,7 @@ fn missing_file(path: &Path) -> String {
 fn read_text(dir: &Dir, path: &Path) -> Result<String> {
     let metadata = match dir.metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(e).context(missing_file(path));
+            return Err(std::io::Error::new(e.kind(), missing_file(path)).into());
         }
         other => other?,
     };

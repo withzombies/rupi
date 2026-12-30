@@ -730,15 +730,16 @@ impl Agent {
             }
             "post" => {
                 let to = a["to"].as_str().map(str::to_owned);
-                if let Some(t) = &to {
-                    if t != "lead" && !run.board.pool.is_active(t) {
-                        if run.lead() {
-                            bail!("member {t} is not active. Use subagent to resume idle workers.")
-                        }
-                        bail!(
-                            "member {t} is not active. Check board for earlier messages or ask the lead."
-                        )
-                    }
+                if let Some(t) = &to
+                    && t != "lead"
+                    && !run.board.pool.is_active(t)
+                {
+                    let advice = if run.lead() {
+                        "Use subagent to resume idle workers."
+                    } else {
+                        "Check board for earlier messages or ask the lead."
+                    };
+                    bail!("member {t} is not active. {advice}")
                 }
                 let p = Post {
                     from: run.who.into(),

@@ -65,10 +65,12 @@ async fn file_errors_explain_which_path_or_replacement_to_fix() {
         let error = w
             .execute(name, &json!({"path":"missing/file.cpp"}))
             .await
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        let error = format!("{error:#}");
         assert!(
-            error.contains("missing/file.cpp") && error.contains("write"),
+            error.contains("missing/file.cpp")
+                && error.contains("write")
+                && !error.contains("os error 2"),
             "{error}"
         );
     }
