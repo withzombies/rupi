@@ -1561,6 +1561,77 @@ async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
 }
 
 #[tokio::test]
+async fn rejected_assignments_explain_the_schema_and_cannot_consume_the_swarm_budget() -> Result<()>
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Assign {
+        attempts: AtomicUsize,
+        recover: bool,
+    }
+    #[async_trait::async_trait]
+    impl Model for Assign {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert!(self.recover);
+                return Ok(say("done"));
+            }
+            if let Some(Message::Results(v)) = r.messages.last()
+                && v[0].error
+            {
+                let hint = &v[0].content;
+                assert!(
+                    hint.contains("tasks") && hint.contains("name") && hint.contains("task"),
+                    "{hint}"
+                );
+            }
+            match self.attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(call(
+                    "subagent",
+                    json!({"workers":[{"name":"one","task":"read"}]}),
+                )),
+                1 => {
+                    let second = if self.recover { "two" } else { "one" };
+                    Ok(call(
+                        "subagent",
+                        json!({"tasks":[
+                            {"name":"one","task":"read"}, {"name":second,"task":"check"}
+                        ]}),
+                    ))
+                }
+                _ => Ok(say("integrated")),
+            }
+        }
+    }
+    let d = tempfile::tempdir()?;
+    for (mode, recover) in [
+        (Mode::Chat, true),
+        (Mode::Swarm, true),
+        (Mode::Swarm, false),
+    ] {
+        let mut a = agent(&d);
+        let model = Arc::new(Assign {
+            attempts: 0.into(),
+            recover,
+        });
+        a.model = model.clone();
+        let mut session = Session::default();
+        let result = a.run(&mut session, "investigate", mode).await;
+        if recover {
+            assert_eq!(result?, "integrated");
+            assert!(session.messages.iter().any(|m| matches!(m,
+                Message::Results(v) if v[0].name == "subagent" && !v[0].error
+            )));
+        } else {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("launch") && err.contains("unique"), "{err}");
+            assert_eq!(model.attempts.load(Ordering::SeqCst), 2);
+            assert!(session.posts.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retries() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Transition {

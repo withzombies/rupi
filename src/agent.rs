@@ -385,6 +385,7 @@ impl Agent {
             let mut retried_length = false;
             let mut retried_invalid = false;
             let mut retried_launch = false;
+            let mut retried_assignment = false;
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
             for step in 0..self.max_steps {
                 let remaining = self.max_steps - step;
@@ -765,6 +766,21 @@ impl Agent {
                     }
                     results.push(result);
                 }
+                // A model that just recovered from a stale tool choice can
+                // still need one correction to its first assignment batch.
+                if launching
+                    && !inspect
+                    && let Some(rejected) = results.iter().find(|r| r.name == "subagent")
+                {
+                    ensure!(
+                        !retried_assignment && remaining > 2,
+                        "Swarm launch failed. No workers started. {}",
+                        rejected.content
+                    );
+                    retried_assignment = true;
+                    self.observer
+                        .event(who, Event::Next("Retrying rejected assignments once."));
+                }
                 if run.lead() && run.mode == Mode::Swarm {
                     let empty_poll = results.len() == 1
                         && results[0].name == "board"
@@ -866,8 +882,10 @@ impl Agent {
                     .await
             }
             "subagent" => {
-                self.batch(run, serde_json::from_value(a["tasks"].clone())?)
-                    .await
+                let jobs = serde_json::from_value(a["tasks"].clone()).map_err(|_| {
+                    anyhow::anyhow!("subagent requires a tasks array of objects with string fields name and task")
+                })?;
+                self.batch(run, jobs).await
             }
             "post" => {
                 let to = a["to"].as_str().map(str::to_owned);
@@ -951,7 +969,7 @@ impl Agent {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                     && names.insert(&j.name),
-                "use unique worker names (letters, digits, - or _) and nonempty tasks"
+                "use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
             )
         }
         if run.mode == Mode::Swarm {
