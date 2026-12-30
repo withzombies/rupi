@@ -78,4 +78,5 @@ opt-level = "s"
 codegen-units = 1
 
 [dev-dependencies]
+nix = { version = "0.32.0", features = ["poll", "term"] }
 tokio = { version = "1.55.1", features = ["test-util", "net"] }

@@ -47,7 +47,6 @@ async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
 #[tokio::test]
 async fn planning_uses_direct_nemo_for_the_team_and_recovers_a_bad_batch() -> anyhow::Result<()> {
     for (effort, planning) in [(None, "none"), (Some(Effort::Low), "low")] {
-        let reply = |message: Value| json!({"choices":[{"message":message}]}).to_string();
         let (url, server) = server(vec![
             json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string(),
             reply(json!({"tool_calls":[{"id":"bad","function":{"name":"read","arguments":"{"}}]})),

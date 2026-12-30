@@ -67,6 +67,10 @@ pub(super) async fn send_headers(conn: &mut TcpStream, status: u16, body: &str) 
     conn.write_all(headers.as_bytes()).await.unwrap();
 }
 
+pub(super) fn reply(message: Value) -> String {
+    serde_json::json!({"choices":[{"message":message}]}).to_string()
+}
+
 pub(super) fn server(responses: Vec<String>) -> (String, Server) {
     status_server(responses.into_iter().map(|r| (200, r)).collect())
 }

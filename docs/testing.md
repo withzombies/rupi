@@ -10,6 +10,7 @@ Run these filters from the repository root. They use no live model or provider c
 
 | Question | Focused command | Where to add a case |
 | --- | --- | --- |
+| Does the real terminal accept revisions and show the write prompt? | `cargo test --locked --test http terminal::` | [Pseudoterminal and loopback model](../tests/http/terminal.rs) |
 | Does implementation wait for explicit approval? | `cargo test --locked --bin rupi ui::plan` | [Plan decisions](../src/ui/plan.rs) and [end-to-end turns](../src/ui/plan/tests.rs) |
 | Does a correction pause the right turns? | `cargo test --locked --bin rupi queue::schedule` | [Scheduling](../src/ui/queue/schedule.rs) |
 | What does the agent actually see after Enter and Tab? | `cargo test --locked --bin rupi enter_and_tab_run` | [Keyboard and journal](../src/ui/queue/tests.rs) |

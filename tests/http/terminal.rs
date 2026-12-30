@@ -1,0 +1,153 @@
+//! Run the real terminal event loop against the same loopback provider as
+//! print mode. Synchronize on rendered text, never on arbitrary sleeps.
+use super::*;
+use anyhow::{Context, Result, ensure};
+use nix::{
+    poll::{PollFd, PollFlags, poll},
+    pty::{Winsize, openpty},
+};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::fd::AsFd,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use tokio::process::{Child, Command};
+
+struct Terminal {
+    child: Child,
+    input: File,
+    pending: Vec<u8>,
+}
+
+impl Terminal {
+    fn launch(root: &Path, url: &str, args: &[&str]) -> Result<Self> {
+        let pair = openpty(
+            &Winsize {
+                ws_row: 30,
+                ws_col: 92,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+            None,
+        )?;
+        // Cloned descriptors are close-on-exec. The child should have just
+        // the slave on its standard streams, with no inherited master.
+        let input = File::from(pair.master.try_clone()?);
+        let slave = File::from(pair.slave.try_clone()?);
+        drop(pair);
+        let child = Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .kill_on_drop(true)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("TERM", "xterm-256color")
+            .args(["--base-url", url, "--no-log", "--no-stream"])
+            .args(args)
+            .stdin(slave.try_clone()?)
+            .stdout(slave.try_clone()?)
+            .stderr(slave)
+            .spawn()?;
+        Ok(Self {
+            child,
+            input,
+            pending: vec![],
+        })
+    }
+
+    fn expect(&mut self, label: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(pos) = self
+                .pending
+                .windows(label.len())
+                .position(|s| s == label.as_bytes())
+            {
+                self.pending.drain(..pos + label.len());
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+            ensure!(
+                !left.is_zero() && poll(&mut fds, left.as_millis() as u16)? > 0,
+                "waiting for {label:?}, got {:?}",
+                String::from_utf8_lossy(&self.pending)
+            );
+            let mut buf = [0; 8192];
+            let n = self.input.read(&mut buf).context("terminal closed")?;
+            ensure!(
+                n > 0,
+                "unexpected EOF waiting for {label}: {:?}",
+                String::from_utf8_lossy(&self.pending)
+            );
+            self.pending.extend_from_slice(&buf[..n]);
+            // Ratatui queries the cursor when switching to an alternate screen.
+            if self.pending.ends_with(b"\x1b[6n") {
+                self.send("\x1b[2;1R")?;
+                self.pending.truncate(self.pending.len() - 4);
+            }
+        }
+    }
+
+    async fn quit(mut self) -> Result<()> {
+        self.expect("! shell")?;
+        self.send("\x04")?;
+        let status = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await??;
+        ensure!(status.success(), "interactive run returned {status}");
+        Ok(())
+    }
+
+    fn send(&mut self, keys: &str) -> Result<()> {
+        self.input.write_all(keys.as_bytes())?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"content":"First proposal"})),
+        reply(json!({"content":"Revised proposal"})),
+        reply(
+            json!({"tool_calls":[{"id":"w","function":{"name":"write","arguments":{"path":"approved.txt","content":"works"}}}]}),
+        ),
+        reply(json!({"content":"Finished implementation"})),
+    ]);
+    let file = root.path().join("approved.txt");
+    let mut terminal = Terminal::launch(root.path(), &base, &["--plan", "make a file"])?;
+    terminal.expect("First proposal")?;
+    terminal.expect("Plan ready")?;
+    terminal.send("keep it small\r")?;
+    terminal.expect("Revised proposal")?;
+    terminal.expect("Plan ready")?;
+    assert!(!file.exists());
+    terminal.send("\r")?;
+    terminal.expect("Create file?")?;
+    terminal.expect("approved.txt")?;
+    assert!(!file.exists());
+    terminal.send("y")?;
+    terminal.expect("Finished implementation")?;
+    assert_eq!(std::fs::read_to_string(file)?, "works");
+    terminal.quit().await?;
+    let requests = provider.join().unwrap();
+    for (i, (_, body)) in requests.iter().enumerate().skip(1) {
+        let writes = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "write");
+        assert_eq!(writes, i >= 3);
+    }
+    let messages = requests[3].1["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], "Revised proposal");
+    assert!(
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Implement")
+    );
+    Ok(())
+}

@@ -2,7 +2,7 @@ use rupi::{http::*, *};
 use serde_json::{Value, json};
 use std::sync::Arc;
 mod fixture;
-use fixture::{server, status_server};
+use fixture::{reply, server, status_server};
 
 fn sse(values: Vec<Value>) -> String {
     values.iter().map(|v| format!("data: {v}\n\n")).collect()
@@ -17,4 +17,5 @@ mod recovery;
 mod research;
 mod sessions;
 mod streaming;
+mod terminal;
 mod validation;
