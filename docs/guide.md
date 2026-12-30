@@ -342,6 +342,7 @@ The live tests use the first model in the Superalloy catalog and disposable proj
 
 - **Swarm** runs separate four- and eight-worker projects. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping model output streams separately.
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
+- **[Fix and review](prompting.md#check-both-outcomes)** gives two persistent swarms the same bug and permissions. One must fix it and keep a regression test. The other must identify the boundary without changing files.
 - **Plan → reviewed with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
 
 For a separate end-to-end check across three CLI launches, run the following. **This test grants the final goal agent sandboxed Bash access** in a disposable project.

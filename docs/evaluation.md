@@ -2,6 +2,8 @@
 
 Start with the [live tests](guide.md#testing). They check file ownership, concurrency, direct messages, review decisions and program behavior on disposable projects. The regular test suite uses deterministic models to exercise cancellation, permissions, worker errors and late board messages.
 
+If a model keeps reviewing instead of implementing, [compare a fix with a review of the same bug](prompting.md#check-both-outcomes). This measures first-edit latency and checks whether the resulting regression test catches the original defect.
+
 ## Check persistent work
 
 `cargo test --locked --test agent persistent::` checks that a progress report leads to more work in the same turn, a persistent swarm still delivers worker reports and a resting lead wakes for new input. The timing tests use a simulated clock. Run `cargo test --locked --bin rupi persistent_swarm` to check how the lead reassigns idle workers and displays the next round.

@@ -1,0 +1,46 @@
+# From review to a tested change
+
+A request to fix a bug and a request to review it can look similar. File permissions alone cannot tell Rupi which outcome the user wants. The [role prompts](../src/agent/prompt.rs) and [delegation tool](../src/agent/toolset.rs) give the lead and each worker a specific next action.
+
+## How the prompts work
+
+1. **Assign a behavior.** For a change, the lead gives workers the expected behavior, separate files, user constraints and a way to check their work. With one worker the lead can own the regression test. For a review, the deliverable is evidence.
+2. **Carry the scope into each assignment.** Workers get their own conversation. A returning worker called `parser-review` can fix a defect in its next assignment. A request for findings only still leaves files alone, even when writes are available.
+3. **Keep the test.** A small standalone program in `$TMPDIR` can reproduce a defect. That directory disappears after the assignment. Put regressions in the project's regular test suite so future runs exercise them.
+4. **Interrupt repeated inspection once.** After eight inspection calls, including Git and shell calls, Rupi can suggest a focused edit, a check of one missing fact or a review answer. Successful delegation restarts the count. A successful project edit or write retires the reminder for that assignment. Temporary files do not count.
+
+Eight calls is a tuning choice. A shell command can already have changed code, so the reminder is conditional. Read-only tools, a queued turn or the final two steps suppress it. Tool permissions and file ownership still apply.
+
+Other agents use different signals. [Cline's Focus Chain](https://cline.bot/blog/how-to-think-about-context-engineering-in-cline) periodically brings the task list back into view. [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/loopDetectionService.ts#L285-L315) detects recurring sequences of tool calls. [Pydantic AI](https://github.com/pydantic/pydantic-ai/blob/main/docs/harness/system-reminders.md) supports reminders triggered by a condition. Repeated identical calls are stronger evidence of a loop, but can miss a long sequence of different reviews.
+
+## Check both outcomes
+
+Run `cargo test --locked --test agent focus::` for deterministic checks of what reaches the model. To try a local model, follow the [live test setup](guide.md#testing) and run
+
+```sh
+cargo test --locked --test live superalloy_swarm_change_and_review -- --ignored --nocapture --test-threads 1
+```
+
+Both cases start with fresh copies of the same C++ bug, two workers, file writes enabled and shell access disabled for the model. Each uses persistent swarm mode with a stopping condition, a 12-step limit and a five-minute timeout.
+
+- The fix must change the implementation and the existing test. The harness compiles the test against both versions. It must fail before the fix and pass afterwards. A separate program checks three inputs around the boundary.
+- The review must name the boundary and leave both files unchanged. The harness also checks for extra files and successful project writes. Read the answer to judge the explanation.
+
+Compare the time and tool calls to the first successful project edit with total time, total calls and both outcomes. Run both revisions with the same model, effort and server load. Include failed runs. A fast first edit can still be wrong.
+
+## Research behind these choices
+
+| Source | What informed Rupi |
+| --- | --- |
+| [Mistral NemoChonk Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview#usage-guidelines) | Give the lead a short example of splitting a concrete change. |
+| [Meta Muse Glimmer](https://dev.meta.ai/docs/muse-glimmer/prompting) | Put the objective and completion criteria early. Keep tool details in the schemas. |
+| [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next#agentic-coding) and [Qwen function calling](https://qwen.readthedocs.io/en/latest/framework/function_call.html) | Describe the assignment inside the tool parameter the lead fills in. |
+| [Qwen Code](https://github.com/QwenLM/qwen-code/blob/main/packages/core/src/core/prompts.ts#L382-L396) | Start implementing once enough is known. Repeat passing checks when something has changed or a risk remains. |
+| [Pi prompts](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/system-prompt.ts#L94-L125) and [agent loop](https://github.com/earendil-works/pi/blob/v1.10.0/packages/agent/src/agent-loop.ts#L274-L305) | Match guidance to available tools. Pi supports follow-ups without requiring every turn to edit a file. |
+| [Mistral Vibe](https://github.com/mistralai/mistral-vibe/blob/main/vibe/core/prompts/cli.md#L56-L74) | Verify observable behavior and report what remains untested. |
+| [Mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/config/mini.yaml#L4-L16) | Reproduce the defect, change the code and rerun the reproduction. |
+| [Anthropic on long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) | Pick one improvement at a time with evidence of completion. |
+| [Fan et al., Table 6](https://arxiv.org/html/2609.20804v1#S4) | Plans and reminders reduced runs without edits on Nemotron-3 30B at a cost. Measure overhead too. |
+| [PAUSE, Figure 1](https://arxiv.org/html/2610.29870v1) | A Qwen3-Coder experiment saw substantial shell activity before editing. Include shell calls when measuring inspection. |
+
+These sources motivate experiments. The two studies used different models from the local NemoChonk and Muse Glimmer builds. Results can also change with the serving template and quantization.

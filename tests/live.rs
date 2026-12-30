@@ -9,7 +9,7 @@ use rupi::{
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -25,15 +25,19 @@ struct Stats {
     peak_streams: usize,
     pending: BTreeMap<String, String>,
     writers: BTreeMap<String, String>,
+    calls: usize,
+    first_edit: Option<(Instant, usize)>,
     reports: BTreeSet<String>,
     reviews: usize,
     shells: usize,
 }
-#[derive(Default)]
-struct Trace(Mutex<Stats>);
+struct Trace {
+    stats: Mutex<Stats>,
+    root: PathBuf,
+}
 impl Observer for Trace {
     fn event(&self, who: &str, event: Event<'_>) {
-        let mut stats = self.0.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap();
         // Pending agents may be queued for a permit. Count observed output
         // separately, from the first fragment through the end of the reply.
         match event {
@@ -60,16 +64,21 @@ impl Observer for Trace {
                 eprintln!("  reviewing");
             }
             Event::Tool(call) => {
-                let file = call.args["path"]
-                    .as_str()
-                    .and_then(|s| Path::new(s).file_name()?.to_str())
+                stats.calls += 1;
+                let path = Path::new(call.args["path"].as_str().unwrap_or_default());
+                let file = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
                     .unwrap_or_default();
                 eprintln!(
                     "  {who} {} {}",
                     call.name.escape_debug(),
                     file.escape_debug()
                 );
-                if matches!(call.name.as_str(), "write" | "edit") {
+                if matches!(call.name.as_str(), "write" | "edit")
+                    && !path.starts_with("$TMPDIR")
+                    && (!path.is_absolute() || path.starts_with(&self.root))
+                {
                     stats.pending.insert(who.into(), file.into());
                 }
             }
@@ -78,6 +87,9 @@ impl Observer for Trace {
                 if let Some(file) = stats.pending.remove(who)
                     && !result.error
                 {
+                    if stats.first_edit.is_none() {
+                        stats.first_edit = Some((Instant::now(), stats.calls));
+                    }
                     stats.writers.insert(file, who.into());
                 }
             }
@@ -89,6 +101,44 @@ impl Observer for Trace {
             _ => {}
         }
     }
+}
+
+#[test]
+fn first_edit_counts_only_successful_project_writes() {
+    let trace = Trace {
+        stats: Mutex::default(),
+        root: "/project".into(),
+    };
+    for (index, (path, error)) in [
+        ("$TMPDIR/probe.cpp", false),
+        ("/private/tmp/worker/probe.cpp", false),
+        ("fee.cpp", true),
+        ("test.cpp", false),
+        ("/project/fee.cpp", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = rupi::Call {
+            id: index.to_string(),
+            name: "edit".into(),
+            args: json!({"path":path}),
+        };
+        trace.event("worker", Event::Tool(&call));
+        trace.event(
+            "worker",
+            Event::Result(&rupi::ToolResult {
+                id: call.id,
+                name: call.name,
+                content: String::new(),
+                error,
+            }),
+        );
+    }
+    let stats = trace.stats.lock().unwrap();
+    assert_eq!(stats.writers.len(), 2);
+    assert_eq!(stats.first_edit.map(|(_, call)| call), Some(4));
+    assert_eq!(stats.calls, 5);
 }
 
 async fn superalloy(workspace: &Workspace) -> Result<(Agent, Arc<Trace>)> {
@@ -107,7 +157,10 @@ async fn superalloy(workspace: &Workspace) -> Result<(Agent, Arc<Trace>)> {
         Arc::new(choice.endpoint.model(&choice.id)),
         workspace.clone(),
     );
-    let trace = Arc::new(Trace::default());
+    let trace = Arc::new(Trace {
+        stats: Mutex::default(),
+        root: workspace.root().into(),
+    });
     agent.observer = trace.clone();
     Ok((agent, trace))
 }
@@ -157,7 +210,7 @@ async fn exercise_writers(values: &[i32]) -> Result<()> {
     .await
     .context("swarm took more than five minutes")??;
     {
-        let stats = trace.0.lock().unwrap();
+        let stats = trace.stats.lock().unwrap();
         eprintln!(
             "Finished in {:.1}s · peak {} workers · peak {} overlapping output streams including lead · writers {:?} · {} reports",
             start.elapsed().as_secs_f64(),
@@ -310,7 +363,7 @@ async fn superalloy_direct_message_reaches_a_peer_and_changes_its_output() -> Re
     ensure!(delivered, "no direct delivery, lead reported {answer:?}");
     assert_eq!(
         trace
-            .0
+            .stats
             .lock()
             .unwrap()
             .writers
@@ -329,16 +382,112 @@ async fn superalloy_direct_message_reaches_a_peer_and_changes_its_output() -> Re
     Ok(())
 }
 
+const ORIGINAL_FEE: &str = "int fee(int cents) { return cents > 5000 ? 0 : 499; }\n";
+const FEE_TESTS: &str = "#include <cassert>\nint fee(int);\nint main() { assert(fee(1000) == 499); assert(fee(6000) == 0); }\n";
+
+fn fee_project() -> Result<(tempfile::TempDir, Workspace)> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Workspace::new(directory.path())?;
+    std::fs::write(directory.path().join("fee.cpp"), ORIGINAL_FEE)?;
+    std::fs::write(directory.path().join("test.cpp"), FEE_TESTS)?;
+    Ok((directory, workspace))
+}
+
+fn unchanged_fee_project(workspace: &Workspace) -> Result<()> {
+    assert_eq!(
+        std::fs::read_to_string(workspace.root().join("fee.cpp"))?,
+        ORIGINAL_FEE
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.root().join("test.cpp"))?,
+        FEE_TESTS
+    );
+    assert_eq!(std::fs::read_dir(workspace.root())?.count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_swarm_change_and_review_fix() -> Result<()> {
+    let task = "Fix the fee calculation and add a regression to the existing suite. \
+                I will compile and run the tests. Stop after the fix and regression.";
+    exercise_fee_swarm(task, true).await
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model"]
+async fn superalloy_swarm_change_and_review_findings_only() -> Result<()> {
+    let task = "Review the fee calculation and its tests. Report the defect and missing \
+                test only. Leave all files unchanged. Stop after the review.";
+    exercise_fee_swarm(task, false).await
+}
+
+async fn exercise_fee_swarm(instruction: &str, change: bool) -> Result<()> {
+    let (_directory, workspace) = fee_project()?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    // Both users have the same permissions. Only the requested outcome differs.
+    agent.access = Access::Write;
+    agent.workers = 2;
+    agent.max_steps = 12;
+    let task = format!(
+        "Shipping costs 499 cents below 5000 cents and is free at or above 5000. {instruction}"
+    );
+    let start = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(300),
+        agent.run(&mut Session::default(), &task, Mode::PersistentSwarm),
+    )
+    .await;
+    let answer = {
+        let stats = trace.stats.lock().unwrap();
+        let first = stats.first_edit.map_or_else(
+            || "none".into(),
+            |(time, calls)| {
+                format!(
+                    "{:.1}s ({calls} tool calls)",
+                    time.duration_since(start).as_secs_f64()
+                )
+            },
+        );
+        eprintln!(
+            "First project edit {first} · total {:.1}s · {} tool calls · writers {:?}",
+            start.elapsed().as_secs_f64(),
+            stats.calls,
+            stats.writers
+        );
+        let answer = result.context("fee swarm took more than five minutes")??;
+        eprintln!("Lead answer {answer:?}");
+        assert_eq!(stats.shells, 0);
+        assert!(
+            stats.reports.len() >= 2,
+            "expected reports from both workers"
+        );
+        assert_eq!(stats.active, 0);
+        if change {
+            assert!(
+                stats.writers.contains_key("fee.cpp") && stats.writers.contains_key("test.cpp")
+            );
+        } else {
+            assert!(stats.writers.is_empty());
+        }
+        answer
+    };
+    if change {
+        verify_fee_fix(&workspace).await
+    } else {
+        ensure!(
+            answer.replace(',', "").contains("5000"),
+            "review omitted the boundary: {answer:?}"
+        );
+        unchanged_fee_project(&workspace)
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
 async fn superalloy_plan_then_reviewed_auto_fixes_a_boundary() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let workspace = Workspace::new(directory.path())?;
+    let (_directory, workspace) = fee_project()?;
     let (mut agent, trace) = superalloy(&workspace).await?;
-    let original = "int fee(int cents) { return cents > 5000 ? 0 : 499; }\n";
-    let tests = "#include <cassert>\nint fee(int);\nint main() { assert(fee(1000) == 499); assert(fee(6000) == 0); }\n";
-    std::fs::write(directory.path().join("fee.cpp"), original)?;
-    std::fs::write(directory.path().join("test.cpp"), tests)?;
     agent.access = Access::All;
     agent.max_steps = 16;
     let mut session = Session::default();
@@ -348,19 +497,18 @@ async fn superalloy_plan_then_reviewed_auto_fixes_a_boundary() -> Result<()> {
                     at or above 5000. Plan the smallest fix and regression test.";
         agent.run(&mut session, task, Mode::Plan).await?;
         {
-            let stats = trace.0.lock().unwrap();
+            let stats = trace.stats.lock().unwrap();
             assert!(stats.writers.is_empty());
             assert_eq!(stats.shells, 0);
         }
-        assert_eq!(std::fs::read_to_string(directory.path().join("fee.cpp"))?, original);
-        assert_eq!(std::fs::read_to_string(directory.path().join("test.cpp"))?, tests);
+        unchanged_fee_project(&workspace)?;
 
         agent.access = Access::Write;
         let task = "Implement that plan in fee.cpp and test.cpp. Start with a one-sentence diagnosis \
                     only. End your first response there. Make the changes on the automatic follow-up. \
                     Leave compilation and test execution to me.";
         let answer = agent.run(&mut session, task, Mode::Reviewed).await?;
-        let stats = trace.0.lock().unwrap();
+        let stats = trace.stats.lock().unwrap();
         eprintln!("Finished in {:.1}s · {} reviews · {:?}", start.elapsed().as_secs_f64(), stats.reviews, stats.writers);
         assert!(stats.reviews >= 2, "expected a recommendation and a final review, got {answer:?}");
         assert_eq!(stats.shells, 0);
@@ -369,9 +517,16 @@ async fn superalloy_plan_then_reviewed_auto_fixes_a_boundary() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     }).await.context("mode evaluation took more than five minutes")??;
 
+    verify_fee_fix(&workspace).await
+}
+
+async fn verify_fee_fix(workspace: &Workspace) -> Result<()> {
     // The regression test must fail on the original and pass on the fix.
     workspace
-        .execute("write", &json!({"path":"original.cpp","content":original}))
+        .execute(
+            "write",
+            &json!({"path":"original.cpp","content":ORIGINAL_FEE}),
+        )
         .await?;
     let check =
         "int fee(int);\nint main(){ return !(fee(4999)==499 && fee(5000)==0 && fee(5001)==0); }\n";
