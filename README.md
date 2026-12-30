@@ -271,6 +271,10 @@ The coding tools use Pi-style `read`, `bash`, `edit`, `write`, `grep`, `find` an
 
 ## Testing
 
+For a focused red–green cycle, see the [test-driven development guide](docs/testing.md). It maps behaviors to test commands and shows how to drive a real agent turn with an in-memory model.
+
+Run the full local checks across the CLI, SDK and coding features.
+
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

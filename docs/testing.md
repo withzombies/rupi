@@ -1,0 +1,37 @@
+# Test-driven development in Rupi
+
+Start with a behavior a user, tool, or caller can observe. Run the smallest test that demonstrates the bug and check the failure message. Make that test pass, simplify the implementation, and rerun the relevant integration scenario. Commit the test with its change.
+
+For a refactor, capture the behavior that must stay the same before moving code. A passing characterization test is useful here. When a regression involves two systems, keep one test that crosses their boundary.
+
+## Choose a test
+
+Run these filters from the repository root. They use no live model or provider credentials.
+
+| Question | Focused command | Where to add a case |
+| --- | --- | --- |
+| Does a correction pause the right turns? | `cargo test --locked --bin rupi queue::schedule` | [Scheduling](../src/ui/queue/schedule.rs) |
+| What does the agent actually see after Enter and Tab? | `cargo test --locked --bin rupi enter_and_tab_run` | [Keyboard and journal](../src/ui/queue/tests.rs) |
+| Can a malformed answer consume the final step? | `cargo test --locked --lib agent::recovery` | [Recovery](../src/agent/recovery.rs) |
+| What survives a rejected context? | `cargo test --locked overflow` | [Reduced context](../src/agent/overflow.rs) and [HTTP replay](../tests/http/recovery.rs) |
+| Should a provider request retry? | `cargo test --locked --lib http::retry` | [Backoff and hints](../src/http/retry.rs) |
+| Can a worker write after a denial? | `cargo test --locked --test agent approvals` | [Approvals](../tests/agent/approvals.rs) |
+| Which queue and messages survive restart? | `cargo test --locked --bin rupi sessions::` | [Replay](../src/sessions/replay.rs) and [journal I/O](../src/sessions.rs) |
+| Which failures affect the exit code? | `cargo test --locked --bin rupi outcomes::` | [CLI outcomes](../src/outcomes.rs) |
+| How are multiple replacements applied? | `cargo test --locked --lib tools::edit` | [Edit planning](../src/tools/edit.rs) |
+| Does a changed timeout count from now? | `cargo test --locked --lib changing_a_deadline` | [Shell controls](../src/tools/shell.rs) |
+
+Use `cargo test --locked --test agent -- --list` or `cargo test --locked --test http -- --list` to browse scenarios. Cargo accepts a substring of the full test name. Check the number of tests run after changing a filter.
+
+## Example — a correction during inference
+
+The [interactive fixture](../src/ui/testing.rs) keeps the actual key handler, agent loop, and event channel. A test controls the provider reply.
+
+1. Build a UI with `testing::ui_with_model()`, point the workspace and journal at separate temporary directories, and install `testing::script(&mut ui)`.
+2. Submit the first prompt and await `model.next(&mut ui)`. The request is now pending. Send real key events while holding the reply.
+3. Answer that request. Check the user messages on the next request, including which queued prompts are still absent.
+4. Finish the script and reload the journal. Assert the number of saved turns and their answers. Wrap the scenario in a timeout so a lost event gives a bounded failure.
+
+Use a paused Tokio clock for elapsed-time decisions. Keep process supervision tests on real shells in temporary workspaces. For request encoding and stream handling, the [HTTP fixture](../tests/http/main.rs) records the actual headers and JSON received over loopback.
+
+Before merging, run the [feature matrix](../README.md#testing). Live provider checks are optional and documented separately in [model evaluation](evaluation.md).
