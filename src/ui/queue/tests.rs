@@ -167,6 +167,11 @@ async fn stop_pauses_until_explicit_resume_or_recall() {
     }
     key(&mut ui, K::Esc, Mod::NONE);
     assert!(ui.queue.paused && !ui.busy());
+    let paused = testing::render(&mut ui, 80, 6);
+    assert!(
+        paused.contains("2 paused · first") && paused.contains("resume"),
+        "{paused}"
+    );
     ui.edit = editor("draft");
     key(&mut ui, K::Up, Mod::ALT);
     assert_eq!(ui.edit.lines(), ["draft"]);
@@ -213,6 +218,7 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
     assert!(reply.try_recv().is_err());
     assert!(ui.queue.items.is_empty());
     key(&mut ui, K::F(2), Mod::NONE);
+    assert!(testing::render(&mut ui, 80, 6).contains("F2 question"));
     ui.edit = editor("after approval");
     key(&mut ui, K::Tab, Mod::NONE);
     assert!(ui.panel == Panel::Question);
@@ -276,6 +282,9 @@ async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()
     key(&mut ui, K::Enter, Mod::NONE);
     ui.edit = editor("later");
     key(&mut ui, K::Tab, Mod::NONE);
+    let frame = testing::render(&mut ui, 80, 6);
+    assert!(frame.contains("1 before next step · correction"), "{frame}");
+    assert!(frame.contains("1 queued after answer · later"), "{frame}");
     first.answer("initial answer");
     let second = model.next(&mut ui).await;
     assert_eq!(second.users, ["original", "correction"]);

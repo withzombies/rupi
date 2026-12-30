@@ -296,8 +296,10 @@ async fn kill_before_background_task_first_poll() -> Result<()> {
     let dir = tempfile::tempdir()?;
     ui.settings.workspace = Workspace::new(dir.path())?;
     ui.adjust_bash("/bg", "touch unwanted")?;
+    assert!(testing::render(&mut ui, 80, 6).contains("1 bg · /jobs"));
     ui.adjust_bash("/kill", "#1")?;
     testing::wait_for_jobs(&ui).await?;
+    assert!(!testing::render(&mut ui, 80, 6).contains("1 bg"));
     assert!(!dir.path().join("unwanted").exists());
     assert!(ui.session.jobs.status("#1")?.contains("stopped"));
     assert_eq!(ui.session.jobs.notifications().len(), 1);

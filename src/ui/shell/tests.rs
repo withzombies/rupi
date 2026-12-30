@@ -110,6 +110,7 @@ async fn queued_turn_owns_its_shell_results_and_recall_keeps_them_in_order() {
     assert_eq!(ui.staged.len(), 1);
     ui.recall_queued();
     assert_eq!(ui.edit.lines(), ["explain"]);
+    assert!(render(&mut ui, 80, 6).contains("2 commands staged"));
     let results = std::mem::take(&mut ui.staged).resolve().await;
     assert_eq!(results.len(), 2);
     assert!(results[0].ends_with("first"));
