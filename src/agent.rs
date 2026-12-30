@@ -871,6 +871,11 @@ impl Agent {
                 } else {
                     None
                 };
+                if name == "bash" && !call.is_background_shell() {
+                    self.observer
+                        .shell_boundary(run.who, call, ShellPhase::Before)
+                        .await;
+                }
                 if run.lead() && matches!(name, "bash" | "write" | "edit") {
                     ensure!(
                         !run.board.has_steering(),
@@ -885,13 +890,20 @@ impl Agent {
                     ));
                 }
                 let claim = run.claim(files, call)?;
+                let mut launched = false;
                 let mut log = None;
                 let result = files
                     .execute_checked(name, a, preview, |control| {
+                        launched = true;
                         log = run.board.jobs.capture(&control);
                         self.observer.event(run.who, Event::Shell(control))
                     })
                     .await;
+                if launched {
+                    self.observer
+                        .shell_boundary(run.who, call, ShellPhase::After)
+                        .await;
+                }
                 let result = if let Some(id) = log {
                     result
                         .map(|s| format!("[shell_log {id}]\n{s}"))

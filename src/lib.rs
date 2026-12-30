@@ -245,11 +245,25 @@ pub enum Event<'a> {
     Stop(&'a str),
     Error(&'a str),
 }
+/// Boundaries of an authorized foreground Bash call. A cancellation or
+/// launch failure can leave a Before without a corresponding After.
+#[cfg(feature = "coding")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellPhase {
+    Before,
+    After,
+}
+
 #[async_trait::async_trait]
 pub trait Observer: Send + Sync {
     /// Called once per coding turn, before the first model request.
     #[cfg(feature = "coding")]
     fn lead_input(&self, _input: LeadInput) {}
+    /// Observe the workspace before launch and after process exit, without
+    /// changing the command, its output, or its exit status.
+    #[cfg(feature = "coding")]
+    async fn shell_boundary(&self, _agent: &str, _call: &Call, _phase: ShellPhase) {}
+
     fn event(&self, _agent: &str, _event: Event<'_>) {}
     fn can_ask(&self) -> bool {
         false

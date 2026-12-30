@@ -181,3 +181,68 @@ async fn a_new_shell_draft_always_shows_where_its_output_will_go() -> Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_shell_reports_observed_paths_before_the_turn_finishes_and_after_interruption()
+-> Result<()> {
+    let (_temp, mut ui, mut model) = testing::project()?;
+    ui.settings.access = Access::All;
+    ui.settings.workspace.set_shell_sandbox(false);
+    let root = ui.settings.workspace.root();
+    std::fs::write(root.join("existing"), "already dirty")?;
+    std::fs::write(root.join("gone"), "previous contents")?;
+    std::fs::write(root.join(".gitignore"), "*.tmp\n")?;
+    ui.submit("generate and check");
+    let script = "printf 'new contents' >existing; rm gone; mkdir src; printf body >src/generated; touch scratch.tmp; exit 4";
+    model
+        .next(&mut ui)
+        .await
+        .call("bash", serde_json::json!({"command":script}));
+    let check = model.next(&mut ui).await;
+    assert!(check.results[0].error);
+    assert!(!check.results[0].content.contains("concurrent edits"));
+    ui.tick().await;
+    let visible = testing::shown(&ui);
+    let saved = ui.journal.as_ref().unwrap().load("latest")?;
+    let actions = &saved.turns[0].actions;
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].contains("exit 4"), "{actions:?}");
+    for line in [&visible, &actions[0]] {
+        for part in [
+            "Modified existing",
+            "Deleted gone",
+            "Added src/generated",
+            "concurrent edits",
+        ] {
+            assert!(line.contains(part), "missing {part:?} in {line}");
+        }
+        assert!(!line.contains("Added scratch.tmp") && !line.contains("previous contents"));
+    }
+    ui.cancel();
+    let restored = ui.journal.as_ref().unwrap().load("latest")?;
+    assert_eq!(restored.turns[0].actions, *actions);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shell_recap_is_visible_without_a_journal_and_excludes_user_commands() -> Result<()> {
+    let (_temp, mut ui, mut model) = testing::project()?;
+    ui.journal = None;
+    ui.settings.access = Access::All;
+    ui.settings.workspace.set_shell_sandbox(false);
+    enter(&mut ui, "!!touch private");
+    finish(&mut ui).await;
+    ui.submit("write one file");
+    model
+        .next(&mut ui)
+        .await
+        .call("bash", serde_json::json!({"command":"touch public"}));
+    let check = model.next(&mut ui).await;
+    assert!(!check.results[0].error);
+    check.answer("done");
+    model.finish(&mut ui, "done").await;
+    let visible = testing::shown(&ui);
+    assert!(visible.contains("Added public"), "{visible}");
+    assert!(!visible.contains("Added private"));
+    Ok(())
+}

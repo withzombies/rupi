@@ -54,7 +54,13 @@ impl Model for VerboseModel {
     }
 }
 
+#[async_trait::async_trait]
 impl Observer for Print {
+    async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
+        self.recorder
+            .shell_boundary(who, call, phase, &self.progress.root)
+            .await;
+    }
     fn event(&self, who: &str, event: Event<'_>) {
         if let Event::Tool(call) = &event
             && self.json
@@ -70,8 +76,10 @@ impl Observer for Print {
                 );
             }
         }
-        if let Err(e) = self.recorder.observe(who, &event) {
-            eprintln!("Session write failed: {e:#}")
+        match self.recorder.observe(who, &event) {
+            Ok(Some(paths)) if self.progress.verbose => eprintln!("  · {} · {paths}", clean(who)),
+            Err(e) => eprintln!("Session write failed: {e:#}"),
+            _ => {}
         }
         if let Some(text) = self.progress.render(who, &event) {
             eprint!("{text}");

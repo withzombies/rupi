@@ -110,7 +110,7 @@ fn only_background_launches_show_success_details_and_failure_labels_follow_the_m
         };
         u.update(
             name.into(),
-            Update::Result(ToolResult::from_call(&call, result)),
+            Update::Result(ToolResult::from_call(&call, result), None),
         );
         assert_eq!(
             u.pending

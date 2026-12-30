@@ -161,13 +161,19 @@ impl Ui {
                     self.pending.push(line);
                 }
             }
-            Update::Result(result) => {
+            Update::Result(result, recap) => {
                 let actor = (!lead || mode == Mode::Swarm).then_some(who.as_str());
                 if result.error {
                     self.last_error = clean(&result.content);
                 }
-                self.pending
-                    .extend(member.or_default().tool_result(&result, actor));
+                let m = member.or_default();
+                self.pending.extend(m.tool_result(&result, actor));
+                if let Some(paths) = recap {
+                    let prefix = actor.map(|name| format!("{name} · ")).unwrap_or_default();
+                    let line = Line::from(format!("    {prefix}{paths}")).fg(MUTED);
+                    m.transcript.push(line.clone());
+                    self.pending.push(line);
+                }
             }
             Update::Start(task) => {
                 if mode == Mode::Swarm {

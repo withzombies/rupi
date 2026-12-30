@@ -1,6 +1,5 @@
 mod board;
 mod bridge;
-mod changes;
 mod clipboard;
 mod commands;
 mod completion;

@@ -60,6 +60,7 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         json!({"data":[{"id":"mock"}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"sample","content":"ok"}}}]}}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"edit","arguments":{"path":"sample","oldText":"ok","newText":"private source"}}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"c","function":{"name":"bash","arguments":{"command":"cp sample generated"}}}]}}]}).to_string(),
         json!({"error":"server stopped"}).to_string(),
         json!({"data":[{"id":"mock"}]}).to_string(),
         json!({"choices":[{"message":{"content":"Review the existing file."}}]}).to_string(),
@@ -76,11 +77,14 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         "--base-url",
         &url,
         "--access",
-        "auto",
+        "yolo",
+        "--verbose",
         "-p",
         "create sample",
     ]);
     assert!(!out.status.success());
+    let diagnostics = String::from_utf8(out.stderr).unwrap();
+    assert!(diagnostics.contains("Added generated"), "{diagnostics}");
     let file = env.path().join("sample");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "private source");
     std::fs::write(&file, "subsequent user edit").unwrap();
@@ -90,6 +94,8 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         text.contains("[interrupted]")
             && text.contains("write")
             && text.contains("sample")
+            && text.contains("Added generated")
+            && text.contains("concurrent edits")
             && text.contains("Wrote 2 bytes")
             && text.contains("Wrote 14 bytes")
             && !text.contains("private source"),
@@ -106,6 +112,7 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
     let serialized = serde_json::to_string(messages).unwrap();
     assert!(serialized.contains("create sample") && serialized.contains("interrupted"));
     assert!(serialized.contains("Wrote 2 bytes") && serialized.contains("Wrote 14 bytes"));
+    assert!(serialized.contains("Added generated"));
     assert!(!serialized.contains("private source"));
     assert!(
         messages

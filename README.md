@@ -77,6 +77,8 @@ The default budget is 48 model steps per agent. Set `--max-steps` for longer tas
 
 ### Inspect and review changes
 
+After an agent's foreground Bash command, Rupi shows up to six changed paths in the terminal and saves the recap with the action, even if the command failed. Use `--verbose` in print mode or with `--show-session` to see these recaps. Rupi compares file metadata before and after the command. Concurrent edits and timestamp-only changes can appear. Ignored files, symlinks, changes outside the workspace and paths missed by a partial scan are excluded. Background jobs and commands you enter with `!` or `!!` have no recap of their own.
+
 Use `/changes` after a completed, non-plan interactive turn. The diff compares workspace text before and after the turn, including untracked files and shell edits. Concurrent changes can be included. A stopped turn has no final snapshot. Results are in memory and capped at 50,000 bytes. Snapshots skip ignored files, symlinks and Git metadata, and cover up to 10,000 files, 1 MiB each and 24 MiB of text overall.
 
 `/review` sends the captured diff to the selected model in read-only plan mode. Add a focus such as `/review check for blocking I/O`. Inspect the diff before sharing it, especially when another program is editing files. The review leaves the captured diff available.

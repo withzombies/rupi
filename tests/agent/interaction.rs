@@ -276,3 +276,42 @@ async fn a_correction_sent_with_a_failing_review_takes_priority_without_a_queue(
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn steering_during_shell_observation_still_prevents_launch() -> Result<()> {
+    struct Pause(MidTurn);
+    #[async_trait::async_trait]
+    impl Observer for Pause {
+        fn lead_input(&self, input: LeadInput) {
+            self.0.lead_input(input);
+        }
+        async fn shell_boundary(&self, who: &str, _: &Call, phase: ShellPhase) {
+            assert_eq!(who, "lead");
+            assert_eq!(phase, ShellPhase::Before);
+            self.0.send("wait").unwrap();
+        }
+    }
+    #[async_trait::async_trait]
+    impl Model for Pause {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.messages.len() == 1 {
+                return Ok(call("bash", json!({"command":"touch forbidden"})));
+            }
+            assert!(matches!(r.messages.last(),Some(Message::User(s)) if s=="wait"));
+            assert!(r.messages.iter().any(|m| matches!(m,Message::Results(v) if v[0].error && v[0].content.contains("Skipped"))));
+            Ok(say("waiting"))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let pauses = Arc::new(Pause(MidTurn::default()));
+    a.access = Access::All;
+    a.model = pauses.clone();
+    a.observer = pauses;
+    assert_eq!(
+        a.run(&mut Session::default(), "create", Mode::Chat).await?,
+        "waiting"
+    );
+    assert!(!dir.path().join("forbidden").exists());
+    Ok(())
+}

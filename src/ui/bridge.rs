@@ -11,7 +11,7 @@ pub(super) enum Update {
     Text(String, bool, Instant),
     Preparing(String, usize, usize, Instant),
     Tool(Call),
-    Result(ToolResult),
+    Result(ToolResult, Option<String>),
     Start(String),
     WorkerFailed(String),
     Done,
@@ -51,13 +51,20 @@ impl Observer for Bridge {
     fn lead_input(&self, input: LeadInput) {
         let _ = self.0.send(("lead".into(), Update::Lead(input)));
     }
+    async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
+        self.2.shell_boundary(who, call, phase, &self.1).await;
+    }
     fn event(&self, who: &str, event: Event<'_>) {
-        if let Err(e) = self.2.observe(who, &event) {
-            let _ = self.0.send((
-                who.into(),
-                Update::Note(format!("Session write failed: {e:#}")),
-            ));
-        }
+        let recap = match self.2.observe(who, &event) {
+            Ok(summary) => summary,
+            Err(e) => {
+                let _ = self.0.send((
+                    who.into(),
+                    Update::Note(format!("Session write failed: {e:#}")),
+                ));
+                None
+            }
+        };
         let u = match event {
             Event::Shell(control) => Update::Shell(control),
             Event::Swarm(input) => Update::Swarm(input),
@@ -67,7 +74,7 @@ impl Observer for Bridge {
             Event::Plan(t) => Update::Plan(t.to_vec()),
             Event::Preparing(p) => Update::preparing(short(p.name, 48), p.bytes, p.added),
             Event::Tool(c) => Update::Tool(c.clone()),
-            Event::Result(t) => Update::Result(t.clone()),
+            Event::Result(t) => Update::Result(t.clone(), recap),
             Event::Post(p) => Update::Post(p.clone()),
             Event::Start(task) => Update::Start(clean(task)),
             Event::WorkerFailed(reason) => Update::WorkerFailed(clean(reason)),

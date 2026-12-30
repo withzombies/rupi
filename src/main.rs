@@ -14,6 +14,7 @@ use std::{
 };
 mod activity;
 mod attachments;
+mod changes;
 mod outcomes;
 mod print;
 use outcomes::Outcomes;
