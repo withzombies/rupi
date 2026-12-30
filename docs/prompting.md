@@ -4,7 +4,7 @@ A request to fix a bug and a request to review it can look similar. File permiss
 
 ## How the prompts work
 
-1. **Assign a behavior.** For a change, the lead gives workers the expected behavior, separate files, user constraints and a way to check their work. With one worker the lead can own the regression test. For a review, the deliverable is evidence.
+1. **Assign a behavior.** The instruction after inspection asks the lead to assign an implementation owner for a build, fix or improvement. Give workers the expected behavior, separate files, user constraints and a way to check their work. With one worker the lead can own the regression test. Workers run focused checks and leave the full suite to the lead unless assigned. For a review, the deliverable is evidence.
 2. **Carry the scope into each assignment.** Workers get their own conversation. A returning worker called `parser-review` can fix a defect in its next assignment. A request for findings only still leaves files alone, even when writes are available.
 3. **Keep the test.** A small standalone program in `$TMPDIR` can reproduce a defect. That directory disappears after the assignment. Put regressions in the project's regular test suite so future runs exercise them.
 4. **Interrupt repeated inspection once.** After eight inspection calls, including Git and shell calls, Rupi can suggest a focused edit, a check of one missing fact or a review answer. Successful delegation restarts the count. A successful project edit or write retires the reminder for that assignment. Temporary files do not count. The reminder appears in one model request and stays out of the saved conversation, including when the worker is reassigned.

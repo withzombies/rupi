@@ -40,6 +40,11 @@ async fn keep_regression_tests_in_the_project_and_scratch_probes_temporary() -> 
             );
         } else {
             assert!(r.system.contains("assigned files"), "{}", r.system);
+            assert!(
+                r.system.contains("focused checks") && r.system.contains("full suite"),
+                "{}",
+                r.system
+            );
         }
         Ok(say("checked"))
     });
@@ -113,9 +118,11 @@ async fn a_probe_and_a_failed_edit_leave_the_first_project_change_pending() -> R
 async fn launch_gives_writers_an_example_and_respects_read_only_assignments() -> Result<()> {
     for access in [Access::Write, Access::Read] {
         let root = tempfile::tempdir()?;
+        let file = root.path().join("service.cpp");
+        std::fs::write(&file, "before")?;
         let mut a = agent(&root);
         a.workers = 2;
-        a.max_steps = 2;
+        a.max_steps = 3;
         a.access = access;
         a.model = respond(move |r| {
             let writable = access == Access::Write;
@@ -133,7 +140,27 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             if r.tools.is_empty() {
                 return Ok(say("done"));
             }
+            if r.tools.iter().any(|t| t.name == "read") {
+                return Ok(call("read", json!({"path":"service.cpp"})));
+            }
             assert_eq!(r.tools[0].name, "subagent");
+            let Some(Message::User(launch)) = r.messages.last() else {
+                panic!("expected a launch instruction after inspection")
+            };
+            assert!(launch.contains("subagent"), "{launch}");
+            if writable {
+                assert!(
+                    launch.contains("build")
+                        && launch.contains("implement")
+                        && launch.contains("review-only"),
+                    "{launch}"
+                );
+            } else {
+                assert!(
+                    launch.contains("findings") && !launch.contains("implement"),
+                    "{launch}"
+                );
+            }
             let task = &r.tools[0].schema["properties"]["tasks"]["items"]["properties"]["task"];
             let hint = task["description"].as_str().unwrap_or_default();
             assert!(
@@ -173,7 +200,8 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             Mode::PersistentSwarm,
         )
         .await?;
-        assert_eq!(std::fs::read_dir(root.path())?.count(), 0);
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        assert_eq!(std::fs::read_to_string(file)?, "before");
     }
     Ok(())
 }

@@ -29,7 +29,6 @@ use std::{
     time::Duration,
 };
 pub use swarm::{LeadInbox, LeadInput, SwarmInput};
-const LAUNCH: &str = "[rupi] Inspection is over. The subagent tool is available now. Call it once with short, independent named tasks.";
 const LEAD_BOARD_WAIT: u64 = 120;
 
 /// A review, final report or persistent request failed after work finished.
@@ -594,7 +593,7 @@ impl Agent {
                                 "Inspection hit the output limit. Moving to worker assignment.",
                             ),
                         );
-                        history.push(Message::User(LAUNCH.into()));
+                        history.push(Message::User(self.launch_hint().into()));
                         continue;
                     }
                 };
@@ -620,7 +619,7 @@ impl Agent {
                 if stage.launching() && reply.calls.is_empty() {
                     let next = if stage == Stage::Inspect {
                         stage = Stage::Assign;
-                        LAUNCH
+                        self.launch_hint()
                     } else {
                         "[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs."
                     };
@@ -718,7 +717,7 @@ impl Agent {
                     self.observer.event(who, Event::Tool(call));
                     let outcome = if !step.allows(&call.name) {
                         Err(anyhow::anyhow!(if stage.launching() {
-                            LAUNCH
+                            self.launch_hint()
                         } else {
                             "tool unavailable in this mode"
                         }))
@@ -819,7 +818,7 @@ impl Agent {
                 }
                 if stage == Stage::Inspect {
                     stage = Stage::Assign;
-                    history.push(Message::User(LAUNCH.into()));
+                    history.push(Message::User(self.launch_hint().into()));
                 }
                 if run.lead() && run.mode.is_swarm() && run.board.pool.active() {
                     if reply

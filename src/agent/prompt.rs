@@ -39,6 +39,15 @@ impl ProgressCheck {
 }
 
 impl Agent {
+    /// The last message after inspection, including an output-limit retry.
+    pub(super) fn launch_hint(&self) -> &'static str {
+        if self.current_access() == Access::Read {
+            "[rupi] Inspection is over. Call subagent with independent named questions. Request findings and evidence only."
+        } else {
+            "[rupi] Inspection is over. Call subagent with named tasks for this round. For requests to build, fix or improve, assign a worker to implement one concrete behavior now. Give its regression test a separate owner. For review-only requests or questions, ask for findings only."
+        }
+    }
+
     fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
         let abilities = match access {
             Access::Read => "inspect and report (read-only)",
@@ -179,6 +188,11 @@ impl Agent {
             );
         }
         if has("bash") {
+            if !run.lead() && run.mode.is_swarm() {
+                lines.push(
+                    "Run focused checks. Leave the full suite to the lead unless assigned.".into(),
+                );
+            }
             lines.push(format!(
                 "Run bash checks ({}). Reserve $TMPDIR for probes and builds. Avoid /tmp.",
                 self.workspace.network_scope()
@@ -238,7 +252,7 @@ impl Agent {
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
             m if m.is_swarm() && stage.report() => (),
             m if m.is_swarm() && !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
-            m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs immediately when they change next steps. Tell affected peers or lead. The lead sees every post. Skip routine updates.".into()),
+            m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs promptly to affected peers. The lead sees every post. Skip routine updates.".into()),
             _ => (),
         }
         if !run.roster.is_empty() {
