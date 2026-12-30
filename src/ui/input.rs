@@ -1,3 +1,4 @@
+mod keys;
 use super::{K, KeyEvent, Mod, Mode, sessions};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{TextArea, WrapMode};

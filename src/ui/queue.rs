@@ -52,6 +52,7 @@ impl Ui {
                 .collect()
         })
     }
+
     /// A command can switch journals before the next terminal tick.
     pub(super) fn flush_queue(&mut self) -> Result<()> {
         if self.queue.checkpoint == Checkpoint::Current {
@@ -95,6 +96,7 @@ impl Ui {
             );
         }
     }
+
     pub(super) fn queue_command(&mut self, arg: &str, origin: input::Source) {
         use command::Action;
         match command::parse(arg, self.queue.items.len()) {
@@ -159,6 +161,37 @@ impl Ui {
         }
         self.note(lines.join("\n"), LILAC);
     }
+
+    pub(super) fn steer_turn(&mut self, draft: &str) {
+        if !self.images.is_empty() {
+            self.hint = "Tab queues images for the next turn".into();
+            return;
+        }
+        let draft = input::unquote_prompt(draft);
+        let message = self.pastes.expand(draft);
+        if message.trim().is_empty() {
+            return;
+        }
+        let sent = self
+            .run
+            .as_ref()
+            .and_then(|run| run.lead.as_ref())
+            .context("turn starting")
+            .and_then(|lead| lead.send_tracked(&message, self.staged.clone().resolve()));
+        match sent {
+            Ok(receipt) => {
+                let mut turn = Turn::correction(draft, self.mode());
+                turn.staged = std::mem::take(&mut self.staged);
+                self.queue.steering.push((turn, receipt));
+                self.history.remember(&message, None);
+                self.finish_submission();
+                self.note(format!("› {draft}"), MINT);
+                self.hint = "Queued for the lead".into();
+            }
+            Err(e) => self.hint = format!("{e} · draft kept · Tab queues a new turn"),
+        }
+    }
+
     pub(super) fn queue_turn(&mut self) {
         let text = self
             .pastes
@@ -177,6 +210,10 @@ impl Ui {
         let mut turn = Turn::new(self.pastes.fold(text.to_owned()), mode);
         self.take_attachments(&mut turn);
         self.queue.enqueue(turn);
+        self.finish_submission();
+    }
+
+    fn finish_submission(&mut self) {
         self.edit = editor("");
         self.can_restore = false;
         self.history.reset();
