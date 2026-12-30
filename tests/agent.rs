@@ -1560,6 +1560,82 @@ async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
     );
 }
 
+#[tokio::test]
+async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retries() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Transition {
+        attempts: AtomicUsize,
+        recover: bool,
+    }
+    const STALE: &str = "I can't launch workers. Only read-only tools are available.";
+    impl Observer for Transition {
+        fn event(&self, _: &str, event: Event<'_>) {
+            if let Event::Delta(text) = event {
+                assert_ne!(text, STALE);
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl Model for Transition {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert!(r.tools.iter().any(|t| t.name == "write"));
+                return Ok(say("worker done"));
+            }
+            if r.system.contains("Plan only") {
+                return Ok(say("plan for fee.cpp"));
+            }
+            let history = format!("{:?}", r.messages);
+            assert!(history.contains("plan for fee.cpp") && !history.contains(STALE));
+            if !r.options.require_tool {
+                return Ok(say("integrated"));
+            }
+            if r.tools.iter().any(|t| t.name == "subagent") {
+                assert!(
+                    matches!(r.messages.last(), Some(Message::User(s)) if s.contains("subagent"))
+                );
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 && self.recover {
+                    return Ok(call(
+                        "subagent",
+                        json!({"tasks":[
+                            {"name":"fee","task":"fix fee.cpp"},
+                            {"name":"tests","task":"test the change"}
+                        ]}),
+                    ));
+                }
+            }
+            (r.delta)(STALE);
+            Ok(say(STALE))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("fee.cpp"), "int fee(int);")?;
+    for recover in [true, false] {
+        let model = Arc::new(Transition {
+            attempts: AtomicUsize::new(0),
+            recover,
+        });
+        let mut a = agent(&d);
+        a.access = Access::Write;
+        a.model = model.clone();
+        a.observer = model.clone();
+        let mut session = Session::default();
+        a.run(&mut session, "plan a fix", Mode::Plan).await?;
+        let result = a.run(&mut session, "implement it", Mode::Swarm).await;
+        assert_eq!(model.attempts.load(Ordering::SeqCst), 2);
+        if recover {
+            assert_eq!(result?, "integrated");
+            assert_eq!(session.posts.len(), 2);
+        } else {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("subagent") && err.contains("launch"), "{err}");
+            assert!(session.posts.is_empty());
+        }
+        assert!(!format!("{:?}", session.messages).contains(STALE));
+    }
+    Ok(())
+}
+
 struct ExistingProject {
     truncate_first: bool,
 }

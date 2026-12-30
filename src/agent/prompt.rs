@@ -11,7 +11,7 @@ impl Agent {
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
         let role = if launching && has("read") {
-            "You are rupi, the swarm lead. Use one batch of up to four targeted reads. Check the actual code, interfaces and build to identify what's missing before assigning workers.".to_owned()
+            "You are rupi, the swarm lead. This step is for inspection only. Use one batch of up to four targeted reads to check the code, interfaces and build. Worker assignment comes next.".to_owned()
         } else if launching {
             let abilities = match access {
                 Access::Read => "inspect and report (read-only)",
@@ -88,7 +88,7 @@ impl Agent {
         }
         if has("write") {
             lines.push("Inspect with read, grep, find and ls. Start early. Always create files with write and change them with edit.".into());
-        } else if has("read") {
+        } else if has("read") && !launching {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("bash") {

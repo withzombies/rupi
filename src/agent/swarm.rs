@@ -487,9 +487,15 @@ impl Pool {
 pub(super) struct InferenceEvents<'a> {
     pub pool: &'a Pool,
     pub observer: &'a dyn Observer,
+    pub launching: bool,
 }
 impl Observer for InferenceEvents<'_> {
     fn event(&self, who: &str, event: Event<'_>) {
+        // Launch is a tool-only exchange. The UI shows actual inspections
+        // and assignments, never provisional text from a discarded reply.
+        if self.launching && matches!(event, Event::Delta(_)) {
+            return;
+        }
         if let Event::Preparing(p) = &event
             && let Some(active) = self.pool.state.lock().unwrap().active.get_mut(who)
         {

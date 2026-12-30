@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 pub use swarm::SwarmInput;
-const LAUNCH: &str = "Launch the team first. Call subagent once with independent named tasks.";
+const LAUNCH: &str = "[rupi] Inspection is over. The subagent tool is available now. Call it once with short, independent named tasks.";
 
 /// A persistent review or final swarm report failed after work finished.
 /// Downcast the run error to access the partial answer. The session keeps
@@ -384,6 +384,7 @@ impl Agent {
             let mut reminded = false;
             let mut retried_length = false;
             let mut retried_invalid = false;
+            let mut retried_launch = false;
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
             for step in 0..self.max_steps {
                 let remaining = self.max_steps - step;
@@ -511,6 +512,7 @@ impl Agent {
                 let events = swarm::InferenceEvents {
                     pool: &run.board.pool,
                     observer: &*self.observer,
+                    launching,
                 };
                 let final_swarm_report = integrating && remaining == 1;
                 let report = if final_swarm_report {
@@ -574,6 +576,26 @@ impl Agent {
                 // A failed inference is not the inspection round. Retry with
                 // read tools still available before switching to delegation.
                 inspecting = false;
+                // Some servers accept a forced tool choice but return prose.
+                // Replaying an inspection-time claim that workers are unavailable
+                // can trap the model in a loop after its tool set changes.
+                if launching && reply.calls.is_empty() {
+                    if inspect {
+                        history.push(Message::User(LAUNCH.into()));
+                    } else {
+                        ensure!(
+                            !retried_launch && remaining > 2,
+                            "Swarm launch failed. The model returned text instead of calling subagent. No workers started."
+                        );
+                        retried_launch = true;
+                        self.observer.event(
+                            who,
+                            Event::Next("No assignments received. Retrying swarm launch once."),
+                        );
+                        history.push(Message::User("[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs.".into()));
+                    }
+                    continue;
+                }
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
                     if run.lead() && run.mode == Mode::Goal {
@@ -611,10 +633,6 @@ impl Agent {
                         if run.lead() && !launching && !run.board.seal_if_empty() {
                             continue;
                         }
-                    }
-                    if launching {
-                        history.push(Message::User(LAUNCH.into()));
-                        continue;
                     }
                     if run.lead() && run.mode == Mode::Persistent {
                         let decision = self.review(history, &objective).await.map_err(|err| {
@@ -736,7 +754,7 @@ impl Agent {
                 }
                 history.push(Message::Results(results));
                 if inspect {
-                    history.push(Message::User("[rupi] Inspection complete. Call subagent now. Give each worker one short, concrete assignment.".into()));
+                    history.push(Message::User(LAUNCH.into()));
                 }
                 if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {
                     if reply
