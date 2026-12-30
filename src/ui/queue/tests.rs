@@ -1,9 +1,8 @@
-
 use super::*;
 
 #[tokio::test]
 async fn recover_only_unconsumed_steers() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     for text in ["sent", "unsent"] {
         ui.edit = editor(text);
         ui.queue_turn();
@@ -24,7 +23,7 @@ async fn recover_only_unconsumed_steers() {
 }
 #[tokio::test]
 async fn edit_and_remove_in_order() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     for text in ["a", "b", "c"] {
         ui.edit = editor(text);
         ui.queue_turn();
@@ -39,7 +38,7 @@ async fn edit_and_remove_in_order() {
 }
 #[tokio::test]
 async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     let d = tempfile::tempdir()?;
     ui.journal = Some(sessions::Journal::new(
         d.path().into(),
@@ -95,7 +94,7 @@ fn finish(ui: &mut Ui, answer: &str) {
 
 #[tokio::test]
 async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Result<()> {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     let dir = tempfile::tempdir()?;
     ui.journal = Some(sessions::Journal::new(
         dir.path().into(),
@@ -143,7 +142,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
 
 #[tokio::test]
 async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.submit("/persistent");
     ui.submit("initial");
     let ready = ui.queue.watch();
@@ -171,7 +170,7 @@ async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
 
 #[tokio::test]
 async fn stop_pauses_until_explicit_resume_or_recall() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.mode = Mode::Goal;
     ui.start("initial", Mode::Goal);
     for text in ["first", "second"] {
@@ -197,7 +196,7 @@ async fn stop_pauses_until_explicit_resume_or_recall() {
 
 #[tokio::test]
 async fn automatic_start_preserves_history_navigation_and_its_unsent_draft() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.start("initial", Mode::Chat);
     ui.edit = editor("next");
     key(&mut ui, K::Tab, Mod::NONE);
@@ -215,7 +214,7 @@ async fn automatic_start_preserves_history_navigation_and_its_unsent_draft() {
 
 #[tokio::test]
 async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.start("initial", Mode::Chat);
     let (answer, mut reply) = tokio::sync::oneshot::channel();
     ui.update(
@@ -269,7 +268,7 @@ async fn error_and_failed_launch_preserve_queue_and_images() -> Result<()> {
 
 #[tokio::test]
 async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.start("initial", Mode::Chat);
     ui.open(Panel::Agents);
     key(&mut ui, K::Tab, Mod::NONE);
@@ -286,4 +285,40 @@ async fn tab_keeps_panel_and_command_shortcuts_and_never_replays_commands() {
     assert_eq!(ui.last_prompt, "/yolo");
     assert_eq!(ui.settings.access, Access::Ask);
     ui.cancel();
+}
+
+#[tokio::test]
+async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut ui = testing::ui_with_model();
+    ui.settings.workspace = Workspace::new(dir.path())?;
+    let logs = tempfile::tempdir()?;
+    ui.journal = Some(sessions::Journal::new(
+        logs.path().into(),
+        ui.settings.workspace.root().into(),
+    ));
+    let mut model = testing::script(&mut ui);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        ui.submit("original");
+        let first = model.next(&mut ui).await;
+        assert_eq!(first.users, ["original"]);
+        ui.edit = editor("correction");
+        key(&mut ui, K::Enter, Mod::NONE);
+        ui.edit = editor("later");
+        key(&mut ui, K::Tab, Mod::NONE);
+        first.answer("initial answer");
+        let second = model.next(&mut ui).await;
+        assert_eq!(second.users, ["original", "correction"]);
+        second.answer("corrected");
+        let third = model.next(&mut ui).await;
+        assert_eq!(third.users, ["original", "correction", "later"]);
+        third.answer("done");
+        model.finish(&mut ui).await;
+    })
+    .await?;
+    let saved = ui.journal.as_ref().unwrap().load("latest")?;
+    assert_eq!(saved.turns.len(), 2);
+    assert_eq!(saved.turns[0].answer.as_deref(), Some("corrected"));
+    assert_eq!(saved.turns[1].answer.as_deref(), Some("done"));
+    Ok(())
 }

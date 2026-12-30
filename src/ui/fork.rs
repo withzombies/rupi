@@ -133,7 +133,7 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
         &[],
     )?;
     std::fs::write(&path, "dirty")?;
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.settings.workspace = Workspace::new(&root)?;
     ui.journal = Some(sessions::Journal::new(
         dir.path().join("logs"),
@@ -192,7 +192,7 @@ async fn relative_grants_follow_the_active_checkout() -> Result<()> {
     std::fs::create_dir(dir.path().join("shared-artifacts"))?;
     let rules = dir.path().join("build-rules.txt");
     std::fs::write(&rules, "rules")?;
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.settings.workspace = Workspace::new(checkout)?;
     ui.submit("/sandbox read ../build-rules.txt");
     ui.submit("/sandbox add ../shared-artifacts");

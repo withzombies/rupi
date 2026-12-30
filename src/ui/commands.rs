@@ -95,6 +95,7 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
 // A request snapshots its settings before entering the HTTP queue. Replacing
 // the choice leaves active streams and the endpoint's shared capacity intact.
 struct LiveModel {
+    model_for: ModelFactory,
     choice: watch::Receiver<Choice>,
     updates: bridge::Channel,
 }
@@ -128,7 +129,7 @@ impl Model for LiveModel {
             ));
             let model = {
                 let choice = self.choice.borrow();
-                choice.endpoint.model(&choice.id)
+                (self.model_for)(&choice)
             };
             tokio::select! {
                 biased;
@@ -167,11 +168,17 @@ pub(super) struct Commands {
     pub task: Option<JoinHandle<Result<String>>>,
 }
 impl Commands {
-    pub fn start_model(&mut self, choice: &Choice, updates: bridge::Channel) -> Arc<dyn Model> {
+    pub fn start_model(
+        &mut self,
+        choice: &Choice,
+        updates: bridge::Channel,
+        model_for: ModelFactory,
+    ) -> Arc<dyn Model> {
         let (tx, rx) = watch::channel(choice.clone());
         self.model = Some(tx);
         Arc::new(LiveModel {
             choice: rx,
+            model_for,
             updates,
         })
     }
@@ -198,14 +205,14 @@ impl Ui {
             return;
         }
         let Some(c) = &self.choice else { return };
-        let mut endpoint = c.endpoint.clone();
-        endpoint.max_tokens = endpoint.max_tokens.min(160);
-        let model = endpoint.model(&c.id);
+        let mut choice = c.clone();
+        choice.endpoint.max_tokens = choice.endpoint.max_tokens.min(160);
+        let model = (self.model_for)(&choice);
         let last = short(&self.last_answer, 1800);
         let prompt = short(&self.last_prompt, 600);
         self.commands.task = Some(tokio::spawn(async move {
             let mut d = sdk::Driver::new(
-                Arc::new(model),
+                model,
                 "Suggest a natural, useful next user prompt. Reply with one short sentence only, no formatting or slash commands. Do not perform the task.",
             );
             d.user(format!("Previous user request: {prompt}\nAnswer: {last}"))?;
@@ -742,29 +749,9 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
     assert!(ui.partial_answer.is_empty());
 }
 
-#[cfg(test)]
-pub(super) fn ui_with_model() -> Ui {
-    let mut ui = view::tests::ui();
-    let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
-    endpoint.set_max_concurrency(2).unwrap();
-    let choice = Choice {
-        vision: None,
-        provider: "local".into(),
-        id: "test".into(),
-        loaded: true,
-        endpoint,
-        context: Some(8192),
-        input_limit: None,
-        output_limit: Some(3072),
-    };
-    ui.choice = Some(choice.clone());
-    ui.list.models.push(choice);
-    ui
-}
-
 #[tokio::test]
 async fn saved_board_ignores_reused_names_in_later_turns() {
-    let mut ui = ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.start("first team", Mode::Swarm);
     ui.update("dev".into(), Update::Start("implement".into()));
     ui.update(
@@ -816,7 +803,7 @@ async fn saved_board_ignores_reused_names_in_later_turns() {
 
 #[tokio::test]
 async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
-    let mut ui = ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.start("work together", Mode::Swarm);
     let job = ui.job.as_ref().unwrap().id();
     for command in ["/effort", "/tokens", "/limits"] {
@@ -967,7 +954,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
 
 #[tokio::test]
 async fn kill_before_background_task_first_poll() -> Result<()> {
-    let mut ui = ui_with_model();
+    let mut ui = testing::ui_with_model();
     let dir = tempfile::tempdir()?;
     ui.settings.workspace = Workspace::new(dir.path())?;
     ui.adjust_bash("/bg", "touch unwanted")?;

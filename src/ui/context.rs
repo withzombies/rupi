@@ -161,7 +161,7 @@ mod tests {
     use super::*;
     #[test]
     fn compact_preserves_results_and_queued_input() {
-        let mut ui = commands::ui_with_model();
+        let mut ui = testing::ui_with_model();
         ui.choice.as_mut().unwrap().input_limit = Some(1024);
         ui.session.messages.push(Message::User("old ".repeat(4000)));
         ui.session.messages.push(Message::Results(vec![ToolResult {

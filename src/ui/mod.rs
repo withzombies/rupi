@@ -14,6 +14,8 @@ mod queue;
 mod resume;
 mod selection;
 mod shell;
+#[cfg(test)]
+mod testing;
 mod view;
 use super::*;
 use bridge::{Bridge, Prompt, Update};
@@ -119,7 +121,10 @@ impl Meter {
         self.started = None
     }
 }
+type ModelFactory = Arc<dyn Fn(&Choice) -> Arc<dyn Model> + Send + Sync>;
+
 struct Ui {
+    model_for: ModelFactory,
     commands: commands::Commands,
     changes: String,
     review_patch: Option<String>,
@@ -177,6 +182,7 @@ impl Ui {
         thinking: bool,
     ) -> Self {
         Self {
+            model_for: Arc::new(|c| Arc::new(c.endpoint.model(&c.id))),
             commands: Default::default(),
             changes: String::new(),
             review_patch: None,
@@ -648,7 +654,8 @@ impl Ui {
         let (tx, rx) = mpsc::unbounded_channel();
         self.rx = rx;
         let mut agent = self.settings.agent(
-            self.commands.start_model(choice, tx.clone()),
+            self.commands
+                .start_model(choice, tx.clone(), self.model_for.clone()),
             Arc::new(Bridge(
                 tx.clone(),
                 self.settings.workspace.root().to_path_buf(),
@@ -1619,7 +1626,7 @@ pub(super) async fn run(
 
 #[tokio::test]
 async fn model_outage_and_switch_keep_state() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.session.messages.push(Message::User("original".into()));
     ui.edit = editor("waiting");
     ui.queue_turn();
@@ -1638,7 +1645,7 @@ async fn model_outage_and_switch_keep_state() {
 
 #[test]
 fn solo_mode_and_checklist_fit() {
-    let mut ui = commands::ui_with_model();
+    let mut ui = testing::ui_with_model();
     ui.session.todos.push(Todo {
         step: "check".into(),
         status: Status::Pending,

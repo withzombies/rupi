@@ -1,0 +1,116 @@
+//! Tests drive real agent turns by replying at explicit inference boundaries.
+use super::*;
+use tokio::sync::oneshot;
+
+pub(super) fn ui_with_model() -> Ui {
+    let mut ui = view::tests::ui();
+    let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
+    endpoint.set_max_concurrency(2).unwrap();
+    let choice = Choice {
+        vision: None,
+        provider: "local".into(),
+        id: "test".into(),
+        loaded: true,
+        endpoint,
+        context: Some(8192),
+        input_limit: None,
+        output_limit: Some(3072),
+    };
+    // Tests that drive the editor alone must never initiate HTTP requests.
+    drop(script(&mut ui));
+    ui.choice = Some(choice.clone());
+    ui.list.models.push(choice);
+    ui
+}
+
+pub(super) struct Inference {
+    pub users: Vec<String>,
+    reply: oneshot::Sender<Reply>,
+}
+impl Inference {
+    pub fn answer(self, text: &str) {
+        self.reply
+            .send(Reply {
+                text: text.into(),
+                ..Default::default()
+            })
+            .expect("request cancelled");
+    }
+}
+struct Scripted(mpsc::UnboundedSender<Inference>);
+
+#[async_trait::async_trait]
+impl Model for Scripted {
+    async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        let (reply, response) = oneshot::channel();
+        let users = request
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User(text) | Message::UserImages { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        self.0
+            .send(Inference { users, reply })
+            .map_err(|_| anyhow::anyhow!("script ended"))?;
+        Ok(response.await?)
+    }
+}
+
+pub(super) struct Script(mpsc::UnboundedReceiver<Inference>);
+
+pub(super) fn script(ui: &mut Ui) -> Script {
+    let (tx, rx) = mpsc::unbounded_channel();
+    ui.model_for = Arc::new(move |_| Arc::new(Scripted(tx.clone())));
+    Script(rx)
+}
+
+impl Script {
+    async fn pump(&mut self, ui: &mut Ui) -> Option<Inference> {
+        while ui.busy() {
+            tokio::select! {
+                biased;
+                update = ui.rx.recv() => {
+                    let (who, update) = update.expect("agent exited without finishing");
+                    ui.update(who, update);
+                }
+                request = self.0.recv() => return Some(request.expect("script disconnected")),
+            }
+        }
+        None
+    }
+    pub async fn next(&mut self, ui: &mut Ui) -> Inference {
+        self.pump(ui)
+            .await
+            .unwrap_or_else(|| panic!("expected inference, got {}", ui.last_error))
+    }
+    pub async fn finish(&mut self, ui: &mut Ui) {
+        assert!(self.pump(ui).await.is_none(), "unexpected extra inference");
+        assert!(ui.last_error.is_empty(), "{}", ui.last_error);
+    }
+}
+
+#[tokio::test]
+async fn retry_replaces_only_the_inflight_request_and_preserves_the_draft() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut ui = ui_with_model();
+    ui.settings.workspace = Workspace::new(root.path())?;
+    let mut model = script(&mut ui);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        ui.submit("original");
+        let old = model.next(&mut ui).await;
+        ui.edit = editor("still drafting");
+        ui.commands.set_live("/retry");
+        ui.key(KeyEvent::new(K::Enter, Mod::NONE));
+        let retry = model.next(&mut ui).await;
+        assert!(old.reply.is_closed());
+        assert_eq!(retry.users, old.users);
+        retry.answer("answer");
+        model.finish(&mut ui).await;
+    })
+    .await?;
+    assert_eq!(ui.edit.lines(), ["still drafting"]);
+    assert_eq!(ui.last_answer, "answer");
+    Ok(())
+}
