@@ -496,15 +496,12 @@ impl Agent {
                 }
                 let system = self.prompt(&run, &tools, launching, access);
                 let options = if launching || final_goal {
+                    // A retry needs room for a larger batch of arguments, not
+                    // an entire coding turn's output budget.
+                    let cap = if inspect { 1024 } else { 2048 };
                     StepOptions {
                         require_tool: true,
-                        max_tokens: if retried_length {
-                            None
-                        } else if inspect {
-                            Some(1024)
-                        } else {
-                            Some(2048)
-                        },
+                        max_tokens: Some(if retried_length { cap * 2 } else { cap }),
                     }
                 } else {
                     StepOptions::default()
@@ -543,6 +540,25 @@ impl Agent {
                             ),
                         );
                         history.push(Message::User("[rupi] Invalid tool call. No tool from that reply ran. Retry with valid JSON object arguments and unique call IDs.".into()));
+                        continue;
+                    }
+                    Err(e)
+                        if inspect
+                            && e.is::<http::OutputLimit>()
+                            && (retried_length || remaining == 3) =>
+                    {
+                        // File names and the user's request still give the lead
+                        // enough context to assign an investigation to workers.
+                        inspecting = false;
+                        retried_length = false;
+                        retried_invalid = false;
+                        self.observer.event(
+                            who,
+                            Event::Next(
+                                "Inspection hit the output limit. Moving to worker assignment.",
+                            ),
+                        );
+                        history.push(Message::User(LAUNCH.into()));
                         continue;
                     }
                     Err(e)

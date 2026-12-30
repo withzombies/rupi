@@ -1651,7 +1651,10 @@ impl Model for ExistingProject {
             if self.truncate_first && !history.contains("output limit") {
                 return Err(http::OutputLimit(1024).into());
             }
-            assert_eq!(r.options.max_tokens, (!self.truncate_first).then_some(1024));
+            assert_eq!(
+                r.options.max_tokens,
+                Some(if self.truncate_first { 2048 } else { 1024 })
+            );
             assert!(r.system.contains("one") && r.system.contains("read"));
             assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
             assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
@@ -1679,6 +1682,45 @@ impl Model for ExistingProject {
         Ok(say("done"))
     }
 }
+#[tokio::test]
+async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Limits(AtomicUsize);
+    #[async_trait::async_trait]
+    impl Model for Limits {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                assert_eq!(r.options.max_tokens, None);
+                return Ok(say("worker finished"));
+            }
+            if !r.options.require_tool {
+                assert_eq!(r.options.max_tokens, None);
+                return Ok(say("integrated"));
+            }
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            let cap = [1024, 2048, 2048, 4096][n];
+            assert_eq!(r.options.max_tokens, Some(cap));
+            assert_eq!(n >= 2, r.tools.iter().any(|t| t.name == "subagent"));
+            if n < 3 {
+                return Err(http::OutputLimit(cap).into());
+            }
+            Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"inspect"}]}),
+            ))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("README"), "existing")?;
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.model = Arc::new(Limits(AtomicUsize::new(0)));
+    let mut s = Session::default();
+    assert_eq!(a.run(&mut s, "check", Mode::Swarm).await?, "integrated");
+    assert_eq!(s.posts.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
     let d = tempfile::tempdir().unwrap();

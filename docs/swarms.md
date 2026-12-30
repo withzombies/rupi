@@ -66,6 +66,8 @@ The coding agent checks the complete batch for JSON object arguments, nonempty t
 
 `--max-steps` defaults to 48 per agent. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
 
+To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
+
 The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **a** to see which tool it last used.
 
 The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
