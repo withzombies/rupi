@@ -25,8 +25,10 @@ impl Agent {
             };
             let split = if access == Access::Read {
                 "Split the investigation into distinct questions. Combine the findings yourself."
+            } else if self.workers == 1 {
+                "For coding, trust existing code over stale docs. Assign missing implementation and own the regression tests. Integrate and verify."
             } else {
-                "For coding, trust existing code over stale docs. Assign missing implementation and runnable regression tests. Own integration and verification."
+                "For coding, trust existing code over stale docs. Unless directed otherwise, give missing implementation and runnable project regression tests separate owners, even without a test suite. Integrate and verify."
             };
             format!(
                 "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. {split}"
@@ -102,7 +104,12 @@ impl Agent {
                     .into(),
             );
         }
-        if has("update_plan") {
+        if has("update_plan") && run.mode == Mode::Plan {
+            lines.push(format!(
+                "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request (up to {} workers).",
+                self.workers
+            ));
+        } else if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
             if run.mode != Mode::Swarm {
                 lines.push(format!(
@@ -118,7 +125,7 @@ impl Agent {
             lines.push("Use web_search for external sources.".into());
         }
         match run.mode {
-            Mode::Plan => lines.push("Plan only. Identify concrete changes and checks.".into()),
+            Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),
             Mode::Persistent if run.lead() && !tools.is_empty() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if tools.len() == 1 && has("finish_goal") => lines.push("Call finish_goal now. Use complete only with evidence. Otherwise use blocked and explain what remains.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),

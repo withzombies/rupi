@@ -180,13 +180,18 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         return Line::from(spans);
     }
     if !narrow
-        && let Some(effort) = ui
-            .choice
-            .as_ref()
-            .and_then(|m| m.endpoint.reasoning_effort())
+        && let Some(choice) = &ui.choice
+        && let Some(effort) = choice
+            .endpoint
+            .reasoning_effort()
             .filter(|e| *e != Effort::Default)
     {
-        spans.push(format!("  {} effort", effort.label()).fg(LILAC))
+        let label = if mode == Mode::Plan && choice.endpoint.effort.is_none() {
+            "auto"
+        } else {
+            effort.label()
+        };
+        spans.push(format!("  {label} effort").fg(LILAC))
     }
     spans.push("  ·  ".fg(MUTED));
     spans.push(
@@ -458,7 +463,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl-T", "Toggle provider thinking blocks"),
     (
         "/effort low",
-        "Change effort for new requests · none to disable · default for server settings",
+        "Set effort · auto for rupi's profile · none for direct · default for server settings",
     ),
     ("Alt-A / Alt-B", "Browse agents / swarm messages"),
     ("Alt-T / Alt-M", "Task list / model picker"),

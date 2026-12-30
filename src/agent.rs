@@ -513,7 +513,11 @@ impl Agent {
                 }
                 let system = self.prompt(&run, &tools, launching, access);
                 let mut options = StepOptions {
-                    prefer_direct: std::mem::take(&mut prefer_direct),
+                    // Planning can spend more time deliberating over the same
+                    // evidence than the implementation. Let automatic profiles
+                    // answer directly, with ordinary effort for a bad batch.
+                    prefer_direct: std::mem::take(&mut prefer_direct)
+                        || (run.mode == Mode::Plan && !retried_invalid),
                     ..Default::default()
                 };
                 if launching || final_goal {

@@ -1088,6 +1088,66 @@ fn a_failed_persistent_review_reports_an_error_and_resumes_the_finished_work() {
 }
 
 #[tokio::test]
+async fn planning_uses_direct_nemo_for_the_team_and_recovers_a_bad_batch() -> anyhow::Result<()> {
+    for (effort, planning) in [(None, "none"), (Some(Effort::Low), "low")] {
+        let reply = |message: Value| json!({"choices":[{"message":message}]}).to_string();
+        let (url, server) = server(vec![
+            json!({"data":[{"id":"nemochonk","owned_by":"superalloy"}]}).to_string(),
+            reply(json!({"tool_calls":[{"id":"bad","function":{"name":"read","arguments":"{"}}]})),
+            reply(
+                json!({"tool_calls":[{"id":"job","function":{"name":"subagent","arguments":{
+                    "tasks":[{"name":"check","task":"inspect the interface"}]
+                }}}]}),
+            ),
+            reply(json!({"content":"interface findings"})),
+            reply(json!({"content":"plan ready"})),
+            reply(json!({"content":"back in chat"})),
+        ]);
+        let mut config = discovery::Config::default();
+        let mut ep = Endpoint::new(Api::OpenAi, url, None)?;
+        ep.effort = effort;
+        config.providers.insert("fixture".into(), ep);
+        let catalog = config.discover().await;
+        let model = &catalog.models[0];
+        let project = tempfile::tempdir()?;
+        let mut agent = Agent::new(
+            Arc::new(model.endpoint.model(&model.id)),
+            tools::Workspace::new(project.path())?,
+        );
+        agent.access = Access::All;
+        let mut session = Session::default();
+        assert_eq!(
+            agent
+                .run(&mut session, "plan with a worker", Mode::Plan)
+                .await?,
+            "plan ready"
+        );
+        assert_eq!(
+            agent.run(&mut session, "next", Mode::Chat).await?,
+            "back in chat"
+        );
+        let requests = server.join().unwrap();
+        let efforts: Vec<_> = requests[1..]
+            .iter()
+            .map(|(_, b)| b["reasoning_effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, [planning, "low", planning, planning, "low"]);
+        for (_, body) in &requests[1..=4] {
+            assert!(!body["tools"].as_array().unwrap().iter().any(|t| matches!(
+                t["function"]["name"].as_str(),
+                Some("bash" | "write" | "edit")
+            )));
+        }
+        assert!(
+            requests[4].1["messages"]
+                .to_string()
+                .contains("interface findings")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn truncated_work_and_review_retry_directly_without_replaying_actions() {
     for (effort, retry) in [(None, "none"), (Some(Effort::Low), "low")] {
         let cutoff = sse(vec![

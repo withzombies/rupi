@@ -305,10 +305,15 @@ impl Ui {
         let changed = !arg.is_empty() && cmd != "/limits";
         if changed {
             if cmd == "/effort" {
-                let effort = Effort::from_str(arg, true).map_err(|_| {
-                    anyhow::anyhow!("Use /effort default, none, low, medium, high, xhigh or max")
-                })?;
-                choice.endpoint.effort = Some(effort);
+                choice.endpoint.effort = if arg.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(Effort::from_str(arg, true).map_err(|_| {
+                        anyhow::anyhow!(
+                            "Use /effort auto, default, none, low, medium, high, xhigh or max"
+                        )
+                    })?)
+                };
             } else {
                 let n = arg
                     .parse::<u32>()
@@ -336,7 +341,11 @@ impl Ui {
                 .reasoning_effort()
                 .unwrap_or(Effort::Default)
                 .label();
-            format!("Reasoning effort · {level}")
+            if choice.endpoint.effort.is_none() {
+                format!("Reasoning effort · auto ({level})")
+            } else {
+                format!("Reasoning effort · {level}")
+            }
         } else {
             choice.limits()
         };
@@ -746,6 +755,20 @@ async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
     assert_eq!(active.endpoint.max_tokens, 3072);
     assert_eq!(active.endpoint.effort, Some(Effort::None));
     assert_eq!(job, ui.job.as_ref().unwrap().id());
+    ui.live_submit("/effort auto");
+    assert!(ui.choice.as_ref().unwrap().endpoint.effort.is_none());
+    assert!(ui.list.models[0].endpoint.effort.is_none());
+    assert!(
+        ui.commands
+            .model
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .endpoint
+            .effort
+            .is_none()
+    );
+    assert!(ui.hint.contains("auto"));
     ui.cancel();
     ui.submit("/effort default");
     assert_eq!(ui.list.models[0].endpoint.effort, Some(Effort::Default));
