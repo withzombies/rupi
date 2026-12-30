@@ -434,3 +434,30 @@ async fn remove_and_recall_clear_pause_and_checkpoint_the_empty_queue_the_same_w
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn enter_during_a_stalled_persistent_review_returns_to_the_lead() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/persistent original");
+    model.next(&mut ui).await.answer("draft");
+    let mut reviewer = model.next(&mut ui).await;
+    assert_eq!(reviewer.agent, "review");
+    ui.edit = editor("new requirement");
+    key(&mut ui, K::Enter, Mod::NONE);
+    reviewer.cancelled().await;
+    let lead = model.next(&mut ui).await;
+    assert_eq!(lead.agent, "lead");
+    assert_eq!(lead.users.last().unwrap(), "new requirement");
+    assert_eq!(lead.answers, ["draft"]);
+    assert!(ui.members["review"].done());
+    assert!(!ui.members["review"].retryable());
+    lead.answer("corrected");
+    let next = model.next(&mut ui).await;
+    assert_eq!(next.agent, "review");
+    next.call(
+        "stop",
+        serde_json::json!({"status":"complete","reason":"checked"}),
+    );
+    model.finish(&mut ui, "corrected\ncomplete: checked").await;
+    Ok(())
+}

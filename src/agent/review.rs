@@ -41,29 +41,15 @@ impl Agent {
         history: &[Message],
         objective: &str,
         input: &overflow::TurnInput,
+        board: &Board,
     ) -> Result<Decision> {
-        let Some(queued) = &self.queued_turn else {
-            return self.review_answer(history, objective, input).await;
-        };
-        // A review is decision-only. It can be skipped or dropped without
-        // cancelling a tool, replaying work or losing the completed answer.
-        let mut signal = queued.clone();
-        tokio::select! {
-            biased;
-            Ok(_) = signal.wait_for(|pending| *pending) => Ok(Decision::Yield),
-            result = self.review_answer(history, objective, input) => {
-                // A Tab can arrive while polling a ready model response.
-                if *queued.borrow() { Ok(Decision::Yield) } else { result }
-            }
+        // A review is decision-only. Either kind of user input can drop it
+        // without cancelling a tool or losing the completed answer.
+        let superseded =
+            || board.has_steering() || self.queued_turn.as_ref().is_some_and(|q| *q.borrow());
+        if superseded() {
+            return Ok(Decision::Yield);
         }
-    }
-
-    async fn review_answer(
-        &self,
-        history: &[Message],
-        objective: &str,
-        input: &overflow::TurnInput,
-    ) -> Result<Decision> {
         let string = json!({"type":"string"});
         let tools = [
             Tool::new(
@@ -102,7 +88,7 @@ impl Agent {
             let instructions = format!(
                 "Review the last answer against the request and tool results. Check tests, paths, numbers and claims. Recommend one concrete action for a material gap. Respect scope and denied permissions. Stop if complete, blocked or repeating work. Call exactly one of recommend or stop. {access}"
             );
-            let result = sdk::infer(
+            let request = sdk::infer(
                 &*self.model,
                 &*self.observer,
                 "review",
@@ -114,8 +100,23 @@ impl Agent {
                     max_tokens: Some(if attempt == 0 { 2048 } else { 4096 }),
                     prefer_direct: attempt > 0,
                 },
-            )
-            .await;
+            );
+            let queued = async {
+                let mut signal = self.queued_turn.clone()?;
+                signal.wait_for(|pending| *pending).await.ok()?;
+                Some(())
+            };
+            let result = tokio::select! {
+                biased;
+                _ = board.steering() => return Ok(Decision::Yield),
+                Some(()) = queued => return Ok(Decision::Yield),
+                result = request => result,
+            };
+            // Input can also arrive while polling a ready response. Check
+            // before processing a failure or starting a retry.
+            if superseded() {
+                return Ok(Decision::Yield);
+            }
             match result {
                 Ok(reply) => match parse(reply) {
                     Ok(decision) => return Ok(decision),

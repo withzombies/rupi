@@ -160,7 +160,7 @@ Use `/queue` to inspect prompts and their positions, `/queue pause` to hold them
 
 To send a prompt that starts like a command, type `\!example` or `\/example`. Rupi removes the leading backslash before sending. When you recall a prompt from the queue, a saved session or history, Rupi adds this escape when needed. Commands you ran with `!` still come back as commands.
 
-In **persistent mode**, Tab gives your prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
+In **persistent mode**, Enter during review drops the pending review and sends your correction straight to the lead. The revised answer gets a fresh review. Tab gives your queued prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
 
 Press **F2** to switch between a pending question and your message. Slash commands and panel controls keep their own Tab behavior.
 

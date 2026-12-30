@@ -81,6 +81,16 @@ impl Ui {
         if !user {
             self.keep_worker_selected(&who);
         }
+        // The decision-only reviewer runs between lead requests. A new
+        // lead request after steering can supersede it without a Usage event.
+        if lead
+            && matches!(update, Update::Inference(..))
+            && let Some(review) = self.members.get_mut("review")
+            && !review.done()
+        {
+            review.finish(&mut self.meter, End::Cancelled);
+            self.finish_partial("review");
+        }
         // User notices and board posts are never workers.
         let member = self.members.entry(who.clone());
         match update {

@@ -44,6 +44,11 @@ async fn interactive_question_and_todo() {
 
 #[derive(Default)]
 struct MidTurn(std::sync::Mutex<Option<LeadInput>>);
+impl MidTurn {
+    fn send(&self, text: &str) -> Result<()> {
+        self.0.lock().unwrap().as_ref().unwrap().send(text)
+    }
+}
 impl Observer for MidTurn {
     fn lead_input(&self, input: LeadInput) {
         *self.0.lock().unwrap() = Some(input);
@@ -64,10 +69,8 @@ impl Model for MidTurn {
         }
         let first = r.messages.len() == 1;
         if first {
-            let input = self.0.lock().unwrap();
-            let input = input.as_ref().unwrap();
-            input.send("commit as you go")?;
-            input.send("include tests")?;
+            self.send("commit as you go")?;
+            self.send("include tests")?;
             if r.tools
                 .iter()
                 .any(|t| t.name == "subagent" && t.schema["properties"]["tasks"]["minItems"] == 1)
@@ -233,5 +236,43 @@ async fn steering_skips_unstarted_mutations_with_paired_results() -> Result<()> 
     a.access = Access::Write;
     a.run(&mut Session::default(), "go", Mode::Chat).await?;
     assert!(dir.path().join("first").exists() && !dir.path().join("second").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_correction_sent_with_a_failing_review_takes_priority_without_a_queue() -> Result<()> {
+    struct CorrectDuringReview(Arc<MidTurn>);
+    #[async_trait::async_trait]
+    impl Model for CorrectDuringReview {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            let corrected = request
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s == "correction"));
+            if request.agent == "review" {
+                if !corrected {
+                    self.0.send("correction")?;
+                    anyhow::bail!("obsolete review");
+                }
+                return Ok(call(
+                    "stop",
+                    json!({"status":"complete","reason":"verified"}),
+                ));
+            }
+            Ok(say(if corrected { "adjusted" } else { "draft" }))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let input = Arc::new(MidTurn::default());
+    a.model = Arc::new(CorrectDuringReview(input.clone()));
+    a.observer = input;
+    let mut session = Session::default();
+    let answer = a.run(&mut session, "start", Mode::Persistent).await?;
+    assert_eq!(answer, "adjusted\ncomplete: verified");
+    assert!(matches!(&session.messages[..],
+        [_, Message::Assistant(first), Message::User(s), Message::Assistant(last)]
+        if first.text == "draft" && s == "correction" && last.text == answer
+    ));
     Ok(())
 }

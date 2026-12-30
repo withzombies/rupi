@@ -761,24 +761,24 @@ impl Agent {
                         }
                     }
                     if run.lead() && run.mode == Mode::Persistent {
-                        let decision =
-                            self.review(history, objective, &turn_input)
-                                .await
-                                .map_err(|err| {
-                                    // The lead has already finished, and any file changes
-                                    // are real. Keep those exchanges, never a broken review.
-                                    let answer = format!(
-                                        "{}\n[unreviewed · persistent review failed]",
-                                        reply.text
-                                    );
-                                    if let Some(Message::Assistant(last)) = history.last_mut() {
-                                        last.text.clone_from(&answer);
-                                    }
-                                    err.context(PartialAnswer {
-                                        answer,
-                                        reason: "persistent review failed",
-                                    })
-                                })?;
+                        let decision = self
+                            .review(history, objective, &turn_input, run.board)
+                            .await
+                            .map_err(|err| {
+                                // The lead has already finished, and any file changes
+                                // are real. Keep those exchanges, never a broken review.
+                                let answer = format!(
+                                    "{}\n[unreviewed · persistent review failed]",
+                                    reply.text
+                                );
+                                if let Some(Message::Assistant(last)) = history.last_mut() {
+                                    last.text.clone_from(&answer);
+                                }
+                                err.context(PartialAnswer {
+                                    answer,
+                                    reason: "persistent review failed",
+                                })
+                            })?;
                         if run.board.has_messages() {
                             continue;
                         }
