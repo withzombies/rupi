@@ -188,17 +188,6 @@ impl Ui {
     /// Consume picker navigation before the text editor or a waiting permission.
     pub fn command_key(&mut self, k: KeyEvent) -> bool {
         let code = k.code;
-        if code == K::BackTab
-            && (self.busy() || self.panel == Panel::None || !self.inputs.is_empty())
-        {
-            if self.inputs.is_empty() {
-                self.cycle_access();
-            } else if self.panel == Panel::Question && self.commands.live().is_empty() {
-                let n = self.inputs[0].options.len().max(1);
-                self.index = (self.index + n - 1) % n;
-            }
-            return true;
-        }
         if code == K::Char('/') && self.can_start_live_command() {
             self.commands.set_live("/");
             return true;
@@ -248,7 +237,7 @@ impl Ui {
                     self.commands.set_live("");
                     self.live_submit(&cmd)
                 }
-                K::Tab => (),
+                K::Tab | K::BackTab => (),
                 _ => {
                     self.commands.live.input(k);
                 }

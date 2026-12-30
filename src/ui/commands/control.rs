@@ -38,7 +38,7 @@ impl Ui {
         self.settings.access = access;
     }
 
-    pub(super) fn cycle_access(&mut self) {
+    pub(in crate::ui) fn cycle_access(&mut self) {
         let next = match self.settings.access {
             _ if !self.busy() && self.default_mode == Mode::Plan => Access::Ask,
             Access::Read => Access::Ask,

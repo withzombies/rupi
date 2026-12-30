@@ -827,6 +827,17 @@ impl Ui {
         }
     }
     fn key(&mut self, mut k: KeyEvent) -> Option<String> {
+        // A held key can cross a focus change when a turn finishes or the
+        // next approval arrives. Only a fresh press may commit a decision.
+        if k.kind != event::KeyEventKind::Press
+            && (matches!(k.code, K::Enter | K::Esc | K::BackTab)
+                || (self.panel == Panel::Import
+                    || self.panel == Panel::Question
+                        && self.inputs.front().is_some_and(|p| p.permission))
+                    && matches!(k.code, K::Char('y' | 'n' | 'q' | 'c')))
+        {
+            return None;
+        }
         self.hint.clear();
         if k.modifiers == Mod::CONTROL && !self.plan.focused() {
             match k.code {
@@ -922,9 +933,9 @@ impl Ui {
                 K::PageDown => self.scroll = self.scroll.saturating_add(8),
                 K::PageUp => self.scroll = self.scroll.saturating_sub(8),
                 K::Up => self.index = self.index.saturating_sub(1),
-                K::Down | K::Tab => {
+                K::Down | K::Tab | K::BackTab => {
                     let n = self.inputs[0].options.len().max(1);
-                    self.index = (self.index + 1) % n
+                    self.index = (self.index + if code == K::BackTab { n - 1 } else { 1 }) % n;
                 }
                 _ if !permission => {
                     self.answer.input(k);
@@ -1054,6 +1065,7 @@ impl Ui {
             K::Char('d') if ctrl && !self.busy() && self.edit.is_empty() => {
                 return Some("/quit".into());
             }
+            K::BackTab if self.inputs.is_empty() => self.cycle_access(),
             K::Backspace if self.pastes.backspace(&mut self.edit) => self.can_restore = false,
             K::Backspace if self.edit.lines().join("\n").is_empty() && !self.images.is_empty() => {
                 self.images.pop();

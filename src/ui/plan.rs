@@ -68,7 +68,6 @@ impl Ui {
                     Implement
                 });
             }
-            K::Enter if key.kind != event::KeyEventKind::Press => (),
             K::Enter if key.modifiers.is_empty() => self.submit_decision(choice),
             K::Enter | K::Char('j')
                 if key

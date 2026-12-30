@@ -439,3 +439,38 @@ fn help_explains_every_idle_command_and_the_plan_decision() {
         assert!(help.contains(label), "missing {label}");
     }
 }
+
+#[tokio::test]
+async fn repeated_keys_cannot_grant_permission_or_repeat_a_decision() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("write files");
+    model.next(&mut ui).await.call(
+        "write",
+        serde_json::json!({"path":"new.txt","content":"hi"}),
+    );
+    model.prompt(&mut ui).await;
+    for code in [K::Char('y'), K::Enter, K::Esc] {
+        ui.input(event::Event::Key(KeyEvent {
+            kind: event::KeyEventKind::Repeat,
+            ..KeyEvent::new(code, Mod::NONE)
+        }));
+        assert!(
+            ui.panel == Panel::Question && !ui.inputs.is_empty(),
+            "repeat {code:?} submitted"
+        );
+    }
+    testing::key(&mut ui, K::Esc, Mod::NONE);
+    model.complete(&mut ui, "denied").await;
+    assert!(!ui.settings.workspace.root().join("new.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn navigating_a_live_board_never_changes_permissions() {
+    let mut ui = ui();
+    testing::mark_busy(&mut ui, Mode::Swarm);
+    ui.open(Panel::Board);
+    testing::key(&mut ui, K::BackTab, Mod::SHIFT);
+    assert_eq!(ui.settings.access, Access::Ask);
+    assert!(ui.panel == Panel::Board);
+}
