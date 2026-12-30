@@ -99,7 +99,7 @@ Use `/changes` after a completed, non-plan interactive turn. The diff compares w
 
 ### Drive the swarm
 
-Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
+Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps. An idle worker reads its messages if reassigned during the same turn.
 
 Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](swarms.md)
 

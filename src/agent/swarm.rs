@@ -391,6 +391,35 @@ impl Board {
         }
         pending.closed
     }
+    // The lead reads all posts. An idle worker keeps its board cursor and
+    // will read direct messages on reassignment, without a second queue.
+    pub(super) fn publish(&self, agent: &Agent, post: Post) -> Result<String> {
+        let mut receipt = "Posted".to_owned();
+        if let Some(name) = &post.to
+            && name != "lead"
+        {
+            let state = self.pool.state.lock().unwrap();
+            if !state.active.contains_key(name) {
+                if !state.idle.contains_key(name) {
+                    let advice = match post.from.as_str() {
+                        "lead" => "Use subagent to assign a new worker first.",
+                        "you" => "Send the message to @lead.",
+                        _ => "Check board for earlier messages or ask the lead.",
+                    };
+                    bail!("Unknown swarm member {name}. {advice}");
+                }
+                receipt = format!(
+                    "Posted. The lead can see this now. {name} is idle and will see it if reassigned."
+                );
+            }
+        }
+        agent
+            .observer
+            .board_post(&post.from, &post, PostKind::Update);
+        self.post(post);
+        Ok(receipt)
+    }
+
     pub(super) fn deliver(&self, agent: &Agent, close: bool) {
         let posts = {
             let mut pending = self.inbox.pending.lock().unwrap();
@@ -398,18 +427,9 @@ impl Board {
             std::mem::take(&mut pending.posts)
         };
         for p in posts {
-            if let Some(name) = &p.to
-                && name != "lead"
-                && !self.pool.is_active(name)
-            {
-                agent.observer.event(
-                    "you",
-                    Event::Error(&format!("{name} is not active. Send the message to @lead.")),
-                );
-                continue;
+            if let Err(e) = self.publish(agent, p) {
+                agent.observer.event("you", Event::Error(&e.to_string()));
             }
-            agent.observer.board_post("you", &p, PostKind::Update);
-            self.post(p);
         }
     }
 }

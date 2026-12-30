@@ -44,7 +44,9 @@ Type and press Enter to send a user message directly to the lead. This wakes a l
 /post @lead Check the release build before reporting.
 ```
 
-The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`. To change a task owned by an idle worker, message the lead.
+The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`.
+
+You can still message a worker after it finishes. The lead sees your message at its next step. The worker reads it if the lead reassigns it during the same turn. Posting alone leaves the worker idle. To request another pass, ask `@lead` to reassign it. Rupi rejects unknown names so a typo cannot turn a direct message into a broadcast.
 
 When an agent is waiting for posts, Activity shows the time remaining. The lead can wait up to 120 seconds per check and a worker can wait up to 30 seconds. The journal records the wait separately from model activity. A message wakes its recipient early.
 

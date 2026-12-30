@@ -132,8 +132,8 @@ impl Ui {
             return;
         }
         if let Some(name) = name {
-            if name != "lead" && self.members.get(name).is_none_or(Member::done) {
-                self.hint = format!("{name} is idle · try @lead");
+            if name != "lead" && !self.members.contains_key(name) {
+                self.hint = format!("Unknown swarm member {name} · try @lead");
                 return;
             }
             self.commands.set_live(&format!("/post @{name} "));

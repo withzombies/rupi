@@ -97,30 +97,16 @@ impl Agent {
                 Ok("Resumed. Check incoming reports and messages.".into())
             }
             "post" => {
-                let to = optional_field(a, "to")?.map(str::to_owned);
-                if let Some(t) = &to
-                    && t != "lead"
-                    && !run.board.pool.is_active(t)
-                {
-                    let advice = if run.lead() {
-                        "Use subagent to resume idle workers."
-                    } else {
-                        "Check board for earlier messages or ask the lead."
-                    };
-                    bail!("member {t} is not active. {advice}")
-                }
                 let p = Post {
                     from: run.who.into(),
-                    to,
+                    to: optional_field(a, "to")?.map(str::to_owned),
                     message: field(a, "message")?.into(),
                 };
                 ensure!(
                     !p.message.trim().is_empty() && p.message.len() <= 4096,
                     "expected a post of 1–4096 bytes"
                 );
-                self.observer.board_post(run.who, &p, PostKind::Update);
-                run.board.post(p);
-                Ok("Posted".into())
+                run.board.publish(self, p)
             }
             "shell_log" => run.board.jobs.log(
                 optional_field(a, "id")?.unwrap_or(""),

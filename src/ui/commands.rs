@@ -53,8 +53,8 @@ impl Ui {
         };
         if let Some(name) = to {
             ensure!(
-                name == "lead" || self.members.get(name).is_some_and(|m| !m.done()),
-                "{name} is idle · try @lead"
+                name == "lead" || self.members.contains_key(name),
+                "Unknown swarm member {name} · try @lead"
             )
         }
         swarm.post(to, body.trim())

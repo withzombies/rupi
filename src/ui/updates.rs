@@ -223,7 +223,13 @@ impl Ui {
             }
             Update::Post(post, kind) => {
                 if user {
-                    self.hint = "Posted".into();
+                    self.hint = if let Some(name) = &post.to
+                        && self.members.get(name).is_some_and(Member::done)
+                    {
+                        format!("Posted · lead notified · {name} is idle until reassigned")
+                    } else {
+                        "Posted".into()
+                    };
                 } else {
                     let m = member.or_default();
                     if m.failed() {

@@ -295,6 +295,45 @@ async fn start_persistent_swarm(
 }
 
 #[tokio::test]
+async fn messages_to_idle_workers_go_to_the_lead_without_restarting_the_worker() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call("board", serde_json::json!({"wait":120}));
+    worker.answer("First pass done");
+    let lead = model.next(&mut ui).await;
+    assert!(ui.members["dev"].done());
+    ui.open(Panel::Agents);
+    ui.index = ui.members.keys().position(|name| name == "dev").unwrap();
+    testing::key(&mut ui, K::Char('m'), Mod::NONE);
+    assert_eq!(ui.commands.live(), "/post @dev ");
+    ui.paste_text("Check concurrent shutdown");
+    testing::key(&mut ui, K::Enter, Mod::NONE);
+    assert!(ui.commands.live().is_empty());
+    assert!(
+        model
+            .pump_until(&mut ui, |ui| ui.hint.contains("Posted"))
+            .await
+            .is_none()
+    );
+    assert!(
+        ui.hint.contains("idle") && ui.hint.contains("lead"),
+        "{}",
+        ui.hint
+    );
+    assert!(ui.members["dev"].done());
+    lead.call("board", serde_json::json!({"wait":120}));
+    let next = model.next(&mut ui).await;
+    assert_eq!(next.agent, "lead");
+    assert!(
+        next.results
+            .iter()
+            .any(|r| r.content.contains("you → dev: Check concurrent shutdown"))
+    );
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
 async fn persistent_swarm_returns_to_assignment_after_reporting_or_four_solo_steps() -> Result<()> {
     for progress_report in [true, false] {
         let (_root, mut ui, mut model) = testing::project()?;

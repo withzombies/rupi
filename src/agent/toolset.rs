@@ -168,7 +168,7 @@ impl Run<'_> {
         if self.mode.is_swarm() {
             ts.push(Tool::new(
                 "post",
-                "Send a finding, its impact and the next step to an affected worker or lead. Omit to only for team-wide updates.",
+                "Send a finding, its impact and the next step to a worker or lead. The lead sees every post. Idle workers read posts if reassigned. Omit 'to' for team-wide updates.",
                 json!({"to":string,"message":string}),
                 &["message"],
             ));

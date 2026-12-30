@@ -1,5 +1,100 @@
 use super::*;
 
+#[tokio::test]
+async fn a_finding_for_an_idle_worker_reaches_the_lead_and_survives_reassignment() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.max_steps = 16;
+    a.model = respond(|r| {
+        let history = format!("{:?}", r.messages);
+        let finding = "check → fix: shutdown can overlap";
+        let assign = |name, task| call("subagent", json!({"tasks":[{"name":name,"task":task}]}));
+        let wait = || call("board", json!({"wait":20}));
+        let note = |to, message| call("post", json!({"to":to,"message":message}));
+        match r.agent {
+            "fix" if history.contains("revisit the issue") => {
+                assert_eq!(history.matches(finding).count(), 1, "{history}");
+                assert!(history.contains("first pass"));
+                Ok(say("rechecked"))
+            }
+            "fix" => Ok(say("first pass")),
+            "check" => {
+                let posts: Vec<_> = r
+                    .messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        Message::Results(rs) if rs[0].name == "post" => Some(&rs[0]),
+                        _ => None,
+                    })
+                    .collect();
+                Ok(match posts.as_slice() {
+                    [] => note("typo", "invalid address"),
+                    [unknown] => {
+                        assert!(unknown.error);
+                        note("fix", "shutdown can overlap")
+                    }
+                    [_, sent] => {
+                        assert!(
+                            !sent.error
+                                && sent.content.contains("idle")
+                                && sent.content.contains("lead"),
+                            "{sent:?}"
+                        );
+                        if history.contains("lead → check: received") {
+                            say("verification done")
+                        } else {
+                            wait()
+                        }
+                    }
+                    _ => panic!("{history}"),
+                })
+            }
+            "lead" if r.tools.len() == 1 && r.tools[0].name == "subagent" => {
+                Ok(assign("fix", "initial implementation"))
+            }
+            "lead" if history.contains("Report: rechecked") => Ok(say("integrated")),
+            "lead" if history.contains("revisit the issue") => Ok(wait()),
+            "lead" if history.contains("Report: verification done") => {
+                Ok(assign("fix", "revisit the issue"))
+            }
+            "lead" if history.contains(finding) && !history.contains("received") => {
+                Ok(note("check", "received"))
+            }
+            "lead"
+                if history.contains("Report: first pass")
+                    && !history.contains("verify shutdown") =>
+            {
+                Ok(assign("check", "verify shutdown"))
+            }
+            "lead" => Ok(wait()),
+            _ => panic!("unexpected worker {}", r.agent),
+        }
+    });
+    let mut session = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut session, "implement then verify", Mode::Swarm),
+    )
+    .await??;
+    assert_eq!(answer, "integrated");
+    assert_eq!(
+        session
+            .posts
+            .iter()
+            .filter(|p| p.to.as_deref() == Some("fix"))
+            .count(),
+        1
+    );
+    assert!(
+        !session
+            .posts
+            .iter()
+            .any(|p| p.to.as_deref() == Some("typo"))
+    );
+    Ok(())
+}
+
 struct LiveLead;
 #[async_trait::async_trait]
 impl Model for LiveLead {
