@@ -49,7 +49,7 @@ async fn direct_commands_need_no_model_or_permission_and_only_share_on_submit() 
     ui.settings.workspace = Workspace::new(dir.path())?;
     ui.settings.workspace.set_shell_sandbox(false);
     ui.settings.access = Access::Read;
-    ui.mode = Mode::Plan;
+    ui.default_mode = Mode::Plan;
     enter(&mut ui, "!printf 'hello' > sample; cat sample");
     assert!(!ui.busy() && ui.inputs.is_empty());
     finish(&mut ui).await;
@@ -81,7 +81,7 @@ async fn direct_commands_need_no_model_or_permission_and_only_share_on_submit() 
 #[tokio::test]
 async fn a_private_paste_cannot_be_sent_to_the_lead_or_tab_queue() {
     let mut ui = ui();
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut ui, Mode::Chat);
     ui.paste_text(&format!("!!printf private_result # {}", "x".repeat(2000)));
     assert!(ui.edit.lines()[0].starts_with("!![pasted "));
     assert!(render(&mut ui, 72, 6).contains("sandbox · private"));
@@ -99,7 +99,7 @@ async fn a_private_paste_cannot_be_sent_to_the_lead_or_tab_queue() {
 #[tokio::test]
 async fn queued_turn_owns_its_shell_results_and_recall_keeps_them_in_order() {
     let mut ui = ui();
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut ui, Mode::Chat);
     enter(&mut ui, "!printf first");
     ui.edit = editor("explain");
     ui.key(KeyEvent::new(K::Tab, Mod::NONE));
@@ -120,7 +120,7 @@ async fn queued_turn_owns_its_shell_results_and_recall_keeps_them_in_order() {
 #[tokio::test]
 async fn escape_stops_only_the_user_shell_and_keeps_the_partial_result() {
     let mut ui = ui();
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut ui, Mode::Chat);
     enter(&mut ui, "!printf partial; sleep 30");
     tokio::time::timeout(Duration::from_secs(4), async {
         while !ui

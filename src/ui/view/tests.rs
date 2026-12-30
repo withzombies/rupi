@@ -4,7 +4,7 @@ use crate::ui::testing::{render, ui};
 #[test]
 fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
     let mut u = ui();
-    u.active = Mode::Swarm;
+    u.default_mode = Mode::Swarm;
     u.update("dev".into(), Update::Start("test".into()));
     u.update(
         "dev".into(),
@@ -27,8 +27,7 @@ fn a_failed_worker_has_a_distinct_status_until_its_next_assignment() {
 #[tokio::test(start_paused = true)]
 async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
-    u.active = Mode::Swarm;
+    testing::mark_busy(&mut u, Mode::Swarm);
     u.meter.started = Some(Instant::now());
     u.meter.tokens = 500;
     u.update(
@@ -71,8 +70,7 @@ async fn swarm_status_shows_active_workers_and_failures_on_a_phone() {
 #[tokio::test(start_paused = true)]
 async fn slow_requests_are_distinct_from_elapsed_turn_time_and_never_reveal_reasoning() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
-    u.active = Mode::Swarm;
+    testing::mark_busy(&mut u, Mode::Swarm);
     u.update("docs".into(), Update::Start("review docs".into()));
     u.update(
         "docs".into(),
@@ -193,7 +191,7 @@ fn joining_workers_preserve_the_selected_transcript_even_during_approval() {
 #[test]
 fn opening_a_user_post_shows_the_message_without_selecting_another_author() {
     let mut u = ui();
-    u.active = Mode::Swarm;
+    u.default_mode = Mode::Swarm;
     u.update("dev".into(), Update::Start("implementation".into()));
     u.update(
         "you".into(),
@@ -247,11 +245,9 @@ fn board_roster_filter_follow_and_zoom() {
 async fn permissions_cannot_unlock_a_running_plan_and_preserve_other_modes() {
     let mut u = ui();
     u.submit("/plan");
-    u.active = u.mode;
-    assert_eq!(u.active, Mode::Plan);
-    u.job = Some(tokio::spawn(std::future::pending()));
-    let (tx, rx) = tokio::sync::watch::channel(Access::Ask);
-    u.commands.control = Some(tx);
+    assert_eq!(u.mode(), Mode::Plan);
+    testing::mark_busy(&mut u, Mode::Plan);
+    let rx = u.run.as_ref().unwrap().access.subscribe();
     for c in "/yolo".chars() {
         u.key(KeyEvent::new(K::Char(c), Mod::NONE));
     }
@@ -262,7 +258,10 @@ async fn permissions_cannot_unlock_a_running_plan_and_preserve_other_modes() {
     u.cancel();
 
     u.submit("/auto");
-    assert_eq!((u.mode, u.settings.access), (Mode::Chat, Access::Write));
+    assert_eq!(
+        (u.default_mode, u.settings.access),
+        (Mode::Chat, Access::Write)
+    );
     for (command, mode) in [
         ("/persistent", Mode::Persistent),
         ("/goal", Mode::Goal),
@@ -271,7 +270,7 @@ async fn permissions_cannot_unlock_a_running_plan_and_preserve_other_modes() {
         u.submit(command);
         for (permission, access) in [("/yolo", Access::All), ("/auto", Access::Write)] {
             u.submit(permission);
-            assert_eq!((u.mode, u.settings.access), (mode, access));
+            assert_eq!((u.default_mode, u.settings.access), (mode, access));
             let line = render(&mut u, 40, 18);
             assert!(
                 line.to_lowercase().contains(&command[1..]) && line.contains(&permission[1..]),
@@ -284,9 +283,8 @@ async fn permissions_cannot_unlock_a_running_plan_and_preserve_other_modes() {
 #[tokio::test]
 async fn live_commands_even_during_approval() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
-    let (tx, rx) = tokio::sync::watch::channel(Access::Ask);
-    u.commands.control = Some(tx);
+    testing::mark_busy(&mut u, Mode::Chat);
+    let rx = u.run.as_ref().unwrap().access.subscribe();
     let (answer, _wait) = tokio::sync::oneshot::channel();
     u.update(
         "alpha".into(),
@@ -314,8 +312,7 @@ async fn live_commands_even_during_approval() {
 #[tokio::test]
 async fn approval_preserves_board_and_pastes_require_enter() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
-    u.active = Mode::Swarm;
+    testing::mark_busy(&mut u, Mode::Swarm);
     u.open(Panel::Board);
     let (answer, mut wait) = tokio::sync::oneshot::channel();
     u.update(
@@ -356,7 +353,7 @@ async fn approval_preserves_board_and_pastes_require_enter() {
 #[tokio::test]
 async fn typing_through_an_approval_cannot_accept_it() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut u, Mode::Chat);
     u.edit = editor("onl");
     let (answer, mut wait) = tokio::sync::oneshot::channel();
     u.update(
@@ -382,8 +379,7 @@ async fn typing_through_an_approval_cannot_accept_it() {
 #[tokio::test]
 async fn busy_editor_keeps_shortcut_letters_paths_and_unsent_text() {
     let mut u = ui();
-    u.job = Some(tokio::spawn(std::future::pending()));
-    u.active = Mode::Swarm;
+    testing::mark_busy(&mut u, Mode::Swarm);
     let message = "also test a/b?";
     for c in message.chars() {
         assert!(u.key(KeyEvent::new(K::Char(c), Mod::NONE)).is_none());
@@ -406,7 +402,7 @@ async fn control_commands_are_not_prompts_and_busy_paste_stays_a_draft() {
     u.key(KeyEvent::new(K::Up, Mod::NONE));
     assert_eq!(u.edit.lines(), ["last coding prompt"]);
     u.edit = editor("");
-    u.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut u, Mode::Chat);
     u.paste_text("please review\nthis code");
     u.cancel();
     assert_eq!(u.edit.lines(), ["please review", "this code"]);

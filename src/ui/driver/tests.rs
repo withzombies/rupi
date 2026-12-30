@@ -18,7 +18,7 @@ async fn disconnect_checkpoints_undelivered_input_before_going_idle() -> Result<
         ..enter
     }));
     assert!(ui.tick().await.is_some());
-    ui.rx.close();
+    ui.run.as_mut().unwrap().updates.close();
     assert!(ui.tick().await.is_none());
     assert!(!ui.busy() && ui.queue.paused);
     assert_eq!(ui.edit.lines(), ["my draft"]);

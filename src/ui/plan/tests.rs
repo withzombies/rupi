@@ -19,7 +19,7 @@ async fn approval_starts_a_chat_turn_with_the_actual_plan_and_the_same_permissio
     }
     assert!(!ui.busy());
     key(&mut ui, K::Enter, Mod::NONE);
-    assert!(ui.busy() && ui.mode == Mode::Chat && ui.active == Mode::Chat);
+    assert!(ui.busy() && ui.default_mode == Mode::Chat && ui.mode() == Mode::Chat);
     assert_eq!(ui.settings.access, Access::Ask);
     let run = model.next(&mut ui).await;
     assert_eq!(run.answers, [proposal]);
@@ -55,7 +55,7 @@ async fn typed_or_pasted_revisions_stay_read_only_until_the_latest_plan_is_appro
     assert!(frame.contains("Use kqueue"), "{frame}");
     key(&mut ui, K::Enter, Mod::NONE);
     let revision = model.next(&mut ui).await;
-    assert_eq!(ui.active, Mode::Plan);
+    assert_eq!(ui.mode(), Mode::Plan);
     assert!(
         revision
             .users
@@ -130,7 +130,7 @@ async fn only_a_successful_planning_turn_opens_the_implementation_prompt() -> Re
     assert!(!render(&mut ui, 72, 6).contains("Plan ready"));
     ui.changes = "some diff".into();
     ui.submit("/review");
-    assert_eq!(ui.active, Mode::Plan);
+    assert_eq!(ui.mode(), Mode::Plan);
     model.complete(&mut ui, "no findings").await;
     assert!(!render(&mut ui, 72, 6).contains("Plan ready"));
     ui.submit("/plan fail");
@@ -268,7 +268,7 @@ async fn retrying_a_rejected_one_shot_request_keeps_its_mode_and_review_scope() 
         let next = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
         ui.submit(&next);
         let run = model.next(&mut ui).await;
-        assert_eq!(ui.active, Mode::Plan);
+        assert_eq!(ui.mode(), Mode::Plan);
         assert!(!run.tools.iter().any(|t| t == "write"));
         let review = command.starts_with("/review");
         assert_eq!(

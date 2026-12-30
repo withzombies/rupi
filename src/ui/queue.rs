@@ -127,10 +127,10 @@ impl Ui {
             text
         };
         // Only a manual prompt should start another persistent run.
-        let mode = if self.active == Mode::Persistent || self.mode == Mode::Persistent {
+        let mode = if self.mode() == Mode::Persistent || self.default_mode == Mode::Persistent {
             Mode::Chat
         } else {
-            self.mode
+            self.default_mode
         };
         // Freeze literal paste markers before later drafts can reuse them.
         let mut turn = Turn::new(self.pastes.fold(text), mode);
@@ -150,7 +150,7 @@ impl Ui {
             return;
         }
         if let Some(mut turn) = self.queue.retract() {
-            self.edit = turn.editable(self.mode);
+            self.edit = turn.editable(self.default_mode);
             self.images = turn.images;
             turn.staged.append(&mut self.staged);
             self.staged = turn.staged;

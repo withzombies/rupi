@@ -21,7 +21,7 @@ pub(super) enum Update {
     Plan(Vec<Todo>),
     Usage(Option<u64>, usize),
     Input(Prompt),
-    Finished(Purpose, Session, Result<String>),
+    Finished(Session, Result<String>),
 }
 pub(super) struct Prompt {
     pub title: String,

@@ -17,7 +17,9 @@ impl Ui {
         for notice in self.session.jobs.notifications() {
             self.note(format!("  Background {notice}"), LILAC);
         }
-        while let Ok((who, u)) = self.rx.try_recv() {
+        while let Some(run) = &mut self.run
+            && let Ok((who, u)) = run.updates.try_recv()
+        {
             self.update(who, u)
         }
         if self.commands.task.as_ref().is_some_and(|t| t.is_finished())
@@ -25,7 +27,11 @@ impl Ui {
         {
             self.commands.next = s
         }
-        if self.busy() && self.rx.is_closed() && self.rx.is_empty() {
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.updates.is_closed() && run.updates.is_empty())
+        {
             self.cancel();
             self.note("Agent stopped unexpectedly", GOLD)
         }

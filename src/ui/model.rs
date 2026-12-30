@@ -102,21 +102,18 @@ impl Model for LiveModel {
     }
 }
 
-impl commands::Commands {
-    pub fn start_model(
-        &mut self,
-        choice: &Choice,
-        updates: bridge::Channel,
-        model_for: ModelFactory,
-    ) -> Arc<dyn Model> {
-        let (tx, rx) = watch::channel(choice.clone());
-        self.model = Some(tx);
-        Arc::new(LiveModel {
-            choice: rx,
-            model_for,
-            updates,
-        })
-    }
+pub(super) fn live(
+    choice: &Choice,
+    updates: bridge::Channel,
+    model_for: ModelFactory,
+) -> (Arc<dyn Model>, watch::Sender<Choice>) {
+    let (tx, rx) = watch::channel(choice.clone());
+    let model = LiveModel {
+        choice: rx,
+        model_for,
+        updates,
+    };
+    (Arc::new(model), tx)
 }
 
 impl Ui {
@@ -169,8 +166,8 @@ impl Ui {
                 choice.cap_output();
             }
             remember(&mut self.list, choice);
-            if let Some(model) = &self.commands.model {
-                model.send_replace(choice.clone());
+            if let Some(run) = &self.run {
+                run.model.send_replace(choice.clone());
             }
         }
         let info = if cmd == "/effort" {

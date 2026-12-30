@@ -68,7 +68,7 @@ impl Ui {
         } else {
             rest
         };
-        self.attach(paths, draft, Some(caption.into()), self.mode);
+        self.attach(paths, draft, Some(caption.into()), self.default_mode);
         true
     }
 
@@ -180,7 +180,7 @@ impl Ui {
                     && !self.edit.lines().join("\n").trim().is_empty()
                 {
                     let draft = self.edit.lines().join("\n");
-                    self.attach(paths, &draft, None, self.mode);
+                    self.attach(paths, &draft, None, self.default_mode);
                 } else if !paths.is_empty() && rest.is_empty() && !s.ends_with(char::is_whitespace)
                 {
                     self.edit.insert_str(format!("{s} "));

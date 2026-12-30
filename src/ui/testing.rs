@@ -79,11 +79,10 @@ pub(super) fn ui_with_model() -> Ui {
     scripted_ui().0
 }
 
-fn scripted_ui() -> (Ui, Script) {
-    let mut ui = ui();
+fn choice() -> Choice {
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();
-    let choice = Choice {
+    Choice {
         vision: None,
         provider: "local".into(),
         id: "test".into(),
@@ -92,7 +91,28 @@ fn scripted_ui() -> (Ui, Script) {
         context: Some(8192),
         input_limit: None,
         output_limit: Some(3072),
-    };
+    }
+}
+
+/// Rendering tests supply events directly without starting a provider.
+pub(super) fn mark_busy(ui: &mut Ui, mode: Mode) -> bridge::Channel {
+    let (tx, updates) = mpsc::unbounded_channel();
+    let alive = tx.clone();
+    ui.run = Some(turn::Running {
+        purpose: turn::Purpose::Prompt(mode),
+        task: tokio::spawn(async move { alive.closed().await }),
+        updates,
+        access: tokio::sync::watch::channel(ui.settings.access).0,
+        model: tokio::sync::watch::channel(choice()).0,
+        lead: None,
+        swarm: None,
+    });
+    tx
+}
+
+fn scripted_ui() -> (Ui, Script) {
+    let mut ui = ui();
+    let choice = choice();
     ui.choice = Some(choice.clone());
     ui.list.models.push(choice);
     let provider = script(&mut ui);
@@ -206,7 +226,7 @@ impl Script {
                 }
                 tokio::select! {
                     biased;
-                    update = ui.rx.recv() => {
+                    update = ui.run.as_mut().unwrap().updates.recv() => {
                         let (who, update) = update.expect("agent exited without finishing");
                         ui.update(who, update);
                     }
@@ -233,10 +253,12 @@ impl Script {
     /// Finish the current turn through the real agent, stopping before the
     /// next queued turn asks for its own response.
     pub async fn complete(&mut self, ui: &mut Ui, answer: &str) {
-        let id = ui.job.as_ref().expect("no active turn").id();
+        let id = ui.run.as_ref().expect("no active turn").task.id();
         self.next(ui).await.answer(answer);
         let extra = self
-            .pump_until(ui, |ui| ui.job.as_ref().is_some_and(|job| job.id() != id))
+            .pump_until(ui, |ui| {
+                ui.run.as_ref().is_some_and(|run| run.task.id() != id)
+            })
             .await;
         assert!(
             extra.is_none(),
@@ -311,5 +333,17 @@ pub(super) async fn wait_for_jobs(ui: &Ui) -> Result<()> {
         }
     })
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_the_terminal_cancels_the_current_model_request() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("/plan design an endpoint");
+    let mut pending = model.next(&mut ui).await;
+    drop(ui);
+    tokio::time::timeout(Duration::from_secs(1), pending.reply.closed())
+        .await
+        .expect("a detached turn kept running after the terminal closed");
     Ok(())
 }

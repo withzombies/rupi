@@ -107,6 +107,7 @@ impl Board {
 }
 impl Ui {
     pub(super) fn board_key(&mut self, code: K) {
+        let live = self.swarm().is_some();
         let b = &mut self.board;
         match code {
             K::Esc | K::Char('q') if b.zoom => b.zoom = false,
@@ -174,7 +175,7 @@ impl Ui {
                 b.zoom = !b.zoom
             }
             K::Char('m') => {
-                if self.commands.swarm.is_some() {
+                if live {
                     let msg = if b.focus == 0 {
                         format!("/post @{} ", b.names[b.member])
                     } else {
@@ -225,11 +226,12 @@ fn list(f: &mut Frame, area: Rect, items: Vec<String>, i: usize, active: bool) {
     )
 }
 pub(super) fn draw(f: &mut Frame, ui: &mut Ui, area: Rect) {
+    let live = ui.swarm().is_some();
     let b = &mut ui.board;
     let narrow = area.width < 78;
     let [head, body, hints] =
         Layout::vertical([Length(1), Min(1), Length(if narrow { 2 } else { 1 })]).areas(area);
-    let follow = if ui.commands.swarm.is_none() {
+    let follow = if !live {
         "saved"
     } else if b.follow {
         "● live"

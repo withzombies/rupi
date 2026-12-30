@@ -13,7 +13,7 @@ fn fuzzy_and_live() {
 #[tokio::test]
 async fn retry_targets_one_live_inference_and_ignores_stale_handles() {
     let mut ui = testing::ui();
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut ui, Mode::Chat);
     let now = tokio::time::Instant::now();
     let (lead, mut lead_rx) = oneshot::channel();
     let (peer, mut peer_rx) = oneshot::channel();
@@ -54,9 +54,7 @@ fn copy_buffer_excludes_discarded_text_but_keeps_the_previous_step() {
 #[tokio::test]
 async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
     let mut ui = testing::ui();
-    let (tx, rx) = mpsc::unbounded_channel();
-    ui.rx = rx;
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    let tx = testing::mark_busy(&mut ui, Mode::Chat);
     ui.last_answer = "previous".into();
     // Inference can complete while the terminal is waiting for keyboard
     // input. The journal will have marked this turn interrupted on stop.
@@ -64,17 +62,11 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
         .unwrap();
     tx.send((
         "lead".into(),
-        Update::Finished(
-            Purpose::Prompt(Mode::Chat),
-            Session::default(),
-            Ok("late answer".into()),
-        ),
+        Update::Finished(Session::default(), Ok("late answer".into())),
     ))
     .unwrap();
     ui.live_submit("/stop");
-    while let Ok((who, update)) = ui.rx.try_recv() {
-        ui.update(who, update);
-    }
+    ui.tick().await;
     assert!(tx.is_closed() && !ui.busy());
     assert_eq!(ui.last_answer, "previous");
     assert!(ui.partial_answer.is_empty());
@@ -136,7 +128,7 @@ async fn saved_board_ignores_reused_names_in_later_turns() {
 async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
     let mut ui = testing::ui_with_model();
     ui.start("work together", Mode::Swarm);
-    let job = ui.job.as_ref().unwrap().id();
+    let job = ui.run.as_ref().unwrap().task.id();
     for command in ["/effort", "/tokens", "/limits"] {
         ui.commands.set_live(command);
         assert!(
@@ -159,18 +151,18 @@ async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
     assert_eq!(endpoint.max_tokens, 3072);
     assert_eq!(endpoint.effort, Some(Effort::None));
     assert_eq!(endpoint.max_concurrency(), Some(2));
-    let active = ui.commands.model.as_ref().unwrap().borrow().clone();
+    let active = ui.run.as_ref().unwrap().model.borrow().clone();
     assert_eq!(active.endpoint.max_tokens, 3072);
     assert_eq!(active.endpoint.effort, Some(Effort::None));
-    assert_eq!(job, ui.job.as_ref().unwrap().id());
+    assert_eq!(job, ui.run.as_ref().unwrap().task.id());
     ui.live_submit("/effort auto");
     assert!(ui.choice.as_ref().unwrap().endpoint.effort.is_none());
     assert!(ui.list.models[0].endpoint.effort.is_none());
     assert!(
-        ui.commands
-            .model
+        ui.run
             .as_ref()
             .unwrap()
+            .model
             .borrow()
             .endpoint
             .effort
@@ -229,7 +221,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
             .run(&mut Session::default(), "build", Mode::Chat)
             .await
     });
-    ui.job = Some(tokio::spawn(std::future::pending()));
+    testing::mark_busy(&mut ui, Mode::Chat);
     tokio::time::timeout(Duration::from_secs(6), async {
         while ui.shells().count() < 2 {
             let (who, update) = rx.recv().await.unwrap();

@@ -103,7 +103,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
     ui.images.push(Image::new("image/jpeg", b"unsent")?);
     worker.answer("checked");
     model.complete(&mut ui, "integrated").await;
-    assert_eq!(ui.active, Mode::Chat);
+    assert_eq!(ui.mode(), Mode::Chat);
     assert_eq!(ui.last_prompt, long);
     assert!(ui.commands.task.is_none());
     model.complete(&mut ui, "tested").await;
@@ -143,23 +143,23 @@ async fn queued_chat_takes_priority_and_leaves_persistent_mode_selected() {
     ui.edit = editor("second");
     key(&mut ui, K::Tab, Mod::NONE);
     model.complete(&mut ui, "answer").await;
-    assert_eq!(ui.active, Mode::Chat);
+    assert_eq!(ui.mode(), Mode::Chat);
     assert_eq!(ui.last_prompt, "first");
     assert!(*ready.borrow());
     model.complete(&mut ui, "first response").await;
-    assert_eq!(ui.active, Mode::Chat);
+    assert_eq!(ui.mode(), Mode::Chat);
     assert_eq!(ui.last_prompt, "second");
     assert!(!*ready.borrow());
     model.complete(&mut ui, "second response").await;
     ui.submit("manual");
-    assert_eq!(ui.active, Mode::Persistent);
+    assert_eq!(ui.mode(), Mode::Persistent);
     ui.cancel();
 }
 
 #[tokio::test]
 async fn stop_pauses_until_explicit_resume_or_recall() {
     let mut ui = testing::ui_with_model();
-    ui.mode = Mode::Goal;
+    ui.default_mode = Mode::Goal;
     ui.start("initial", Mode::Goal);
     for text in ["first", "second"] {
         ui.edit = editor(text);
@@ -176,7 +176,7 @@ async fn stop_pauses_until_explicit_resume_or_recall() {
     assert_eq!(ui.edit.lines(), ["second"]);
     key(&mut ui, K::Down, Mod::ALT);
     assert_eq!(ui.last_prompt, "first");
-    assert_eq!(ui.active, Mode::Goal);
+    assert_eq!(ui.mode(), Mode::Goal);
     assert_eq!(ui.edit.lines(), ["second"]);
     assert!(ui.queue.items.is_empty() && ui.busy());
     ui.cancel();

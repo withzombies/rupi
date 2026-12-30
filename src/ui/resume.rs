@@ -64,7 +64,7 @@ impl Ui {
             } else if i + 1 == len {
                 let latest = t.steering.last().unwrap_or(&t.prompt);
                 let draft = self.pastes.fold(clean(latest));
-                self.edit = Turn::new(draft, t.mode).editable(self.mode);
+                self.edit = Turn::new(draft, t.mode).editable(self.default_mode);
             }
             if i + 4 >= len {
                 self.note(format!("› {}", t.prompt), MINT);

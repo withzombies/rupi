@@ -124,8 +124,8 @@ impl Ui {
         match self.launch(&mut Turn::new(draft, mode)) {
             Ok(()) => {
                 self.answer = editor("");
-                if mode == Mode::Chat && self.mode == Mode::Plan {
-                    self.mode = Mode::Chat;
+                if mode == Mode::Chat && self.default_mode == Mode::Plan {
+                    self.default_mode = Mode::Chat;
                 }
             }
             Err(error) => self.hint = format!("Couldn't start · {error:#}"),

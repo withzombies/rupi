@@ -1,6 +1,26 @@
 //! Own one submission and its attachments from the editor (or the queue)
 //! through launch. Only a successful launch consumes its pending input.
 use super::*;
+use tokio::sync::watch;
+
+/// One owner for everything that can affect a running agent. Taking it
+/// closes the update stream, including any buffered completion messages.
+pub(super) struct Running {
+    pub purpose: Purpose,
+    pub task: JoinHandle<()>,
+    pub updates: mpsc::UnboundedReceiver<(String, Update)>,
+    pub access: watch::Sender<Access>,
+    pub model: watch::Sender<Choice>,
+    pub lead: Option<LeadInput>,
+    pub swarm: Option<SwarmInput>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Dropping a bare JoinHandle would detach the agent.
+        self.task.abort();
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
@@ -67,12 +87,20 @@ impl Turn {
 }
 
 impl Ui {
-    pub(super) fn finish_turn(
-        &mut self,
-        purpose: Purpose,
-        session: Session,
-        result: Result<String>,
-    ) {
+    pub(super) fn mode(&self) -> Mode {
+        self.run
+            .as_ref()
+            .map_or(self.default_mode, |run| run.purpose.mode())
+    }
+
+    pub(super) fn swarm(&self) -> Option<&SwarmInput> {
+        self.run.as_ref()?.swarm.as_ref()
+    }
+
+    pub(super) fn finish_turn(&mut self, session: Session, result: Result<String>) {
+        let Some(purpose) = self.run.take().map(|run| run.purpose) else {
+            return;
+        };
         self.hint.clear();
         self.session = session;
         self.recount();
@@ -82,13 +110,13 @@ impl Ui {
         if let Some(text) = answer {
             self.last_answer = clean(text);
             self.partial_answer.clear();
-            if self.active == Mode::Swarm && result.is_err() {
+            if purpose.mode() == Mode::Swarm && result.is_err() {
                 self.note(text, GOLD);
             }
         }
         self.close_turn(if result.is_ok() { "done" } else { "stopped" });
         match result {
-            Ok(s) if self.active == Mode::Goal => self.note(s, MINT),
+            Ok(s) if purpose.mode() == Mode::Goal => self.note(s, MINT),
             Err(e) => {
                 self.last_error = clean(&format!("{e:#}"));
                 self.note(format!("  ! {e:#}"), Color::LightRed);
@@ -109,11 +137,6 @@ impl Ui {
     }
 
     fn close_turn(&mut self, state: &str) {
-        self.job = None;
-        self.commands.control = None;
-        self.commands.model = None;
-        self.commands.lead = None;
-        self.commands.swarm = None;
         self.meter.finish();
         for member in self.members.values_mut() {
             member.shell = None;
@@ -126,14 +149,12 @@ impl Ui {
     }
 
     pub(super) fn cancel(&mut self) {
-        let Some(job) = self.job.take() else { return };
-        job.abort();
+        if self.run.take().is_none() {
+            return;
+        }
         self.queue.recover();
         self.log_interruption();
         self.commands.set_live("");
-        // Closing a channel still delivers buffered events. A late Finished
-        // must not replace the interrupted session.
-        self.rx = mpsc::unbounded_channel().1;
         self.inputs.clear();
         self.finish_partial("lead");
         self.close_turn("cancelled");
@@ -155,7 +176,7 @@ impl Ui {
         if let Err(e) = self.launch(&mut turn) {
             self.edit = match command {
                 Some(original) => editor(original),
-                None => turn.editable(self.mode),
+                None => turn.editable(self.default_mode),
             };
             self.images = turn.images;
             self.staged = turn.staged;
@@ -183,10 +204,9 @@ impl Ui {
             .as_ref()
             .context("No model · /models to refresh")?;
         let (tx, rx) = mpsc::unbounded_channel();
-        self.rx = rx;
+        let (provider, model) = model::live(choice, tx.clone(), self.model_for.clone());
         let mut agent = self.settings.agent(
-            self.commands
-                .start_model(choice, tx.clone(), self.model_for.clone()),
+            provider,
             Arc::new(Bridge(
                 tx.clone(),
                 self.settings.workspace.root().to_path_buf(),
@@ -196,7 +216,7 @@ impl Ui {
                     .unwrap_or_default(),
             )),
         );
-        self.commands.control = Some(agent.access_channel());
+        let access = agent.access_channel();
         if mode == Mode::Persistent {
             agent.yield_to_queue(self.queue.watch());
         }
@@ -229,7 +249,6 @@ impl Ui {
             started: Some(Instant::now()),
             ..Default::default()
         };
-        self.active = mode;
         for (i, line) in clean(draft).lines().enumerate() {
             let prefix = if i == 0 { "› " } else { "  " };
             self.pending.push(Line::from(vec![
@@ -244,7 +263,7 @@ impl Ui {
         if capture {
             self.changes.clear();
         }
-        self.job = Some(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let mut before = None;
             let prepare = async {
                 let mut staged = context.resolve().await;
@@ -270,8 +289,17 @@ impl Ui {
             {
                 let _ = tx.send(("lead".into(), Update::Changes(patch)));
             }
-            let _ = tx.send(("lead".into(), Update::Finished(purpose, session, result)));
-        }));
+            let _ = tx.send(("lead".into(), Update::Finished(session, result)));
+        });
+        self.run = Some(Running {
+            purpose,
+            task,
+            updates: rx,
+            access,
+            model,
+            lead: None,
+            swarm: None,
+        });
         Ok(())
     }
 }

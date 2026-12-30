@@ -5,7 +5,6 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::Style,
 };
-use tokio::sync::watch;
 
 type Entry = (&'static str, &'static str);
 const ALWAYS: &[Entry] = &[
@@ -96,10 +95,6 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
 pub(super) struct Commands {
     pub live: TextArea<'static>,
     pub selected: usize,
-    pub control: Option<watch::Sender<Access>>,
-    pub model: Option<watch::Sender<Choice>>,
-    pub lead: Option<LeadInput>,
-    pub swarm: Option<SwarmInput>,
     pub suggest: bool,
     pub next: String,
     pub task: Option<JoinHandle<Result<String>>>,
@@ -155,20 +150,20 @@ impl Ui {
         }
     }
     pub(super) fn set_access(&mut self, access: Access) {
-        if self.busy() && self.active == Mode::Plan {
+        if self.busy() && self.mode() == Mode::Plan {
             self.hint = "Plan remains read-only".into();
             return;
         }
         self.settings.access = access;
-        if let Some(tx) = &self.commands.control {
-            tx.send_if_modified(|a| {
+        if let Some(run) = &self.run {
+            run.access.send_if_modified(|a| {
                 let changed = *a != access;
                 *a = access;
                 changed
             });
         }
-        if !self.busy() && self.mode == Mode::Plan {
-            self.mode = Mode::Chat
+        if !self.busy() && self.default_mode == Mode::Plan {
+            self.default_mode = Mode::Chat
         }
     }
     pub(super) fn prune_prompts(&mut self) {
@@ -179,7 +174,7 @@ impl Ui {
         }
     }
     fn send_post(&self, arg: &str) -> Result<()> {
-        let swarm = self.commands.swarm.as_ref().context("No active swarm")?;
+        let swarm = self.swarm().context("No active swarm")?;
         let (to, body) = match arg.trim().strip_prefix('@') {
             Some(addressed) => {
                 let (name, text) = addressed
@@ -360,7 +355,7 @@ impl Ui {
                         || self.session.jobs.running() > 0)
             })
         }
-        if self.commands.swarm.is_none() {
+        if self.swarm().is_none() {
             entries.retain(|(cmd, _)| *cmd != "/post")
         }
         entries
@@ -464,7 +459,7 @@ pub(super) fn picker(f: &mut Frame, ui: &Ui, area: Rect) -> bool {
         f.render_widget(&ui.commands.live, editor);
         let hint = if !ui.hint.is_empty() {
             ui.hint.as_str()
-        } else if ui.commands.swarm.is_none() {
+        } else if ui.swarm().is_none() {
             " Swarm ended · Esc back"
         } else {
             " @name or all · Enter send · Esc"

@@ -78,7 +78,7 @@ impl Drop for Screen {
     }
 }
 fn status(ui: &Ui, width: u16) -> Line<'static> {
-    let mode = if ui.busy() { ui.active } else { ui.mode };
+    let mode = ui.mode();
     let (label, color) = if mode == Mode::Plan {
         ("plan", LILAC)
     } else {
@@ -311,7 +311,7 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
         let lead = ui.members.get("lead");
         let mut state = lead.map(|m| m.state.as_str()).unwrap_or("working");
-        if ui.active == Mode::Swarm
+        if ui.mode() == Mode::Swarm
             && matches!(
                 state.split_whitespace().next(),
                 Some("working" | "thinking" | "replying" | "board" | "subagent")
@@ -349,11 +349,11 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
             } else {
                 name
             };
-            if label != "lead" || ui.active == Mode::Swarm {
+            if label != "lead" || ui.mode() == Mode::Swarm {
                 text.push(label.to_owned().fg(LILAC));
             }
         } else if let Some((name, _, progress)) = &slowest {
-            if name.as_str() != "lead" || ui.active == Mode::Swarm {
+            if name.as_str() != "lead" || ui.mode() == Mode::Swarm {
                 text.push(format!("{name} ").fg(LILAC));
             }
             text.push(progress.clone().bold());

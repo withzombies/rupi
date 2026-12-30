@@ -20,7 +20,7 @@ mod shell;
 #[cfg(test)]
 mod testing;
 mod turn;
-use turn::{Purpose, Turn};
+use turn::Turn;
 mod view;
 use super::*;
 use bridge::{Bridge, Prompt, Update};
@@ -137,8 +137,7 @@ struct Ui {
     scrollback: selection::Scrollback,
     check_model: bool,
     settings: Settings,
-    mode: Mode,
-    active: Mode,
+    default_mode: Mode,
     choice: Option<Choice>,
     list: Catalog,
     session: Session,
@@ -166,8 +165,7 @@ struct Ui {
     board: board::Board,
     pending: Vec<Line<'static>>,
     meter: Meter,
-    job: Option<JoinHandle<()>>,
-    rx: mpsc::UnboundedReceiver<(String, Update)>,
+    run: Option<turn::Running>,
     hint: String,
 }
 impl Ui {
@@ -199,8 +197,7 @@ impl Ui {
             scrollback: Default::default(),
             check_model: false,
             settings,
-            mode,
-            active: mode,
+            default_mode: mode,
             choice,
             list,
             session: Session::default(),
@@ -228,13 +225,12 @@ impl Ui {
             board: Default::default(),
             pending: vec![],
             meter: Meter::default(),
-            job: None,
-            rx: mpsc::unbounded_channel().1,
+            run: None,
             hint: String::new(),
         }
     }
     fn busy(&self) -> bool {
-        self.job.is_some()
+        self.run.is_some()
     }
     fn load_history(&mut self) {
         if !self.history_loaded {
@@ -369,6 +365,7 @@ impl Ui {
             return;
         }
         self.finish_partial(&who);
+        let mode = self.mode();
         let m = self.members.entry(who.clone()).or_default();
         match u {
             Update::Changes(diff) => self.changes = diff,
@@ -395,14 +392,20 @@ impl Ui {
                 m.done = false;
             }
             Update::Shell(control) => m.shell = Some(control),
-            Update::Lead(input) => self.commands.lead = Some(input),
+            Update::Lead(input) => {
+                if let Some(run) = &mut self.run {
+                    run.lead = Some(input)
+                }
+            }
             Update::Swarm(input) => {
-                self.commands.swarm = Some(input);
+                if let Some(run) = &mut self.run {
+                    run.swarm = Some(input)
+                }
                 self.note("  swarm · lead assigning work · ⌥B board", LILAC);
             }
             Update::Text(..) => unreachable!(),
             Update::Start(task) => {
-                if self.active == Mode::Swarm {
+                if mode == Mode::Swarm {
                     self.board.assign(&who, &task)
                 }
                 m.done = false;
@@ -476,7 +479,7 @@ impl Ui {
                     } else {
                         &m.last_tool
                     };
-                    let actor = if lead && self.active != Mode::Swarm {
+                    let actor = if lead && mode != Mode::Swarm {
                         String::new()
                     } else {
                         format!("{who} · ")
@@ -552,9 +555,7 @@ impl Ui {
                     }
                 }
             }
-            Update::Finished(purpose, session, result) => {
-                self.finish_turn(purpose, session, result)
-            }
+            Update::Finished(session, result) => self.finish_turn(session, result),
         }
     }
 }
@@ -652,7 +653,7 @@ impl Ui {
                     } else {
                         vec![PathBuf::from(arg)]
                     };
-                    self.attach(paths, s, None, self.mode)
+                    self.attach(paths, s, None, self.default_mode)
                 }
             }
             "/suggest" => {
@@ -822,15 +823,15 @@ impl Ui {
             }
             "/auto" | "/yolo" | "/ask" | "/read" => {
                 self.set_access(Access::from_str(&cmd[1..], true).unwrap());
-                if self.mode == Mode::Plan {
-                    self.mode = Mode::Chat
+                if self.default_mode == Mode::Plan {
+                    self.default_mode = Mode::Chat
                 }
             }
             _ if let Some(name) = cmd.strip_prefix('/')
                 && let Ok(mode) = Mode::from_str(name, false) =>
             {
                 if arg.is_empty() {
-                    self.mode = mode
+                    self.default_mode = mode
                 } else {
                     self.start_command(Turn::new(arg, mode), Some(draft))
                 }
@@ -844,7 +845,7 @@ impl Ui {
                 } else {
                     input::unquote_prompt(draft)
                 },
-                self.mode,
+                self.default_mode,
             ),
         }
         false
@@ -1113,8 +1114,8 @@ impl Ui {
                 return Some("/quit".into());
             }
             K::BackTab => {
-                if self.mode == Mode::Plan {
-                    self.mode = Mode::Chat;
+                if self.default_mode == Mode::Plan {
+                    self.default_mode = Mode::Chat;
                     self.settings.access = Access::Ask
                 } else {
                     match self.settings.access {
@@ -1122,7 +1123,7 @@ impl Ui {
                         Access::Ask => self.settings.access = Access::Write,
                         Access::Write => self.settings.access = Access::All,
                         Access::All => {
-                            self.mode = Mode::Plan;
+                            self.default_mode = Mode::Plan;
                             self.settings.access = Access::Ask
                         }
                     }
@@ -1158,9 +1159,9 @@ impl Ui {
                         return None;
                     }
                     match self
-                        .commands
-                        .lead
+                        .run
                         .as_ref()
+                        .and_then(|run| run.lead.as_ref())
                         .context("turn starting")
                         .and_then(|input| {
                             input.send_tracked(&message, self.staged.clone().resolve())
@@ -1169,7 +1170,7 @@ impl Ui {
                             self.queue.steering.push((
                                 Turn {
                                     staged: std::mem::take(&mut self.staged),
-                                    ..Turn::correction(s, self.active)
+                                    ..Turn::correction(s, self.mode())
                                 },
                                 receipt,
                             ));
