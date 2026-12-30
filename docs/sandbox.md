@@ -61,6 +61,16 @@ The inference client and optional Exa search run in rupi itself. Model prompts c
 - **Linux launcher unavailable** — Install Bubblewrap and check that the host permits user namespaces. Containers and distribution policies can restrict them. Rupi can still read and edit files.
 - **Missing dependencies** — Grant a specific external tree read-only, or prepare dependencies before starting. Use a separate writable directory for build products. Packages requiring network downloads may fail.
 
+### Debugging a crash
+
+A debugger may be unable to attach inside the sandbox. During a macOS server build, LLDB couldn't attach and a sanitizer run located the failing operation. For C++ with Clang, try [AddressSanitizer](https://clang.llvm.org/docs/AddressSanitizer.html) and [UndefinedBehaviorSanitizer](https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html) when the toolchain includes their runtimes. For example, adapt these commands to your sources and run them together in one Bash call.
+
+```sh
+c++ -std=c++17 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -Isrc src/example.cpp tests/example_test.cpp -o "$TMPDIR/test" &&
+  UBSAN_OPTIONS=halt_on_error=1 "$TMPDIR/test"
+```
+
 ## Design references
 
 [OpenShell](https://docs.nvidia.com/openshell/latest/) separates filesystem, network and process permissions. Rupi uses that distinction for local commands. [Anthropic's sandbox design](https://www.anthropic.com/engineering/claude-code-sandboxing) describes the Seatbelt and Bubblewrap approach. [Codex's Seatbelt policy](https://github.com/openai/codex/blob/main/codex-rs/sandboxing/src/seatbelt_base_policy.sbpl) is a useful comparison for platform services and process scope.

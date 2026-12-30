@@ -34,6 +34,10 @@ name = "cli"
 required-features = ["cli"]
 
 [[test]]
+name = "live_cli"
+required-features = ["cli"]
+
+[[test]]
 name = "http"
 required-features = ["cli"]
 

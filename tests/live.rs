@@ -240,7 +240,8 @@ async fn superalloy_direct_message_reaches_a_peer_and_changes_its_output() -> Re
     let task = "Start two workers together named sender and receiver. The user will send a code \
                 to sender on the board. Sender must use post with to=receiver to forward the code \
                 directly. Receiver should wait for that message, then write only the code into \
-                receipt.txt. No other files. As lead, let them exchange the code without relaying it +                yourself, then verify the result.";
+                receipt.txt. No other files. As lead, let them exchange the code without relaying it \
+                yourself, then verify the result.";
     let mut session = Session::default();
     let answer = tokio::time::timeout(
         Duration::from_secs(180),

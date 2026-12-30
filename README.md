@@ -187,4 +187,12 @@ The live tests use the first model in the Superalloy catalog and disposable proj
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
 - **Plan → persistent with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
 
-The tests run sequentially so their timings are easier to interpret. Model behavior and timing can vary. [Evaluate a larger project and compare modes](docs/evaluation.md)
+For a separate end-to-end check across three CLI launches, run the following. **This test grants the final goal agent sandboxed Bash access** in a disposable project.
+
+```sh
+cargo test --locked --test live_cli -- --ignored --nocapture
+```
+
+It verifies that planning leaves the project unchanged, two workers and the lead implement the plan under auto permissions, and a goal in the same saved conversation runs a real check. Independent cases exercise the program before and after the goal.
+
+Model behavior and timing can vary. [Evaluate a larger project and compare modes](docs/evaluation.md)
