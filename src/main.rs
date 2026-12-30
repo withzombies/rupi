@@ -276,6 +276,16 @@ impl Observer for Print {
             Event::Thinking(text) if self.thinking => eprint!("{}", clean(text)),
             Event::Usage { .. } if self.thinking => eprintln!(),
             _ if !self.verbose => (),
+            Event::Preparing(p)
+                if p.added == p.bytes || p.bytes / 8192 > (p.bytes - p.added) / 8192 =>
+            {
+                eprintln!(
+                    "  · {} preparing {} · {} bytes",
+                    clean(who),
+                    clean(p.name),
+                    p.bytes
+                )
+            }
             Event::Tool(c) => {
                 eprintln!("  · {} {}", clean(who), clean(&ui::summary(c, &self.root)))
             }

@@ -311,6 +311,10 @@ impl Ui {
                 m.state = "done".into();
                 self.note(format!("  ✓ {who}"), MINT)
             }
+            Update::Preparing(name, bytes, added) => {
+                m.state = format!("preparing {name} · {:.1} KiB", bytes as f64 / 1024.0);
+                m.estimate += added;
+            }
             Update::Tool(call) => {
                 m.state = summary(&call, self.settings.workspace.root());
                 m.last_tool = m.state.clone();

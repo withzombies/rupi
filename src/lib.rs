@@ -108,6 +108,17 @@ pub struct StepOptions {
     pub max_tokens: Option<u32>,
 }
 
+/// Progress on arguments still being generated. Partial arguments are never
+/// published here. Only a completed, validated call can become a tool event.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolProgress<'a> {
+    pub name: &'a str,
+    /// Total argument bytes for this call.
+    pub bytes: usize,
+    /// Additional bytes since the previous update.
+    pub added: usize,
+}
+
 /// One model invocation. Send visible text fragments to `delta` and return the full reply.
 pub struct Request<'a> {
     pub agent: &'a str,
@@ -115,6 +126,7 @@ pub struct Request<'a> {
     pub system: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [Tool],
+    pub progress: &'a (dyn Fn(ToolProgress<'_>) + Send + Sync),
     pub thinking: &'a (dyn Fn(&str) + Send + Sync),
     pub delta: &'a (dyn Fn(&str) + Send + Sync),
 }
@@ -174,6 +186,7 @@ pub enum Event<'a> {
     },
     Result(&'a ToolResult),
     Delta(&'a str),
+    Preparing(ToolProgress<'a>),
     Tool(&'a Call),
     Post(&'a Post),
     Start(&'a str),

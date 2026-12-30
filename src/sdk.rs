@@ -219,6 +219,7 @@ pub(crate) async fn infer(
     );
     let delta = |s: &str| observer.event(agent, Event::Delta(s));
     let thinking = |s: &str| observer.event(agent, Event::Thinking(s));
+    let progress = |p: ToolProgress<'_>| observer.event(agent, Event::Preparing(p));
     let reply = model
         .complete(Request {
             agent,
@@ -226,6 +227,7 @@ pub(crate) async fn infer(
             system,
             messages,
             tools,
+            progress: &progress,
             delta: &delta,
             thinking: &thinking,
         })

@@ -66,12 +66,15 @@ struct Activity {
     task: String,
     tool: String,
     generating: bool,
+    preparing: Option<String>,
     since: tokio::time::Instant,
 }
 impl Activity {
     fn status(&self) -> String {
         let seconds = self.since.elapsed().as_secs();
-        let state = if self.generating {
+        let state = if let Some(what) = &self.preparing {
+            format!("preparing {what} · {seconds}s")
+        } else if self.generating {
             if self.tool.is_empty() {
                 format!("generating {seconds}s")
             } else {
@@ -92,6 +95,7 @@ impl Pool {
         if let Some(active) = self.state.lock().unwrap().active.get_mut(name) {
             active.since = tokio::time::Instant::now();
             active.generating = tool.is_none();
+            active.preparing = None;
             if let Some(tool) = tool {
                 active.tool = tool.chars().take(48).collect();
             }
@@ -153,6 +157,7 @@ impl Pool {
                     task,
                     tool: String::new(),
                     generating: false,
+                    preparing: None,
                     since: tokio::time::Instant::now(),
                 },
             );
@@ -239,5 +244,23 @@ impl Pool {
             rest = tail;
         }
         agent.observer.event(&name, Event::Done);
+    }
+}
+
+/// Forward only inference events. Approval and input go straight to the
+/// application's observer in Agent::invoke.
+pub(super) struct InferenceEvents<'a> {
+    pub pool: &'a Pool,
+    pub observer: &'a dyn Observer,
+}
+impl Observer for InferenceEvents<'_> {
+    fn event(&self, who: &str, event: Event<'_>) {
+        if let Event::Preparing(p) = &event
+            && let Some(active) = self.pool.state.lock().unwrap().active.get_mut(who)
+        {
+            let name = p.name.chars().take(48).collect::<String>();
+            active.preparing = Some(format!("{name} ({} bytes)", p.bytes));
+        }
+        self.observer.event(who, event);
     }
 }

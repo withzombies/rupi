@@ -433,9 +433,23 @@ impl HttpModel {
 }
 #[derive(Default)]
 struct PartialCall {
+    reported: usize,
     id: String,
     name: String,
     args: String,
+}
+impl PartialCall {
+    fn progress(&mut self, request: &Request<'_>) {
+        let bytes = self.args.len();
+        if !self.name.is_empty() && bytes / 512 > self.reported / 512 {
+            (request.progress)(ToolProgress {
+                name: &self.name,
+                bytes,
+                added: bytes - self.reported,
+            });
+            self.reported = bytes;
+        }
+    }
 }
 /// An incomplete generation is never a dispatchable tool exchange.
 #[derive(Debug)]
@@ -508,6 +522,9 @@ impl Output {
                         } else {
                             c.args.push_str(string(&f["arguments"]))
                         }
+                        if choice.get("delta").is_some() {
+                            c.progress(r)
+                        }
                     }
                 }
                 if let Some(reason) = choice["finish_reason"].as_str() {
@@ -530,7 +547,9 @@ impl Output {
                             self.reply.reasoning.push_str(thought)
                         }
                         if let Some(part) = d["partial_json"].as_str() {
-                            self.calls.entry(index).or_default().args.push_str(part)
+                            let c = self.calls.entry(index).or_default();
+                            c.args.push_str(part);
+                            c.progress(r)
                         }
                     }
                     "message_stop" => self.finished = true,
@@ -559,6 +578,7 @@ impl Output {
             self.calls.insert(
                 i,
                 PartialCall {
+                    reported: 0,
                     id: string(&b["id"]).into(),
                     name: string(&b["name"]).into(),
                     args: if input.is_object() && input != &json!({}) {

@@ -416,9 +416,13 @@ impl Agent {
                 } else {
                     StepOptions::default()
                 };
+                let events = swarm::InferenceEvents {
+                    pool: &run.board.pool,
+                    observer: &*self.observer,
+                };
                 let reply = match sdk::infer(
                     &*self.model,
-                    &*self.observer,
+                    &events,
                     who,
                     &system,
                     history,

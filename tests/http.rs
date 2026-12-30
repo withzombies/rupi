@@ -655,3 +655,64 @@ async fn unsupported_tool_choice_is_downgraded_before_any_output() {
     assert!(req[1].1.get("tool_choice").is_none());
     assert_eq!(req[0].1["messages"], req[1].1["messages"]);
 }
+
+#[tokio::test]
+async fn partial_tools_publish_sizes_and_never_dispatch_or_expose_arguments() {
+    #[derive(Default)]
+    struct Watch(std::sync::Mutex<Vec<String>>);
+    impl Observer for Watch {
+        fn event(&self, _: &str, event: Event<'_>) {
+            match event {
+                Event::Preparing(p) => self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {} {}", p.name, p.bytes, p.added)),
+                Event::Tool(_) => self.0.lock().unwrap().push("called".into()),
+                _ => (),
+            }
+        }
+    }
+    for api in [Api::OpenAi, Api::Anthropic] {
+        for complete in [false, true] {
+            let part1 = format!("{{\"content\":\"{}", "a".repeat(600));
+            let part2 = format!("{}\"}}", "b".repeat(600));
+            let mut body = if api == Api::OpenAi {
+                sse(vec![
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"name":"write","arguments":part1},"index":0,"id":"call"}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":part2},"index":0}]}}]}),
+                ])
+            } else {
+                sse(vec![
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"write","id":"call","input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":part1}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":part2}}),
+                ])
+            };
+            if complete {
+                body.push_str(if api == Api::OpenAi {
+                    "data: [DONE]\n\n"
+                } else {
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                });
+            }
+            let (url, h) = server(vec![body]);
+            let endpoint = Endpoint::new(api, url, None).unwrap();
+            let watch = Arc::new(Watch::default());
+            let mut driver = sdk::Driver::new(Arc::new(endpoint.model("m")), "write");
+            driver.observer = watch.clone();
+            driver.user("write file").unwrap();
+            assert_eq!(driver.step().await.is_ok(), complete);
+            assert_eq!(driver.pending().len(), usize::from(complete));
+            h.join().unwrap();
+            let mut expected = vec![
+                format!("write {} {}", part1.len(), part1.len()),
+                format!("write {} {}", part1.len() + part2.len(), part2.len()),
+            ];
+            if complete {
+                expected.push("called".into());
+            }
+            assert_eq!(*watch.0.lock().unwrap(), expected);
+        }
+    }
+}
