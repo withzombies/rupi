@@ -996,15 +996,17 @@ impl Ui {
                         ws.allow_loopback(arg == "loopback on");
                         Ok(())
                     }
-                    _ if arg.starts_with("add ") => ws.grant(arg[4..].trim()),
+                    _ if arg.starts_with("add ") => ws.grant(ws.root().join(arg[4..].trim())),
                     _ if arg.starts_with("read ") => {
                         let path = arg[5..].trim();
                         let expanded = path
                             .strip_prefix("~/")
                             .and_then(|rest| std::env::home_dir().map(|home| home.join(rest)));
-                        ws.grant_read(expanded.unwrap_or_else(|| path.into()))
+                        ws.grant_read(expanded.unwrap_or_else(|| ws.root().join(path)))
                     }
-                    _ if arg.starts_with("toolchain ") => ws.grant_toolchain(arg[10..].trim()),
+                    _ if arg.starts_with("toolchain ") => {
+                        ws.grant_toolchain(ws.root().join(arg[10..].trim()))
+                    }
                     _ => Err(anyhow::anyhow!(
                         "Use /sandbox on|off, add|toolchain DIR, read PATH, loopback on|off, or reset"
                     )),

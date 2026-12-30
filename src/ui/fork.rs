@@ -183,3 +183,24 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn relative_grants_follow_the_active_checkout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&checkout)?;
+    std::fs::create_dir(dir.path().join("shared-artifacts"))?;
+    let rules = dir.path().join("build-rules.txt");
+    std::fs::write(&rules, "rules")?;
+    let mut ui = commands::ui_with_model();
+    ui.settings.workspace = Workspace::new(checkout)?;
+    ui.submit("/sandbox read ../build-rules.txt");
+    ui.submit("/sandbox add ../shared-artifacts");
+    let ws = &ui.settings.workspace;
+    assert!(ws.is_read_only(&rules.canonicalize()?));
+    assert!(
+        ws.roots()
+            .contains(&dir.path().join("shared-artifacts").canonicalize()?)
+    );
+    Ok(())
+}
