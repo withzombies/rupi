@@ -1059,7 +1059,7 @@ impl Agent {
                     .unwrap_or(0);
                 tokio::select! {
                     result=run.board.jobs.wait(id,seconds)=>result,
-                    _=run.board.steering()=>run.board.jobs.status(id),
+                    _=run.board.steering()=>run.board.jobs.wait(id, 0).await,
                 }
             }
             "board" => Ok(run.check_board(a["wait"].as_u64().unwrap_or(0)).await),

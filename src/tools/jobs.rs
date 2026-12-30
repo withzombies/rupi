@@ -1,10 +1,7 @@
-//! Conversation-owned shells. Tasks hold the workspace and output, but never
-//! the job table itself. Dropping the table stops the process groups.
+//! Conversation-owned shells. Tasks hold a weak reference to the table
+//! so dropping a conversation can stop its process groups.
 use super::*;
-use std::{
-    collections::HashSet,
-    sync::{Mutex, OnceLock},
-};
+use std::{collections::HashSet, sync::Mutex};
 use tokio::{sync::Notify, task::JoinHandle};
 
 const RETAINED_JOBS: usize = 64;
@@ -40,7 +37,7 @@ struct Job {
     id: String,
     command: String,
     control: ShellControl,
-    result: Arc<OnceLock<String>>,
+    result: Option<Result<String, String>>,
     task: JoinHandle<()>,
     shown: bool,
 }
@@ -51,9 +48,13 @@ impl Drop for Job {
 }
 impl Job {
     fn report(&self, full: bool) -> String {
-        let status = if let Some(result) = self.result.get() {
+        let status = if let Some(result) = &self.result {
+            let result = match result {
+                Ok(output) => format!("completed · exit 0\n{output}"),
+                Err(error) => format!("failed · {error}"),
+            };
             if full || result.len() <= 1200 {
-                result.clone()
+                result
             } else {
                 format!(
                     "{}\n…{}",
@@ -80,17 +81,26 @@ impl Job {
     }
 }
 impl Table {
-    fn job(&self, id: &str) -> Result<&Job> {
+    fn index(&self, id: &str) -> Result<usize> {
         self.jobs
             .iter()
-            .find(|j| j.id == id)
+            .position(|j| j.id == id)
             .context("unknown background shell ID")
     }
+    fn job(&self, id: &str) -> Result<&Job> {
+        Ok(&self.jobs[self.index(id)?])
+    }
+    fn reports(&mut self, mut claim: impl FnMut(&mut Job) -> bool) -> Vec<String> {
+        let mut reports = Vec::new();
+        for job in &mut self.jobs {
+            if job.result.is_some() && claim(job) {
+                reports.push(job.report(false));
+            }
+        }
+        reports
+    }
     fn running(&self) -> usize {
-        self.jobs
-            .iter()
-            .filter(|j| j.result.get().is_none())
-            .count()
+        self.jobs.iter().filter(|j| j.result.is_none()).count()
     }
     fn log(&mut self, id: &str) -> Capture {
         if !self.retain {
@@ -188,29 +198,31 @@ impl ShellJobs {
             "16 background shells running · stop or wait for one"
         );
         if table.jobs.len() >= RETAINED_JOBS {
-            let old = table
-                .jobs
-                .iter()
-                .position(|j| j.result.get().is_some())
-                .unwrap();
+            let old = table.jobs.iter().position(|j| j.result.is_some()).unwrap();
             table.jobs.remove(old);
         }
         table.next += 1;
         let id = format!("#{}", table.next);
         let control = supervision.control.clone();
         control.capture(table.log(&id));
-        let result = Arc::new(OnceLock::new());
-        let output = result.clone();
+        // Publish the result under the same lock used by status and delivery.
+        // A running task must never keep its own job table alive.
+        let owner = Arc::downgrade(&self.table);
+        let job_id = id.clone();
         let wake = self.changed.clone();
         let script = command.to_owned();
         let task = tokio::spawn(async move {
-            let outcome = supervision.run(&workspace, &script, |_| {}).await;
-            let text = match outcome {
-                Ok(s) => format!("completed · exit 0\n{s}"),
-                Err(e) => format!("failed · {e:#}"),
-            };
-            let _ = output.set(text);
-            wake.notify_waiters();
+            let result = supervision
+                .run(&workspace, &script, |_| {})
+                .await
+                .map_err(|e| format!("{e:#}"));
+            if let Some(owner) = owner.upgrade() {
+                let mut table = owner.lock().unwrap();
+                // Only finished jobs can be evicted.
+                let index = table.index(&job_id).expect("running job retained");
+                table.jobs[index].result = Some(result);
+                wake.notify_waiters();
+            }
         });
         table.jobs.push(Job {
             id: id.clone(),
@@ -222,7 +234,7 @@ impl ShellJobs {
                 .take(110)
                 .collect(),
             control,
-            result,
+            result: None,
             task,
             shown: false,
         });
@@ -236,10 +248,10 @@ impl ShellJobs {
             .jobs
             .iter()
             .map(|job| {
-                let status = match job.result.get() {
+                let status = match &job.result {
                     None => "unfinished",
-                    Some(text) if text.starts_with("completed") => "completed",
-                    Some(_) => "failed",
+                    Some(Ok(_)) => "completed",
+                    Some(Err(_)) => "failed",
                 };
                 (job.id.clone(), status, job.report(false))
             })
@@ -281,12 +293,12 @@ impl ShellJobs {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds.min(120));
         loop {
             let wake = self.changed.notified();
-            let done = self.table.lock().unwrap().job(id)?.result.get().is_some();
+            let done = self.table.lock().unwrap().job(id)?.result.is_some();
             if done || seconds == 0 || tokio::time::timeout_at(until, wake).await.is_err() {
                 let table = self.table.lock().unwrap();
                 let job = table.job(id)?;
                 // A completed status reply itself delivers the result.
-                if job.result.get().is_some() {
+                if job.result.is_some() {
                     self.cursor(&table).insert(job.id.clone());
                 }
                 return Ok(job.report(true));
@@ -307,7 +319,7 @@ impl ShellJobs {
         table
             .jobs
             .iter()
-            .any(|job| job.result.get().is_some() && !delivered.contains(&job.id))
+            .any(|job| job.result.is_some() && !delivered.contains(&job.id))
     }
     pub(crate) async fn completion(&self) {
         loop {
@@ -320,27 +332,16 @@ impl ShellJobs {
     }
     /// Terminal delivery and model delivery have independent cursors.
     pub fn notifications(&self) -> Vec<String> {
-        let mut messages = vec![];
-        for job in &mut self.table.lock().unwrap().jobs {
-            if !job.shown && job.result.get().is_some() {
-                job.shown = true;
-                messages.push(job.report(false));
-            }
-        }
-        messages
+        self.table
+            .lock()
+            .unwrap()
+            .reports(|job| !std::mem::replace(&mut job.shown, true))
     }
 
     pub(crate) fn messages(&self) -> Vec<String> {
-        let table = self.table.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let mut delivered = self.cursor(&table);
-        let mut messages = vec![];
-        for job in &table.jobs {
-            if job.result.get().is_some() && !delivered.contains(&job.id) {
-                delivered.insert(job.id.clone());
-                messages.push(job.report(false));
-            }
-        }
-        messages
+        table.reports(|job| !delivered.contains(&job.id) && delivered.insert(job.id.clone()))
     }
 }
 
@@ -367,6 +368,30 @@ mod tests {
         assert!(jobs.log(&id, "", 0).is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn status_and_both_notifications_agree_even_when_output_looks_like_a_status() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        for (cmd, state) in [
+            ("echo failed", "completed"),
+            ("echo completed; exit 2", "failed"),
+        ] {
+            let id = jobs.start(Workspace::new(root.path())?, cmd, 5)?;
+            let model = jobs.clone();
+            let report = timeout(Duration::from_secs(5), model.wait(&id, 4)).await??;
+            let outcomes = jobs.outcomes();
+            let latest = outcomes.last().unwrap();
+            assert_eq!((&latest.0, latest.1, &latest.2), (&id, state, &report));
+            assert_eq!(jobs.status(&id)?, report);
+            assert_eq!(jobs.notifications(), std::slice::from_ref(&report));
+            assert_eq!(jobs.messages(), [report]);
+            assert!(model.messages().is_empty());
+            assert!(jobs.notifications().is_empty());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn job_status_and_delivery_are_independent_and_bounded() -> Result<()> {
         let d = tempfile::tempdir()?;
