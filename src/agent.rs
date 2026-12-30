@@ -367,7 +367,7 @@ impl Agent {
             let mut inspections = 0;
             let mut reminded = false;
             let mut retried_length = false;
-            let mut retried_empty = false;
+            let mut retried_invalid = false;
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
             for step in 0..self.max_steps {
                 let remaining = self.max_steps - step;
@@ -502,6 +502,17 @@ impl Agent {
                 )
                 .await
                 {
+                    Err(e) if e.is::<sdk::InvalidCall>() && !retried_invalid && remaining > 1 => {
+                        retried_invalid = true;
+                        self.observer.event(
+                            who,
+                            Event::Next(
+                                "Invalid tool calls. Discarding the batch and retrying once.",
+                            ),
+                        );
+                        history.push(Message::User("[rupi] Invalid tool call. No tool from that reply ran. Retry with valid JSON object arguments and unique call IDs.".into()));
+                        continue;
+                    }
                     Err(e)
                         if e.is::<http::OutputLimit>()
                             && !retried_length
@@ -516,16 +527,16 @@ impl Agent {
                 };
                 if reply.calls.is_empty() && reply.text.trim().is_empty() {
                     ensure!(
-                        !retried_empty && step + 1 < self.max_steps,
+                        !retried_invalid && remaining > 1,
                         "empty response from model"
                     );
-                    retried_empty = true;
+                    retried_invalid = true;
                     self.observer
                         .event(who, Event::Next("Empty response. Retrying once."));
                     history.push(Message::User("[rupi] Your response was empty. Return a concrete tool call or a brief final report.".into()));
                     continue;
                 }
-                retried_empty = false;
+                retried_invalid = false;
                 retried_length = false;
                 // A failed inference is not the inspection round. Retry with
                 // read tools still available before switching to delegation.

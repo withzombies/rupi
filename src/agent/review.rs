@@ -87,7 +87,9 @@ impl Agent {
                     }
                     Err(_) => (),
                 },
-                Err(e) if attempt == 0 && e.is::<http::OutputLimit>() => (),
+                Err(e)
+                    if attempt == 0
+                        && (e.is::<http::OutputLimit>() || e.is::<sdk::InvalidCall>()) => {}
                 Err(e) => return Err(e.context("persistent review failed")),
             }
             self.observer.event(

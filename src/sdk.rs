@@ -183,19 +183,32 @@ fn check_results(calls: &[Call], results: &[ToolResult]) -> Result<()> {
     );
     Ok(())
 }
+/// A completed reply whose entire tool batch was rejected before dispatch.
+/// Transport failures and errors from tools already run must stay distinct.
+#[derive(Debug)]
+pub(crate) struct InvalidCall(pub String);
+impl std::fmt::Display for InvalidCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidCall {}
+
 fn check_calls(calls: &[Call]) -> Result<()> {
     let mut ids = std::collections::HashSet::new();
     for call in calls {
         ensure!(
             !call.name.trim().is_empty() && !call.id.trim().is_empty(),
-            "expected tool name and call ID"
+            InvalidCall("expected tool name and call ID".into())
         );
         ensure!(
             call.args.is_object(),
-            "expected object arguments for {}",
-            call.name
+            InvalidCall(format!("expected object arguments for {}", call.name))
         );
-        ensure!(ids.insert(&call.id), "duplicate tool call ID in one reply");
+        ensure!(
+            ids.insert(&call.id),
+            InvalidCall("duplicate tool call ID in one reply".into())
+        );
     }
     Ok(())
 }

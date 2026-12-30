@@ -648,6 +648,91 @@ fn exa_key_is_used_only_for_exa_and_never_enters_prompts_or_logs() {
 }
 
 #[tokio::test]
+async fn malformed_complete_batch_is_discarded_and_retried_once_before_any_write() {
+    for recover in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let invalid = json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
+            {"id":"one","function":{"name":"write","arguments":{"path":"must-not-run","content":"partial bundle"}}},
+            {"id":"two","function":{"name":"edit","arguments":"{\"path\":"}}
+        ]}}]});
+        let second = if recover {
+            json!({"choices":[{"message":{"content":"recovered"}}]})
+        } else {
+            invalid.clone()
+        };
+        let (url, server) = server(vec![invalid.to_string(), second.to_string()]);
+        let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+        let mut agent = Agent::new(
+            Arc::new(ep.model("test")),
+            tools::Workspace::new(temp.path()).unwrap(),
+        );
+        agent.access = Access::Write;
+        let result = agent
+            .run(&mut Session::default(), "fix it", Mode::Chat)
+            .await;
+        assert!(!temp.path().join("must-not-run").exists());
+        if recover {
+            assert_eq!(result.unwrap(), "recovered");
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid arguments for edit")
+            );
+        }
+        let requests = server.join().unwrap();
+        let retry = requests[1].1["messages"].to_string();
+        assert!(retry.contains("No tool") && !retry.contains("partial bundle"));
+    }
+}
+
+#[tokio::test]
+async fn non_object_arguments_are_rejected_in_both_dialects() {
+    for api in [Api::OpenAi, Api::Anthropic] {
+        let response = match api {
+            Api::OpenAi => json!({"choices":[{"message":{"tool_calls":[
+                {"id":"bad","function":{"name":"ls","arguments":["src"]}}
+            ]}}]}),
+            Api::Anthropic => json!({"content":[
+                {"type":"tool_use","name":"ls","id":"bad","input":["src"]}
+            ]}),
+        };
+        let (url, server) = server(vec![response.to_string()]);
+        let ep = Endpoint::new(api, url, None).unwrap();
+        let mut driver = sdk::Driver::new(Arc::new(ep.model("test")), "");
+        driver.user("list").unwrap();
+        let error = driver.step().await.unwrap_err();
+        assert!(error.to_string().contains("must be an object"));
+        assert!(driver.pending().is_empty());
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn malformed_review_retries_the_decision_and_keeps_the_existing_answer() {
+    let (url, server) = server(vec![
+        json!({"choices":[{"message":{"content":"checked"}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"recommend","arguments":"not JSON"}}]}}]}).to_string(),
+        json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"stop","arguments":{"status":"complete","reason":"verified"}}}]}}]}).to_string(),
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    let ep = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let agent = Agent::new(
+        Arc::new(ep.model("test")),
+        tools::Workspace::new(temp.path()).unwrap(),
+    );
+    let result = agent
+        .run(&mut Session::default(), "check", Mode::Persistent)
+        .await
+        .unwrap();
+    assert_eq!(result, "checked\ncomplete: verified");
+    let requests = server.join().unwrap();
+    assert_eq!(requests[1].1["tools"], requests[2].1["tools"]);
+    assert_eq!(requests[2].1["tools"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn incomplete_generation_retries_once_without_executing_cut_off_calls() {
     for api in [Api::OpenAi, Api::Anthropic] {
         let d = tempfile::tempdir().unwrap();

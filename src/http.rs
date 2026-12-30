@@ -595,10 +595,12 @@ impl Output {
                         }
                         let f = &t["function"];
                         c.name.push_str(string(&f["name"]));
-                        if f["arguments"].is_object() {
-                            c.args = f["arguments"].to_string()
-                        } else {
-                            c.args.push_str(string(&f["arguments"]))
+                        match &f["arguments"] {
+                            Value::Null => (),
+                            Value::String(part) => c.args.push_str(part),
+                            // Keep non-objects intact so finish rejects them
+                            // instead of silently turning them into empty args.
+                            value => c.args = value.to_string(),
                         }
                         if choice.get("delta").is_some() {
                             c.progress(r)
@@ -659,7 +661,7 @@ impl Output {
                     reported: 0,
                     id: string(&b["id"]).into(),
                     name: string(&b["name"]).into(),
-                    args: if input.is_object() && input != &json!({}) {
+                    args: if !input.is_null() && input != &json!({}) {
                         input.to_string()
                     } else {
                         String::new()
@@ -672,14 +674,21 @@ impl Output {
     }
     fn finish(mut self, step: usize) -> Result<Reply> {
         for (index, c) in self.calls {
-            ensure!(!c.name.is_empty(), "missing tool name");
+            ensure!(
+                !c.name.is_empty(),
+                sdk::InvalidCall("missing tool name".into())
+            );
             let args = if c.args.is_empty() {
                 json!({})
             } else {
-                serde_json::from_str(&c.args)
-                    .with_context(|| format!("invalid arguments for {}", c.name))?
+                serde_json::from_str(&c.args).with_context(|| {
+                    sdk::InvalidCall(format!("invalid arguments for {}", c.name))
+                })?
             };
-            ensure!(args.is_object(), "tool arguments must be an object");
+            ensure!(
+                args.is_object(),
+                sdk::InvalidCall("tool arguments must be an object".into())
+            );
             self.reply.calls.push(Call {
                 id: if c.id.is_empty() {
                     format!("call_{step}_{index}")
