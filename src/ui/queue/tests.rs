@@ -422,3 +422,62 @@ async fn invalid_queue_commands_leave_running_followups_unchanged() {
     assert_eq!(ui.last_prompt, "waiting");
     ui.cancel();
 }
+
+#[tokio::test]
+async fn a_dispatched_prompt_checkpoints_the_remaining_queue_only_once() -> Result<()> {
+    let logs = tempfile::tempdir()?;
+    let mut ui = testing::ui_with_model();
+    ui.journal = Some(sessions::Journal::new(
+        logs.path().into(),
+        ui.settings.workspace.root().into(),
+    ));
+    ui.restore_queue(vec![
+        ("first".into(), Mode::Chat),
+        ("later".into(), Mode::Chat),
+    ]);
+    ui.resume_queued();
+    let log = ui.journal.as_ref().unwrap();
+    let path = logs.path().join(format!("{}.jsonl", log.id().unwrap()));
+    let size = std::fs::metadata(&path)?.len();
+    assert_eq!(
+        log.load("latest")?.waiting,
+        Some(vec![("later".into(), Mode::Chat)])
+    );
+    assert!(ui.sync_queue());
+    assert_eq!(
+        std::fs::metadata(&path)?.len(),
+        size,
+        "duplicated the queue already committed by the prompt"
+    );
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn remove_and_recall_clear_pause_and_checkpoint_the_empty_queue_the_same_way() -> Result<()> {
+    for recall in [true, false] {
+        let logs = tempfile::tempdir()?;
+        let mut ui = testing::ui_with_model();
+        ui.journal = Some(sessions::Journal::new(
+            logs.path().into(),
+            ui.settings.workspace.root().into(),
+        ));
+        ui.start("first", Mode::Chat);
+        ui.restore_queue(vec![("waiting".into(), Mode::Chat)]);
+        if recall {
+            key(&mut ui, K::Up, Mod::ALT);
+        } else {
+            ui.commands.set_live("/queue remove 1");
+            key(&mut ui, K::Enter, Mod::NONE);
+        }
+        assert!(!ui.queue.paused && ui.queue.items.is_empty());
+        assert!(!*ui.queue.watch().borrow());
+        assert!(ui.sync_queue());
+        assert_eq!(
+            ui.journal.as_ref().unwrap().load("latest")?.waiting,
+            Some(vec![])
+        );
+        ui.cancel();
+    }
+    Ok(())
+}

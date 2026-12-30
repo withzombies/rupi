@@ -6,7 +6,7 @@ pub(in crate::ui) struct TurnQueue {
     pub items: VecDeque<QueuedTurn>,
     pub paused: bool,
     pub save: bool,
-    pub dirty: bool,
+    dirty: bool,
     pub steering: Vec<(QueuedTurn, tokio::sync::oneshot::Receiver<()>)>,
     delivered: Vec<String>,
     ready: tokio::sync::watch::Sender<bool>,
@@ -50,9 +50,33 @@ impl TurnQueue {
         if self.paused {
             return None;
         }
-        let turn = self.items.pop_front()?;
+        self.remove(0)
+    }
+
+    pub fn retract(&mut self) -> Option<QueuedTurn> {
+        self.remove(self.items.len().checked_sub(1)?)
+    }
+
+    pub fn remove(&mut self, index: usize) -> Option<QueuedTurn> {
+        let turn = self.items.remove(index)?;
+        if self.items.is_empty() {
+            self.paused = false;
+        }
         self.notify();
         Some(turn)
+    }
+
+    pub fn set_recovery(&mut self, enabled: bool) {
+        self.save = enabled;
+        self.dirty = true;
+    }
+
+    pub fn needs_checkpoint(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn checkpointed(&mut self) {
+        self.dirty = false;
     }
 
     pub fn rejected(&mut self, turn: QueuedTurn) {

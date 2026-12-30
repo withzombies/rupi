@@ -905,8 +905,7 @@ impl Ui {
                 );
             }
             "/quit" | "/exit" | "/clear" | "/new" if arg == "discard" && self.queue.save => {
-                self.queue.save = false;
-                self.queue.dirty = true;
+                self.queue.set_recovery(false);
                 if self.sync_queue() {
                     if matches!(cmd, "/quit" | "/exit") {
                         return true;

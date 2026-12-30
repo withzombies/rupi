@@ -115,6 +115,8 @@ impl Ui {
         let waiting = self.saved_queue();
         if let (Some(log), Some(model)) = (&mut self.journal, &self.choice) {
             log.begin_with_queue(&model.into(), task, mode, images, &self.session, waiting)?;
+            // The prompt and remaining queue share one journal record.
+            self.queue.checkpointed();
         }
         Ok(())
     }

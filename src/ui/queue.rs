@@ -19,10 +19,10 @@ impl Ui {
         })
     }
     pub(super) fn sync_queue(&mut self) -> bool {
-        if !self.queue.dirty {
+        if !self.queue.needs_checkpoint() {
             return true;
         }
-        self.queue.dirty = false;
+        self.queue.checkpointed();
         let waiting = self.saved_queue();
         if let Some(log) = &mut self.journal
             && let Err(e) = log.save_queue(waiting)
@@ -67,8 +67,7 @@ impl Ui {
                     self.note("Queue recovery requires session logging", GOLD);
                     return;
                 }
-                self.queue.save = enabled;
-                self.queue.dirty = true;
+                self.queue.set_recovery(enabled);
                 if self.sync_queue() {
                     let note = if self.queue.save {
                         "Recovery on · plain text turns saved in the journal · turns with attachments or command results excluded"
@@ -82,11 +81,7 @@ impl Ui {
             Ok(Action::Resume) => return self.resume_queued(),
             Ok(Action::Pause) => self.queue.pause(),
             Ok(Action::Remove(index)) => {
-                self.queue.items.remove(index);
-                if self.queue.items.is_empty() {
-                    self.queue.paused = false;
-                }
-                self.queue.notify();
+                self.queue.remove(index);
             }
             Ok(Action::Edit(index, text)) => {
                 self.queue.items[index].draft = self.pastes.fold(origin.text(&self.pastes, text));
@@ -162,17 +157,13 @@ impl Ui {
             self.hint = "Empty the draft before recalling a queued turn".into();
             return;
         }
-        if let Some(mut turn) = self.queue.items.pop_back() {
+        if let Some(mut turn) = self.queue.retract() {
             self.edit = editor(&input::quote_prompt(&turn.draft));
             self.images = turn.images;
             turn.staged.append(&mut self.staged);
             self.staged = turn.staged;
             self.can_restore = false;
             self.history.reset();
-            if self.queue.items.is_empty() {
-                self.queue.paused = false;
-            }
-            self.queue.notify();
         }
     }
 
