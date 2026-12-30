@@ -38,6 +38,7 @@ impl Replay {
                     prompt,
                     images,
                     answer: None,
+                    kind: AnswerKind::Reply,
                     actions: vec![],
                     steering: vec![],
                 });
@@ -45,12 +46,14 @@ impl Replay {
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
             Record::Action { summary } => self.open_turn()?.actions.push(summary),
             Record::Complete {
+                kind,
                 messages,
                 todos,
                 posts,
                 answer,
             } => {
                 let t = self.open_turn()?;
+                t.kind = kind.checked(t.mode, &answer);
                 let images = t.images;
                 t.answer = Some(answer);
                 self.state

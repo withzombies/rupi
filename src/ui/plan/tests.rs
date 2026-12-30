@@ -467,3 +467,53 @@ async fn a_clarification_during_planning_waits_for_input_before_offering_impleme
     assert!(ui.plan.focused() && ui.answer.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn resuming_a_completed_proposal_offers_f2_without_taking_over_the_composer() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("/plan write a test");
+    model.complete(&mut ui, "first draft").await;
+    ui.paste_text("include the rollback");
+    key(&mut ui, K::Enter, Mod::NONE);
+    model
+        .complete(&mut ui, "verified proposal with rollback")
+        .await;
+    key(&mut ui, K::F(2), Mod::NONE);
+    ui.submit("/clear");
+    ui.submit("/resume latest");
+    assert_eq!(ui.last_answer, "verified proposal with rollback");
+    assert!(render(&mut ui, 80, 6).contains("Plan ready · F2 review"));
+    assert!(!ui.plan.focused() && !ui.busy());
+    ui.paste_text("draft for later");
+    key(&mut ui, K::F(2), Mod::NONE);
+    assert!(render(&mut ui, 80, 6).contains("Implement now"));
+    key(&mut ui, K::Enter, Mod::NONE);
+    let run = model.next(&mut ui).await;
+    assert_eq!(ui.mode(), Mode::Chat);
+    assert_eq!(
+        run.answers,
+        ["first draft", "verified proposal with rollback"]
+    );
+    assert_eq!(ui.edit.lines(), ["draft for later"]);
+    run.answer("implemented");
+    model.finish(&mut ui, "implemented").await;
+    ui.submit("/restart");
+    assert!(!render(&mut ui, 80, 6).contains("Plan ready"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn resuming_an_ordinary_answer_or_a_diff_review_never_offers_execution() -> Result<()> {
+    for command in ["a chat", "/review look for errors"] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.changes = "diff --git a/test b/test".into();
+        ui.submit(command);
+        model.complete(&mut ui, "Plan ready · looks fine").await;
+        ui.submit("/restart");
+        key(&mut ui, K::F(2), Mod::NONE);
+        assert!(!ui.plan.focused() && !ui.busy());
+        assert!(!render(&mut ui, 80, 6).contains("Plan ready"));
+        assert_eq!(ui.last_answer, "Plan ready · looks fine");
+    }
+    Ok(())
+}

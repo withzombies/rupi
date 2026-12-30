@@ -51,6 +51,32 @@ struct Header {
     target: Target,
     title: String,
 }
+/// Only a completed interactive proposal can be offered for implementation.
+/// Older journals and diff reviews share Plan mode, so mode alone isn't enough.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerKind {
+    #[default]
+    Reply,
+    Proposal,
+}
+
+impl AnswerKind {
+    /// The same guard applies when completing a turn and reading it back.
+    pub fn checked(self, mode: Mode, answer: &str) -> Self {
+        match (self, mode) {
+            (Self::Proposal, Mode::Plan)
+                if answer
+                    .chars()
+                    .any(|c| !c.is_whitespace() && !c.is_control()) =>
+            {
+                Self::Proposal
+            }
+            _ => Self::Reply,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
@@ -73,6 +99,8 @@ enum Record {
         steering: Vec<String>,
     },
     Complete {
+        #[serde(default)]
+        kind: AnswerKind,
         messages: Vec<Message>,
         todos: Vec<Todo>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +127,7 @@ impl Entry {
 }
 pub struct Turn {
     pub mode: Mode,
+    pub kind: AnswerKind,
     pub prompt: String,
     pub images: usize,
     pub answer: Option<String>,
@@ -569,7 +598,7 @@ impl Journal {
         }
         vec![]
     }
-    pub fn finish(&mut self, state: &Session, answer: &str) -> Result<()> {
+    pub fn finish(&mut self, state: &Session, answer: &str, kind: AnswerKind) -> Result<()> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
@@ -582,6 +611,7 @@ impl Journal {
         let len = append(
             &mut progress.file,
             &Record::Complete {
+                kind,
                 messages: state.messages[pending.start..].to_vec(),
                 todos: state.todos.clone(),
                 posts: pending.swarm.then(|| state.posts.clone()),

@@ -59,6 +59,8 @@ When an interactive plan finishes, **Plan ready** appears beneath the answer. Pr
 
 **F2** switches between the decision and your draft. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.
 
+Resume a saved interactive proposal with **`rupi -c`** or **`/resume`**. The composer stays active. **Plan ready · F2 review** lets you reopen the decision without starting work. This shortcut requires a proposal saved by a version that records proposal status, so older sessions open as regular conversations.
+
 Implementation keeps your tool permissions. Ask confirms each edit and command, Auto allows edits only, and Yolo allows both. If you chose Read, use **F2**, send `/ask`, then return with **F2** to approve. Print mode stays noninteractive.
 
 At a repository root with a local `.git` directory, even read-only and plan agents can use `git_status` and `git_diff`. The latter compares tracked files against the index, or the index against HEAD with `staged: true`. Both use libgit2, skip submodules and cap the returned text at 50 KiB. These readers also work in a Rupi-managed worktree and under explicit repository scope.

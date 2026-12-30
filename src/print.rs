@@ -211,7 +211,7 @@ pub(super) async fn run(
     }
     if let Some(answer) = turn_answer(&result) {
         if let Some(log) = &mut journal {
-            log.finish(&session, answer)?;
+            log.finish(&session, answer, sessions::AnswerKind::Reply)?;
         }
         if options.json {
             outcomes.lock().unwrap().answer = Some(answer.into());

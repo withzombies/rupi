@@ -43,7 +43,7 @@ impl Terminal {
             .current_dir(root)
             .env("HOME", root)
             .env("TERM", "xterm-256color")
-            .args(["--base-url", url, "--no-log", "--no-stream"])
+            .args(["--base-url", url, "--no-stream"])
             .args(args)
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
@@ -92,6 +92,10 @@ impl Terminal {
 
     async fn quit(mut self) -> Result<()> {
         self.expect("! shell")?;
+        self.exit().await
+    }
+
+    async fn exit(mut self) -> Result<()> {
         self.send("\x04")?;
         let status = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await??;
         ensure!(status.success(), "interactive run returned {status}");
@@ -102,6 +106,26 @@ impl Terminal {
         self.input.write_all(keys.as_bytes())?;
         Ok(())
     }
+}
+
+fn can_write(body: &serde_json::Value) -> bool {
+    body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["function"]["name"] == "write")
+}
+
+fn assert_approval(body: &serde_json::Value, proposal: &str) {
+    assert!(can_write(body));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], proposal);
+    assert!(
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Implement")
+    );
 }
 
 #[tokio::test]
@@ -117,7 +141,8 @@ async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
         reply(json!({"content":"Finished implementation"})),
     ]);
     let file = root.path().join("approved.txt");
-    let mut terminal = Terminal::launch(root.path(), &base, &["--plan", "make a file"])?;
+    let mut terminal =
+        Terminal::launch(root.path(), &base, &["--no-log", "--plan", "make a file"])?;
     terminal.expect("First proposal")?;
     terminal.expect("Plan ready")?;
     terminal.send("keep it small\r")?;
@@ -134,21 +159,9 @@ async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     terminal.quit().await?;
     let requests = provider.join().unwrap();
     for (i, (_, body)) in requests.iter().enumerate().skip(1) {
-        let writes = body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["function"]["name"] == "write");
-        assert_eq!(writes, i >= 3);
+        assert_eq!(can_write(body), i >= 3);
     }
-    let messages = requests[3].1["messages"].as_array().unwrap();
-    assert_eq!(messages[messages.len() - 2]["content"], "Revised proposal");
-    assert!(
-        messages.last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("Implement")
-    );
+    assert_approval(&requests[3].1, "Revised proposal");
     Ok(())
 }
 
@@ -172,7 +185,11 @@ async fn approval_keeps_the_complete_plan_when_the_provider_rejects_the_history(
             reply(json!({"content":"Implemented with the full plan"})),
         ),
     ]);
-    let mut terminal = Terminal::launch(root.path(), &base, &["--plan", "plan the migration"])?;
+    let mut terminal = Terminal::launch(
+        root.path(),
+        &base,
+        &["--no-log", "--plan", "plan the migration"],
+    )?;
     terminal.expect("Plan ready")?;
     terminal.send("\r")?;
     terminal.expect("Implemented with the full plan")?;
@@ -189,5 +206,42 @@ async fn approval_keeps_the_complete_plan_when_the_provider_rejects_the_history(
             "the implementation lost part of the approved plan"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_proposal_can_be_reviewed_and_approved_after_relaunching_rupi() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("workspace");
+    std::fs::create_dir(&root)?;
+    let models = json!({"data":[{"id":"mock"}]}).to_string();
+    let (base, provider) = server(vec![
+        models.clone(),
+        reply(json!({"content":"Use the existing parser"})),
+        models,
+        reply(json!({"content":"Parser updated"})),
+    ]);
+    let mut first = Terminal::launch(
+        &root,
+        &base,
+        &["--session-dir", "../logs", "--plan", "update parsing"],
+    )?;
+    first.expect("Use the existing parser")?;
+    first.expect("Plan ready")?;
+    first.send("\x1bOQ")?;
+    first.expect("F2 review")?;
+    first.exit().await?;
+
+    let mut second = Terminal::launch(&root, &base, &["--session-dir", "../logs", "-c"])?;
+    second.expect("Use the existing parser")?;
+    second.expect("F2 review")?;
+    second.send("\x1bOQ")?;
+    second.expect("Implement now")?;
+    second.send("\r")?;
+    second.expect("Parser updated")?;
+    second.quit().await?;
+
+    let requests = provider.join().unwrap();
+    assert_approval(&requests[3].1, "Use the existing parser");
     Ok(())
 }

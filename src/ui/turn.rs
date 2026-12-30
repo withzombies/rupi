@@ -22,6 +22,15 @@ pub(super) enum Purpose {
     DiffReview,
 }
 impl Purpose {
+    fn answer_kind(self, next: &queue::Next, answer: Option<&str>) -> sessions::AnswerKind {
+        use queue::Next;
+        use sessions::AnswerKind;
+        if self == Self::DiffReview || !matches!(next, Next::Idle | Next::Paused) {
+            return AnswerKind::Reply;
+        }
+        AnswerKind::Proposal.checked(self.mode(), answer.unwrap_or_default())
+    }
+
     pub(super) fn mode(self) -> Mode {
         match self {
             Self::Prompt(mode) => mode,
@@ -115,7 +124,8 @@ impl Ui {
         self.recount();
         let next = self.queue.finished(result.is_ok());
         let answer = turn_answer(&result);
-        self.log_finish(answer);
+        let kind = purpose.answer_kind(&next, answer);
+        self.log_finish(answer, kind);
         if let Some(text) = answer {
             self.last_answer = clean(text);
             self.partial_answer.clear();
@@ -137,9 +147,7 @@ impl Ui {
         match next {
             Next::Run => self.start_queued(),
             Next::Interrupted => (),
-            Next::Idle | Next::Paused
-                if purpose.mode() == Mode::Plan && purpose != Purpose::DiffReview =>
-            {
+            Next::Idle | Next::Paused if kind == sessions::AnswerKind::Proposal => {
                 self.offer_plan()
             }
             Next::Paused => (),

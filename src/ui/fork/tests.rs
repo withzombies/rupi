@@ -32,7 +32,7 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
         text: "answer".into(),
         ..Default::default()
     }));
-    ui.log_finish(Some("answer"));
+    ui.log_finish(Some("answer"), sessions::AnswerKind::Reply);
     let first = ui.journal.as_ref().unwrap().id().unwrap().to_owned();
     ui.fork("")?;
     assert_ne!(ui.journal.as_ref().unwrap().id(), Some(first.as_str()));

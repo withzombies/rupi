@@ -28,20 +28,23 @@ impl PlanPrompt {
 }
 
 impl Ui {
-    pub(super) fn offer_plan(&mut self) {
+    pub(super) fn defer_plan(&mut self) {
         self.answer = editor("");
         self.answer.set_placeholder_text("What should change?");
-        self.plan = if self.panel == Panel::None
+        self.plan = PlanPrompt::Deferred(Implement);
+    }
+
+    pub(super) fn offer_plan(&mut self) {
+        self.defer_plan();
+        // Don't interpret Enter on a draft or another panel as approval.
+        if self.panel == Panel::None
             && self.edit.is_empty()
             && self.images.is_empty()
             && self.commands.live().is_empty()
             && self.user_shell.is_none()
         {
-            PlanPrompt::Focused(Implement)
-        } else {
-            // Don't interpret Enter on a draft or another panel as approval.
-            PlanPrompt::Deferred(Implement)
-        };
+            self.plan = PlanPrompt::Focused(Implement);
+        }
     }
 
     pub(super) fn plan_key(&mut self, key: KeyEvent) -> bool {

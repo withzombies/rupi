@@ -91,6 +91,14 @@ impl Ui {
                 GOLD,
             );
         }
+        if saved
+            .turns
+            .last()
+            .is_some_and(|t| t.kind == sessions::AnswerKind::Proposal)
+        {
+            // A restored session must never turn Enter on a new draft into approval.
+            self.defer_plan();
+        }
         if let Some(queue) = saved.waiting.take() {
             self.restore_queue(queue);
         }
@@ -140,14 +148,14 @@ impl Ui {
         sessions::remember_interruption(&mut self.session, &self.last_prompt, &actions, &steering);
         self.recount();
     }
-    pub(super) fn log_finish(&mut self, answer: Option<&str>) {
+    pub(super) fn log_finish(&mut self, answer: Option<&str>, kind: sessions::AnswerKind) {
         let Some(answer) = answer else {
             return self.log_interruption();
         };
         // The committed transcript already includes these messages.
         self.queue.take_delivered();
         if let Some(log) = &mut self.journal
-            && let Err(err) = log.finish(&self.session, answer)
+            && let Err(err) = log.finish(&self.session, answer, kind)
         {
             self.queue.pause();
             self.note(
