@@ -490,197 +490,6 @@ fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usi
     }
     f.render_widget(p.scroll((pos.min(u16::MAX as usize) as u16, 0)), area)
 }
-const HELP: &[(&str, &str)] = &[
-    (
-        "/changes · /review",
-        "Show the last turn diff or review it read-only",
-    ),
-    (
-        "/scope",
-        "Preview parent instructions and Git scope · repo or local",
-    ),
-    (
-        "/logs on",
-        "Retain logs · /logs #1 query · /logs off clears them",
-    ),
-    (
-        "/fork",
-        "Copy conversation · --worktree NAME also creates a branch",
-    ),
-    (
-        "/queue save on",
-        "Recover waiting text prompts paused on resume",
-    ),
-    (
-        "/queue",
-        "List waiting turns · pause, resume, edit N text or remove N",
-    ),
-    (
-        "/context",
-        "See project files and input estimate · full or default",
-    ),
-    (
-        "/compact",
-        "Shorten history locally · /compact undo restores it",
-    ),
-    (
-        "/bg COMMAND",
-        "Run shared background Bash · /jobs lists commands",
-    ),
-    (
-        "/jobs #1",
-        "Inspect output · /kill #1 stops it · /timeout #1 300 extends it",
-    ),
-    (
-        "!cmd / !!cmd",
-        "Run Bash now. ! shares with your next message. !! stays private.",
-    ),
-    (
-        "/",
-        "Choose with arrows, a number or Tab. Available during work.",
-    ),
-    (
-        "/suggest on",
-        "Request a follow-up draft · Tab or /next to accept",
-    ),
-    (
-        "/copy · Ctrl-Y",
-        "Copy selection or latest answer. /copy code copies the first fenced block.",
-    ),
-    (
-        "Paste · Ctrl-V",
-        "Paste text or an image. In Rex use Paste or Compose.",
-    ),
-    (
-        "/attach PATH",
-        "Review and attach a picture. /detach removes the last one.",
-    ),
-    (
-        "/vision",
-        "Check image support. /vision on confirms unknown models.",
-    ),
-    (
-        "Enter during work",
-        "Send a message to the lead between steps.",
-    ),
-    (
-        "Tab during work",
-        "Queue a separate turn. In persistent mode, chat runs after the current answer, before more automatic work.",
-    ),
-    (
-        "Alt-Up / Alt-Down",
-        "Recall newest queued turn / resume a paused queue.",
-    ),
-    ("Alt-A / B / T", "Open agents, board or tasks."),
-    (
-        "/select",
-        "Freeze output and select text. In /agents use c.",
-    ),
-    (
-        "/copy error",
-        "Copy the latest failure. /copy prompt copies your last task.",
-    ),
-    (
-        "/post [@name] text",
-        "Message the running swarm. On the board press m.",
-    ),
-    (
-        "Board 1/2/3",
-        "Select roster, posts or detail · p filter · f follow",
-    ),
-    ("Board z / o / c", "Zoom message, open worker, copy post"),
-    ("/stop", "Cancel a run, keeping completed edits"),
-    (
-        "/retry [name]",
-        "Discard one unfinished model reply and retry with current settings",
-    ),
-    (
-        "/kill [name]",
-        "Stop one bash command and let the agent continue",
-    ),
-    (
-        "/timeout",
-        "Show timers · SECONDS or default for new commands",
-    ),
-    (
-        "/timeout name N",
-        "Give a running command N seconds from now",
-    ),
-    (
-        "Ctrl-X",
-        "Copy the highlighted history item, session prompt, post or agent transcript",
-    ),
-    (
-        "Ctrl-U / K / W",
-        "Clear to start, end or previous word. Ctrl-Y restores.",
-    ),
-    (
-        "Up / Down",
-        "Recall a prompt or restore your draft · also Ctrl-P / Ctrl-N",
-    ),
-    (
-        "Ctrl-R",
-        "Search session history · repeat to go farther back",
-    ),
-    (
-        "Tab / Ctrl-J",
-        "Complete a path or command / insert a newline (also Alt-Enter)",
-    ),
-    (
-        "Ctrl-A / Ctrl-E",
-        "Beginning or end of the current line · Ctrl-B / Ctrl-F move a character",
-    ),
-    (
-        "Ctrl-C / Ctrl-V",
-        "Copy selected text or paste · Cmd-C / Cmd-V when forwarded",
-    ),
-    (
-        "Shift-Tab",
-        "Previous option in a question. Otherwise cycle permissions.",
-    ),
-    ("Ctrl-T", "Toggle provider thinking blocks"),
-    (
-        "/effort low",
-        "Set effort · auto for rupi's profile · none for direct · default for server settings",
-    ),
-    ("Alt-A / Alt-B", "Browse agents / swarm messages"),
-    ("Alt-T / Alt-M", "Task list / model picker"),
-    ("Esc / Ctrl-C", "Back, cancel a run or clear the prompt"),
-    (
-        "/plan",
-        "Inspect only · Enter implement or type feedback when ready",
-    ),
-    ("/chat", "Return to ordinary conversation"),
-    ("/goal", "Continue through verification or a blocker"),
-    (
-        "/persistent",
-        "Review progress and execute useful follow-ups",
-    ),
-    ("/swarm", "Coordinate independent workers on a shared board"),
-    (
-        "/agents /board /todo",
-        "Browse activity with Tab, arrows and Page Up/Down",
-    ),
-    ("/read /ask", "Read only / approve changes individually"),
-    ("/auto /yolo", "Approve file edits / also allow Bash"),
-    (
-        "/sandbox",
-        "Bash isolation on/off · add, read, toolchain, loopback, reset",
-    ),
-    ("/model /models", "Pick an HTTP model / refresh discovery"),
-    (
-        "/limits /tokens N",
-        "Show limits or set the budget for new requests, even during work",
-    ),
-    ("/thinking on|off", "Control display of thinking blocks"),
-    ("/sessions", "Choose a conversation from this workspace"),
-    ("/resume ID", "Open a saved conversation by ID"),
-    ("/restart", "Reload the current or most recent session"),
-    ("/new /clear", "Start fresh and keep saved conversations"),
-    ("/quit", "Exit"),
-    ("", "Modes with a task apply once. Bare modes persist."),
-    ("", "Rates combine all agents. ~ means estimated tokens."),
-];
 pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
     if ui.panel == Panel::Select {
         return selection::draw(f, ui);
@@ -699,29 +508,17 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
     ])
     .areas(area);
     f.render_widget(status(ui, head.width), head);
+    let content = Rect {
+        y: title.y,
+        height: area.height.saturating_sub(1),
+        ..area
+    };
     if !ui.commands.live().is_empty() {
-        commands::picker(
-            f,
-            ui,
-            Rect {
-                y: title.y,
-                height: area.height.saturating_sub(1),
-                ..area
-            },
-        );
+        commands::picker(f, ui, content);
         return;
     }
     if ui.panel == Panel::Board {
-        board::draw(
-            f,
-            ui,
-            Rect {
-                y: title.y,
-                height: area.height.saturating_sub(1),
-                ..area
-            },
-        );
-        return;
+        return board::draw(f, ui, content);
     }
     let (name, help) = match ui.panel {
         Panel::Import => ("Review image upload", "Enter accept   Esc cancel"),
@@ -826,14 +623,14 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
         Panel::Help => detail(
             f,
             body,
-            HELP.iter()
+            commands::help()
                 .map(|(key, help)| {
                     let k = if narrow {
                         format!(" {key}  ")
                     } else {
                         format!(" {key:<22}")
                     };
-                    Line::from(vec![k.fg(MINT), Span::raw(*help)])
+                    Line::from(vec![k.fg(MINT), Span::raw(help)])
                 })
                 .collect(),
             &mut ui.scroll,

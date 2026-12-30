@@ -1,97 +1,15 @@
 use super::*;
+mod catalog;
 mod control;
 use anyhow::Context;
+pub(super) use catalog::help;
+use catalog::{Entry, matches};
 pub(super) use control::{split, toggle};
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
     style::Style,
 };
-
-type Entry = (&'static str, &'static str);
-const ALWAYS: &[Entry] = &[
-    ("/ask", "Confirm changes"),
-    ("/auto", "Allow file changes"),
-    ("/yolo", "Allow Bash without approval"),
-    ("/read", "Inspect only"),
-    ("/access", "Set permissions"),
-    ("/agents", "Browse workers"),
-    ("/board", "Swarm posts"),
-    ("/post", "Message the swarm"),
-    ("/stop", "Stop this turn"),
-    ("/timeout", "Bash limits or timer"),
-    ("/kill", "Stop a bash command"),
-    ("/bg", "Run background Bash and share its result"),
-    ("/queue", "Inspect, pause, edit or remove waiting turns"),
-    ("/logs", "Retain or search output · on/off/#ID query"),
-    ("/jobs", "List background shells or inspect #ID"),
-    ("/retry", "Restart one model request"),
-    ("/todo", "Task progress"),
-    ("/effort", "Model reasoning level"),
-    ("/limits", "See token limits"),
-    ("/tokens", "Set output token cap"),
-    ("/thinking", "Toggle thoughts"),
-    ("/copy", "Copy last answer"),
-    ("/select", "Select output to copy"),
-    ("/help", "Commands and keys"),
-];
-const IDLE: &[Entry] = &[
-    (
-        "/fork",
-        "Branch this conversation · optional --worktree NAME",
-    ),
-    ("/scope", "Preview repository instructions and Git scope"),
-    ("/changes", "Show last turn diff"),
-    ("/review", "Review last turn read-only"),
-    ("/compact", "Shorten history locally · undo to restore"),
-    ("/context", "Project instructions · full or default"),
-    ("/plan", "Inspect and plan"),
-    ("/goal", "Run to verification"),
-    ("/swarm", "Coordinate workers"),
-    ("/persistent", "Review and continue"),
-    ("/chat", "Ordinary chat"),
-    ("/model", "Switch models"),
-    ("/models", "Refresh HTTP catalog"),
-    ("/sandbox", "Bash isolation and file grants"),
-    ("/attach", "Attach image path"),
-    ("/detach", "Remove image"),
-    ("/vision", "Image support"),
-    ("/history", "Search prompts"),
-    ("/paste", "Paste locally"),
-    ("/suggest", "Next prompt on/off"),
-    ("/next", "Load next prompt"),
-    ("/sessions", "Browse saved chats"),
-    ("/resume", "Continue by ID"),
-    ("/restart", "Reload current or latest"),
-    ("/new", "New conversation"),
-    ("/clear", "Clear session"),
-    ("/quit", "Exit"),
-];
-
-fn matches(query: &str, live: bool) -> Vec<Entry> {
-    if !query.starts_with('/') || query.len() > 22 || query.contains(char::is_whitespace) {
-        return vec![];
-    }
-    let mut found = vec![];
-    for &(cmd, desc) in ALWAYS.iter().chain(IDLE.iter().filter(|_| !live)) {
-        let score = if cmd == query {
-            0
-        } else if cmd.starts_with(query) {
-            1
-        } else if query.len() >= 4 {
-            let distance = strsim::damerau_levenshtein(query, cmd);
-            if distance > 2 {
-                continue;
-            }
-            distance + 1
-        } else {
-            continue;
-        };
-        found.push((score, (cmd, desc)));
-    }
-    found.sort_by_key(|p| p.0);
-    found.into_iter().map(|(_, e)| e).collect()
-}
 
 #[derive(Default)]
 pub(super) struct Commands {

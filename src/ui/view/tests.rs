@@ -407,3 +407,35 @@ async fn control_commands_are_not_prompts_and_busy_paste_stays_a_draft() {
     u.cancel();
     assert_eq!(u.edit.lines(), ["please review", "this code"]);
 }
+
+#[test]
+fn help_explains_every_idle_command_and_the_plan_decision() {
+    let mut ui = ui();
+    ui.edit = editor("/");
+    let available = ui.entries();
+    assert!(available.len() > 30);
+    ui.edit = editor("");
+    ui.submit("/help");
+    let help = render(&mut ui, 140, 150);
+    let missing = available
+        .iter()
+        .map(|entry| entry.0)
+        .filter(|name| !help.contains(name))
+        .collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "picker entries absent from help: {missing:?}"
+    );
+    for label in [
+        "F2",
+        "Implement",
+        "Esc",
+        "/queue",
+        "/post",
+        "/retry",
+        "/kill",
+        "/stop",
+    ] {
+        assert!(help.contains(label), "missing {label}");
+    }
+}

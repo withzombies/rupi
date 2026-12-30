@@ -1,0 +1,218 @@
+//! The picker inserts the first word of each usage. Help shows the full
+//! syntax with exactly the same description.
+pub(in crate::ui) type Entry = (&'static str, &'static str);
+
+const SHORTCUTS: &[Entry] = &[
+    (
+        "Plan ready",
+        "Enter on Implement starts work. Type changes and press Enter for a read-only revision.",
+    ),
+    (
+        "F2",
+        "Switch between a plan or question and your draft. Esc dismisses a plan.",
+    ),
+    (
+        "Enter during work",
+        "Send guidance before the next model step.",
+    ),
+    (
+        "Tab during work",
+        "Queue a turn. Persistent mode finishes the current answer, then runs queued prompts as chat.",
+    ),
+    (
+        "Alt-Up / Alt-Down",
+        "Recall the newest queued turn or resume a paused queue.",
+    ),
+    (
+        "!cmd / !!cmd",
+        "Run Bash now. ! shares with your next message. !! stays private.",
+    ),
+    (
+        "/",
+        "Choose a command with arrows, a number or Tab. Available during work.",
+    ),
+    (
+        "Up / Down",
+        "Recall a prompt or restore your draft. Ctrl-P and Ctrl-N also work.",
+    ),
+    (
+        "Ctrl-R",
+        "Search prompt history. Repeat to go further back.",
+    ),
+    (
+        "Tab / Ctrl-J",
+        "Complete a path or command / insert a newline (also Alt-Enter).",
+    ),
+    (
+        "Ctrl-A / Ctrl-E",
+        "Start or end of line. Ctrl-B / Ctrl-F move one character.",
+    ),
+    (
+        "Ctrl-U / K / W",
+        "Clear to start, end or previous word. Ctrl-Y restores or copies the selection or answer.",
+    ),
+    (
+        "Ctrl-C / Ctrl-V",
+        "Copy selection or paste text or an image. Cmd-C / Cmd-V when forwarded.",
+    ),
+    (
+        "Ctrl-X",
+        "Copy highlighted prompt, session, post or agent transcript.",
+    ),
+    (
+        "Shift-Tab",
+        "Previous option in a question. Otherwise cycle permissions.",
+    ),
+    ("Ctrl-T", "Toggle display of provider thinking blocks."),
+    ("Alt-A / Alt-B", "Browse agents or swarm messages."),
+    ("Alt-T / Alt-M", "Task list or model picker."),
+    (
+        "Board 1/2/3",
+        "Select roster, posts or detail · p filter · f follow",
+    ),
+    ("Board z / o / c", "Zoom message, open worker, copy post"),
+    ("Esc / Ctrl-C", "Back, cancel a run or clear the prompt."),
+    ("Modes", "Add a task to apply once. Bare modes persist."),
+    ("Rates", "Combined across agents. ~ means estimated tokens."),
+];
+
+const ALWAYS: &[Entry] = &[
+    ("/ask", "Ask before edits and Bash commands"),
+    ("/auto", "Allow file edits"),
+    ("/yolo", "Allow edits and Bash without approval"),
+    ("/read", "Inspect only"),
+    ("/access MODE", "Set permissions · read, ask, auto or yolo"),
+    ("/agents", "Browse workers · c selects output to copy"),
+    ("/board", "Browse swarm posts · m to message"),
+    ("/post [@name] text", "Message the running swarm"),
+    ("/stop", "Cancel this turn and keep completed edits"),
+    (
+        "/timeout [name] N",
+        "Set seconds from now · omit name for the default · no arguments lists timers",
+    ),
+    (
+        "/kill [name]",
+        "Stop a Bash command or job #ID and let the agent continue",
+    ),
+    ("/bg COMMAND", "Run background Bash and share the result"),
+    (
+        "/queue",
+        "List, pause, resume, edit N text or remove N · save on/off for text recovery",
+    ),
+    (
+        "/logs on|off",
+        "Retain output · /logs #1 query to search · off clears logs",
+    ),
+    (
+        "/jobs [#ID]",
+        "List background commands or inspect the output of one job",
+    ),
+    (
+        "/retry [name]",
+        "Restart one unfinished model request with current settings",
+    ),
+    ("/todo", "Show task progress"),
+    (
+        "/effort LEVEL",
+        "Set reasoning effort · auto for profile · none for direct · default for server settings",
+    ),
+    ("/limits", "Show model limits and token budget"),
+    ("/tokens N", "Set output token cap for new requests"),
+    ("/thinking [on|off]", "Toggle display of thinking blocks"),
+    (
+        "/copy",
+        "Copy last answer · code for first fenced block · error, prompt or draft",
+    ),
+    ("/select", "Freeze output and select text to copy"),
+    ("/help", "Show commands and keys"),
+];
+
+const IDLE: &[Entry] = &[
+    (
+        "/fork",
+        "Copy conversation · --worktree NAME also creates a branch",
+    ),
+    (
+        "/scope [repo|local]",
+        "Preview or change project instruction and Git scope",
+    ),
+    ("/changes", "Show the last turn diff"),
+    ("/review [focus]", "Review the last turn diff read-only"),
+    ("/compact [undo]", "Shorten history locally or restore it"),
+    (
+        "/context",
+        "See project instructions and input estimate · full or default",
+    ),
+    (
+        "/plan [task]",
+        "Inspect and plan · confirm before implementation",
+    ),
+    ("/goal [task]", "Continue through verification or a blocker"),
+    ("/swarm [task]", "Coordinate workers on a shared board"),
+    (
+        "/persistent [task]",
+        "Review progress and execute useful follow-ups",
+    ),
+    ("/chat [task]", "Return to ordinary conversation"),
+    ("/model [name]", "Pick an HTTP model"),
+    ("/models", "Refresh HTTP model discovery"),
+    (
+        "/sandbox",
+        "Bash isolation on/off · add, read, toolchain, loopback or reset",
+    ),
+    ("/attach PATH", "Review and attach an image"),
+    ("/detach [all]", "Remove the last image or all images"),
+    (
+        "/vision [on]",
+        "Check image support or confirm it for unknown models",
+    ),
+    ("/history", "Search saved prompts"),
+    (
+        "/paste",
+        "Paste text or an image locally · in Rex use Paste or Compose",
+    ),
+    (
+        "/suggest [on|off]",
+        "Request a follow-up draft · Tab to accept",
+    ),
+    ("/next", "Load the suggested prompt for editing"),
+    ("/sessions", "Browse saved conversations in this workspace"),
+    ("/resume [ID]", "Open a saved conversation"),
+    ("/restart", "Reload the current or most recent conversation"),
+    (
+        "/new [discard]",
+        "Start fresh and keep saved conversations · discard to drop a waiting queue",
+    ),
+    ("/clear [discard]", "Start a new conversation"),
+    ("/quit [discard]", "Exit · discard to drop a waiting queue"),
+];
+
+pub(in crate::ui) fn help() -> impl Iterator<Item = Entry> {
+    SHORTCUTS.iter().chain(ALWAYS).chain(IDLE).copied()
+}
+
+pub(super) fn matches(query: &str, live: bool) -> Vec<Entry> {
+    if !query.starts_with('/') || query.len() > 22 || query.contains(char::is_whitespace) {
+        return vec![];
+    }
+    let mut found = vec![];
+    for &(usage, desc) in ALWAYS.iter().chain(IDLE.iter().filter(|_| !live)) {
+        let cmd = usage.split_once(' ').map_or(usage, |(name, _)| name);
+        let score = if cmd == query {
+            0
+        } else if cmd.starts_with(query) {
+            1
+        } else if query.len() >= 4 {
+            let distance = strsim::damerau_levenshtein(query, cmd);
+            if distance > 2 {
+                continue;
+            }
+            distance + 1
+        } else {
+            continue;
+        };
+        found.push((score, (cmd, desc)));
+    }
+    found.sort_by_key(|p| p.0);
+    found.into_iter().map(|(_, e)| e).collect()
+}
