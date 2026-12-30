@@ -322,7 +322,9 @@ impl Observer for Print {
             ),
             Event::Start(_) => eprintln!("  · {} started", clean(who)),
             Event::Done => eprintln!("  · {} done", clean(who)),
-            Event::Error(e) | Event::Next(e) => eprintln!("  · {} {}", clean(who), clean(e)),
+            Event::Review => eprintln!("  · reviewing the result"),
+            Event::Next(e) => eprintln!("  · {} next  {}", clean(who), clean(e)),
+            Event::Error(e) => eprintln!("  · {} {}", clean(who), clean(e)),
             _ => (),
         }
     }

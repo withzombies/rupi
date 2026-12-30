@@ -46,6 +46,10 @@ Choose one mode at a time. Add a task after a mode for a single turn. Enter just
 | Persistent | A separate review recommends one concrete next action or stops. Rupi carries out recommendations within your existing permissions. Repeated advice ends the loop. |
 | Swarm | The lead launches named workers in the background, coordinates interfaces, does its own work and integrates the results. |
 
+Modes control how rupi works. Permissions control what every agent can do. For example, use `/plan Find the bug`, then `/auto` and `/persistent Implement the plan and add a regression test`. Auto allows file changes. Choose `/ask` or `/yolo` if rupi should also run tests.
+
+In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, actions, results and current permissions. It can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work. At the step limit it reports any unstarted recommendation.
+
 ### Drive the swarm
 
 Press **b** during a run for the board, **a** to inspect a worker, **t** for tasks, or **?** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.

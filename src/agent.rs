@@ -1,4 +1,5 @@
 mod prompt;
+mod review;
 mod shell;
 mod swarm;
 use crate::{
@@ -534,35 +535,26 @@ impl Agent {
                         continue;
                     }
                     if run.lead() && run.mode == Mode::Persistent {
-                        let decision = self.review(history, &objective).await?;
-                        let reason = field(&decision.args, "reason")?.trim();
-                        ensure!(!reason.is_empty(), "empty review reason");
-                        let stop = match decision.name.as_str() {
-                            "recommend" => {
-                                let action = field(&decision.args, "action")?.trim();
-                                ensure!(!action.is_empty(), "empty recommendation");
-                                if recommendations.insert(
-                                    action
-                                        .split_whitespace()
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                        .to_lowercase(),
-                                ) {
-                                    self.observer.event(who, Event::Next(action));
+                        let stop = match self.review(history, &objective).await? {
+                            review::Decision::Recommend { action, reason } => {
+                                let normalized = action
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .to_lowercase();
+                                if !recommendations.insert(normalized) {
+                                    format!("Stopped on repeated recommendation: {action}")
+                                } else if remaining == 1 {
+                                    format!(
+                                        "Stopped at the step limit. Next recommendation: {action}"
+                                    )
+                                } else {
+                                    self.observer.event(who, Event::Next(&action));
                                     history.push(Message::User(format!("[Automatic follow-up for {objective}] {action}\nReason: {reason}\nExecute and verify within the original scope and permissions.")));
                                     continue;
                                 }
-                                format!("Stopped on repeated recommendation: {action}")
                             }
-                            "stop" => {
-                                let status = field(&decision.args, "status")?;
-                                ensure!(
-                                    matches!(status, "complete" | "blocked"),
-                                    "invalid review status"
-                                );
-                                format!("{status}: {reason}")
-                            }
-                            _ => bail!("unexpected review tool"),
+                            review::Decision::Stop(message) => message,
                         };
                         self.observer.event(who, Event::Stop(&stop));
                         return Ok(format!("{}\n{stop}", reply.text));
@@ -660,41 +652,6 @@ impl Agent {
                 self.max_steps
             )
         })
-    }
-    async fn review(&self, history: &[Message], objective: &str) -> Result<Call> {
-        let string = json!({"type":"string"});
-        let tools = [
-            Tool::new(
-                "recommend",
-                "Propose the single most useful unfinished action.",
-                json!({"action":string,"reason":string}),
-                &["action", "reason"],
-            ),
-            Tool::new(
-                "stop",
-                "Stop if verified complete or blocked.",
-                json!({"status":{"type":"string","enum":["complete","blocked"]},"reason":string}),
-                &["status", "reason"],
-            ),
-        ];
-        let mut messages = history.to_vec();
-        messages.push(Message::User(format!("Review progress on this original request: {objective}\nWhat would you recommend doing next if asked to keep going? Call exactly one of recommend or stop.")));
-        let instructions = "Review the transcript. Recommend a concrete, materially useful next step only within the original request. Check correctness, tests and verification. Avoid scope expansion, busywork, repeated advice, bypassing denied permissions or unrelated changes. Stop if done, blocked or further gains would be negligible. Only call one supplied tool.";
-        let reply = sdk::infer(
-            &*self.model,
-            &*self.observer,
-            "review",
-            instructions,
-            &messages,
-            &tools,
-            StepOptions {
-                require_tool: true,
-                max_tokens: Some(2048),
-            },
-        )
-        .await?;
-        ensure!(reply.calls.len() == 1, "review must call recommend or stop");
-        Ok(reply.calls.into_iter().next().unwrap())
     }
     async fn invoke(
         &self,

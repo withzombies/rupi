@@ -174,6 +174,80 @@ async fn persistent_reviews_executes_and_stops() {
     assert!(out.contains("tested") && out.contains("verified"));
     assert_eq!(s.messages.len(), 4);
 }
+struct ReviewRetry {
+    reviews: std::sync::atomic::AtomicUsize,
+    truncate: bool,
+}
+#[async_trait::async_trait]
+impl Model for ReviewRetry {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.agent == "review" {
+            let n = self
+                .reviews
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(
+                r.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                ["recommend", "stop"]
+            );
+            if n == 0 {
+                if self.truncate {
+                    return Err(http::OutputLimit(2048).into());
+                }
+                return Ok(call(
+                    "write",
+                    json!({"path":"reviewer-must-not-write","content":"oops"}),
+                ));
+            }
+            assert!(r.system.contains("Bash unavailable"));
+            return Ok(if n == 1 {
+                call(
+                    "recommend",
+                    json!({"action":"write the result","reason":"the file is still missing"}),
+                )
+            } else {
+                call("stop", json!({"status":"complete","reason":"result saved"}))
+            });
+        }
+        assert!(!r.tools.iter().any(|tool| tool.name == "bash"));
+        Ok(match r.messages.last().unwrap() {
+            Message::Results(_) => say("saved"),
+            Message::User(text) if text.contains("Automatic follow-up") => {
+                call("write", json!({"path":"result","content":"finished"}))
+            }
+            _ => say("diagnosis"),
+        })
+    }
+}
+#[tokio::test]
+async fn persistent_retries_only_the_review_then_executes_its_recommendation_once() {
+    for truncate in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = agent(&d);
+        a.model = Arc::new(ReviewRetry {
+            reviews: Default::default(),
+            truncate,
+        });
+        a.access = Access::Write;
+        let mut s = Session::default();
+        let out = a
+            .run(&mut s, "save the result", Mode::Persistent)
+            .await
+            .unwrap();
+        assert!(out.contains("complete") && out.contains("result saved"));
+        assert!(!d.path().join("reviewer-must-not-write").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("result")).unwrap(),
+            "finished"
+        );
+        assert_eq!(
+            s.messages
+                .iter()
+                .filter(|m| matches!(m, Message::Results(_)))
+                .count(),
+            1
+        );
+    }
+}
 struct Conflict;
 #[async_trait::async_trait]
 impl Model for Conflict {
@@ -227,6 +301,24 @@ async fn persistent_does_not_repeat_the_same_action() {
         .await
         .unwrap();
     assert!(output.contains("repeated recommendation"));
+}
+#[tokio::test]
+async fn persistent_keeps_the_answer_and_identifies_unstarted_work_at_the_step_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Repeat);
+    a.max_steps = 1;
+    let mut session = Session::default();
+    let out = a
+        .run(&mut session, "verify", Mode::Persistent)
+        .await
+        .unwrap();
+    assert!(out.contains("checked") && out.contains("step limit") && out.contains("check output"));
+    assert_eq!(session.messages.len(), 2);
+    assert!(matches!(
+        session.messages.last(),
+        Some(Message::Assistant(_))
+    ));
 }
 struct Questions;
 #[async_trait::async_trait]

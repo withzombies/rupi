@@ -191,6 +191,9 @@ pub enum Event<'a> {
     Post(&'a Post),
     Start(&'a str),
     Done,
+    /// Persistent mode is checking a completed response before deciding
+    /// whether to follow up. Review calls cannot dispatch coding tools.
+    Review,
     Next(&'a str),
     Stop(&'a str),
     Error(&'a str),

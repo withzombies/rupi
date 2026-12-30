@@ -364,7 +364,13 @@ impl Ui {
                 );
             }
             Update::Plan(t) => self.session.todos = t,
-            Update::Note(s) => self.note(s, GOLD),
+            Update::Review => m.state = "reviewing".into(),
+            Update::Note(s) => {
+                if m.state == "reviewing" {
+                    m.state = "working".into()
+                }
+                self.note(s, GOLD)
+            }
             Update::Post(p) => {
                 let line = Line::from(format!(
                     "  {who} → {}  {}",
@@ -388,6 +394,10 @@ impl Ui {
                 self.meter.estimated |= tokens.is_none();
                 self.meter.tokens += tokens.unwrap_or(bytes.div_ceil(4) as u64);
                 m.estimate = 0;
+                if who == "review" {
+                    m.done = true;
+                    m.state = "reviewed".into();
+                }
             }
             Update::Input(p) => {
                 m.state = "waiting for you".into();
