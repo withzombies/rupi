@@ -182,7 +182,7 @@ Ask Rupi to “run the tests in the background while you review the diff” or t
 
 The main agent can start `bash` with `background: true` under the usual approval rules. It can call `shell_status` to list jobs, check an ID or wait up to 120 seconds per call. Rupi shows completion in the terminal and shares the result with the agent at its next step. If idle, Rupi waits for your next prompt before calling the model. **Output from /bg is shared.** Use `!!` for private commands.
 
-Jobs use the current host or sandbox settings and Bash deadline (120 seconds by default). Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
+Jobs use the current host or sandbox settings and Bash deadline (120 seconds by default). Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. If a model request fails or you stop a turn, its completion notices remain available to the next turn. Each notice appears only once in the terminal. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
 
 ### Search retained shell output
 
@@ -207,7 +207,7 @@ Output uses normal terminal selection. **Ctrl-C** copies an editor selection. Wi
 
 On a phone, use `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.
 
-For a vision model, paste an image locally, use Rex's composer, `/attach PATH` or `--image PATH`. Review file imports before sending. `/detach` removes the last image. Up to four images fit in one prompt. If metadata is missing, confirm support with `/vision on` or `--vision`.
+For a vision model, paste an image locally, use Rex's composer, `/attach PATH` or `--image PATH`. Review file imports before sending. `/detach` removes the last image. Up to four images fit in one prompt. If metadata is missing, confirm support with `/vision on` or `--vision`. Switching to a text-only model keeps earlier captions and omits their images from requests. A queued image waits for a compatible model. Switch back and use `/queue resume` to send it.
 
 ## Resume or script it
 

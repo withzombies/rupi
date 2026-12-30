@@ -25,6 +25,7 @@ pub(super) fn ui_with_model() -> Ui {
 
 pub(super) struct Inference {
     pub users: Vec<String>,
+    pub images: usize,
     reply: oneshot::Sender<Reply>,
 }
 impl Inference {
@@ -43,6 +44,14 @@ struct Scripted(mpsc::UnboundedSender<Inference>);
 impl Model for Scripted {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
         let (reply, response) = oneshot::channel();
+        let images = request
+            .messages
+            .iter()
+            .map(|m| match m {
+                Message::UserImages { images, .. } => images.len(),
+                _ => 0,
+            })
+            .sum();
         let users = request
             .messages
             .iter()
@@ -52,7 +61,11 @@ impl Model for Scripted {
             })
             .collect();
         self.0
-            .send(Inference { users, reply })
+            .send(Inference {
+                users,
+                images,
+                reply,
+            })
             .map_err(|_| anyhow::anyhow!("script ended"))?;
         Ok(response.await?)
     }

@@ -100,6 +100,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
         dir.path().into(),
         ui.settings.workspace.root().into(),
     ));
+    ui.submit("/vision on");
     ui.start("initial", Mode::Swarm);
     ui.commands.suggest = true;
     key(&mut ui, K::Tab, Mod::NONE);

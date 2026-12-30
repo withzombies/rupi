@@ -8,6 +8,7 @@ mod context;
 mod fork;
 mod inline;
 mod input;
+mod model;
 mod paste;
 mod queue;
 mod resume;
@@ -169,9 +170,12 @@ impl Ui {
         settings: Settings,
         mode: Mode,
         choice: Option<Choice>,
-        list: Catalog,
+        mut list: Catalog,
         thinking: bool,
     ) -> Self {
+        if let Some(selected) = &choice {
+            model::remember(&mut list, selected);
+        }
         Self {
             model_for: Arc::new(|c| Arc::new(c.endpoint.model(&c.id))),
             commands: Default::default(),
@@ -634,6 +638,11 @@ impl Ui {
         images: &mut Vec<Image>,
         staged: &mut shell::Staged,
     ) -> Result<()> {
+        // The user can switch models while an image is waiting in the
+        // editor or queue. Reject before logging or taking any attachments.
+        if !images.is_empty() {
+            self.vision()?;
+        }
         let expanded = self.pastes.expand(draft);
         let task = expanded.as_str();
         self.log_start(task, mode, images.len())
@@ -736,30 +745,6 @@ impl Ui {
 }
 
 impl Ui {
-    fn refresh_choice(&mut self) {
-        if let Some(c) = &self.choice {
-            if let Some(entry) = self.list.models.iter_mut().find(|m| m.label() == c.label()) {
-                entry.endpoint.effort = c.endpoint.effort.or(entry.endpoint.effort);
-                entry.endpoint.set_max_tokens(c.endpoint.max_tokens);
-                entry.cap_output();
-                self.choice = Some(entry.clone());
-            } else {
-                self.list
-                    .errors
-                    .insert(0, "Stale model · r retry · current selection kept".into());
-                self.list.models.insert(0, c.clone());
-            }
-        } else {
-            self.choice = self.list.models.first().cloned()
-        }
-    }
-    fn choose(&mut self, i: usize) {
-        if let Some(m) = self.list.models.get(i) {
-            self.choice = Some(m.clone());
-            self.check_model = true;
-            self.open(Panel::None);
-        }
-    }
     fn clear(&mut self) {
         if let Some(log) = &mut self.journal {
             log.reset();
@@ -830,7 +815,8 @@ impl Ui {
             "/vision" => {
                 if let Some(c) = &mut self.choice {
                     if c.vision.is_none() && arg == "on" {
-                        c.vision = Some(true)
+                        c.vision = Some(true);
+                        model::remember(&mut self.list, c);
                     }
                     let vision = c.vision;
                     self.note(
@@ -1550,9 +1536,7 @@ pub(super) async fn run(
             && let Some(c) = &mut ui.choice
         {
             c.check_vision().await;
-            if let Some(entry) = ui.list.models.iter_mut().find(|m| m.label() == c.label()) {
-                *entry = c.clone();
-            }
+            model::remember(&mut ui.list, c);
         }
         ui.poll_command().await;
         let watching_jobs = ui.session.jobs.running() > 0;

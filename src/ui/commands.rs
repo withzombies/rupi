@@ -5,7 +5,9 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::Style,
 };
-use tokio::sync::{oneshot, watch};
+#[cfg(test)]
+use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 type Entry = (&'static str, &'static str);
 const ALWAYS: &[Entry] = &[
@@ -92,69 +94,6 @@ fn matches(query: &str, live: bool) -> Vec<Entry> {
     found.into_iter().map(|(_, e)| e).collect()
 }
 
-// A request snapshots its settings before entering the HTTP queue. Replacing
-// the choice leaves active streams and the endpoint's shared capacity intact.
-struct LiveModel {
-    model_for: ModelFactory,
-    choice: watch::Receiver<Choice>,
-    updates: bridge::Channel,
-}
-
-#[async_trait::async_trait]
-impl Model for LiveModel {
-    async fn complete(&self, request: Request<'_>) -> Result<Reply> {
-        if request.agent == "lead" {
-            let bytes = request.system.len()
-                + request
-                    .tools
-                    .iter()
-                    .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len())
-                    .sum::<usize>();
-            let _ = self.updates.send((
-                "lead".into(),
-                Update::Context(
-                    context::estimate(request.messages),
-                    (bytes as u64).div_ceil(4),
-                ),
-            ));
-        }
-        let mut options = request.options;
-        loop {
-            // The handle belongs to this attempt only. A late keypress must
-            // never cancel the next request or replay an executed tool.
-            let (tx, mut retry) = oneshot::channel();
-            let _ = self.updates.send((
-                request.agent.into(),
-                Update::Inference(tokio::time::Instant::now(), tx),
-            ));
-            let model = {
-                let choice = self.choice.borrow();
-                (self.model_for)(&choice)
-            };
-            tokio::select! {
-                biased;
-                Ok(()) = &mut retry => (),
-                result = model.complete(Request { options, ..request }) => {
-                    // A restart accepted while polling a completed HTTP body
-                    // must still discard that body's calls before dispatch.
-                    retry.close();
-                    if retry.try_recv().is_err() {
-                        return result;
-                    }
-                }
-            }
-            options.prefer_direct = true;
-            let _ = self.updates.send((
-                request.agent.into(),
-                Update::Note(format!(
-                    "  ↻ {} · discarded partial reply, retrying",
-                    request.agent
-                )),
-            ));
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Commands {
     pub live: TextArea<'static>,
@@ -168,21 +107,6 @@ pub(super) struct Commands {
     pub task: Option<JoinHandle<Result<String>>>,
 }
 impl Commands {
-    pub fn start_model(
-        &mut self,
-        choice: &Choice,
-        updates: bridge::Channel,
-        model_for: ModelFactory,
-    ) -> Arc<dyn Model> {
-        let (tx, rx) = watch::channel(choice.clone());
-        self.model = Some(tx);
-        Arc::new(LiveModel {
-            choice: rx,
-            model_for,
-            updates,
-        })
-    }
-
     pub fn live(&self) -> &str {
         &self.live.lines()[0]
     }
@@ -378,93 +302,6 @@ impl Ui {
         let msg = self.adjust_bash(cmd, arg).unwrap_or_else(|e| e.to_string());
         self.note(&msg, GOLD);
         self.hint = short(&msg, 100);
-    }
-    fn adjust_model(&mut self, cmd: &str, arg: &str) -> Result<String> {
-        let choice = self.choice.as_mut().context("No model selected")?;
-        let changed = !arg.is_empty() && cmd != "/limits";
-        if changed {
-            if cmd == "/effort" {
-                choice.endpoint.effort = if arg.eq_ignore_ascii_case("auto") {
-                    None
-                } else {
-                    Some(Effort::from_str(arg, true).map_err(|_| {
-                        anyhow::anyhow!(
-                            "Use /effort auto, default, none, low, medium, high, xhigh or max"
-                        )
-                    })?)
-                };
-            } else {
-                let n = arg
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .context("Use /tokens followed by a positive number")?;
-                choice.endpoint.set_max_tokens(n);
-                choice.cap_output();
-            }
-            if let Some(entry) = self
-                .list
-                .models
-                .iter_mut()
-                .find(|m| m.label() == choice.label())
-            {
-                *entry = choice.clone();
-            }
-            if let Some(model) = &self.commands.model {
-                model.send_replace(choice.clone());
-            }
-        }
-        let info = if cmd == "/effort" {
-            let level = choice
-                .endpoint
-                .reasoning_effort()
-                .unwrap_or(Effort::Default)
-                .label();
-            if choice.endpoint.effort.is_none() {
-                format!("Reasoning effort · auto ({level})")
-            } else {
-                format!("Reasoning effort · {level}")
-            }
-        } else {
-            choice.limits()
-        };
-        Ok(if changed && self.busy() {
-            format!("Next requests · {info}")
-        } else {
-            info
-        })
-    }
-    pub(super) fn model_command(&mut self, cmd: &str, arg: &str) {
-        let (message, color) = match self.adjust_model(cmd, arg) {
-            Ok(s) => (s, MINT),
-            Err(e) => (e.to_string(), GOLD),
-        };
-        self.note(&message, color);
-        if self.busy() {
-            self.hint = message;
-        }
-    }
-    fn retry_model(&mut self, name: &str) -> Result<String> {
-        let active = self
-            .members
-            .iter()
-            .filter(|(_, m)| m.retry.as_ref().is_some_and(|tx| !tx.is_closed()))
-            .map(|(n, _)| n.clone())
-            .collect::<Vec<_>>();
-        let target = if name.is_empty() {
-            ensure!(!active.is_empty(), "No model request in progress");
-            ensure!(active.len() == 1, "Use /retry name · {}", active.join(" "));
-            &active[0]
-        } else {
-            name
-        };
-        let tx = self
-            .members
-            .get_mut(target)
-            .and_then(|m| m.retry.take())
-            .with_context(|| format!("No model request for {target}"))?;
-        ensure!(tx.send(()).is_ok(), "{target}'s request already finished");
-        Ok(format!("Retrying {target}"))
     }
     fn live_submit(&mut self, cmd: &str) {
         match cmd.trim() {
