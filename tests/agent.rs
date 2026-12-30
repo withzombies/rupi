@@ -961,3 +961,59 @@ async fn lead_can_work_at_capacity_and_an_empty_worker_reply_is_recovered() {
         .unwrap();
     assert_eq!(s, "done");
 }
+
+struct ExistingProject;
+#[async_trait::async_trait]
+impl Model for ExistingProject {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let history = format!("{:?}", r.messages);
+        if r.agent != "lead" {
+            return Ok(say("ready"));
+        }
+        if !history.contains("Assistant(") {
+            assert!(r.system.contains("one") && r.system.contains("read"));
+            assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
+            assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
+            assert!(
+                !r.tools
+                    .iter()
+                    .any(|t| t.name == "write" || t.name == "bash")
+            );
+            return Ok(call("read", json!({"path":"src/api.rs"})));
+        }
+        if !history.contains("Started ") {
+            assert!(history.contains("fn existing()"));
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "subagent");
+            assert!(r.system.contains("existing"));
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"api","task":"implement"},{"name":"tests","task":"test"}]}),
+            ));
+        }
+        Ok(say("done"))
+    }
+}
+#[tokio::test]
+async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
+    let d = tempfile::tempdir().unwrap();
+    for (path, body) in [
+        ("src/api.rs", "fn existing() {}"),
+        ("target/nested.rs", "ignored"),
+        ("Cargo.toml", "[package]"),
+        (".secret", "private"),
+    ] {
+        let p = d.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    let mut a = agent(&d);
+    a.access = Access::All;
+    a.model = Arc::new(ExistingProject);
+    assert_eq!(
+        a.run(&mut Session::default(), "team", Mode::Swarm)
+            .await
+            .unwrap(),
+        "done"
+    );
+}

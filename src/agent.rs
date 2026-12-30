@@ -306,6 +306,21 @@ impl Agent {
                 _ => String::new(),
             };
             let mut launching = run.mode == Mode::Swarm && run.lead();
+            let mut inspecting = false;
+            if launching && self.max_steps >= 3 {
+                let ws = files.clone();
+                let names = tokio::task::spawn_blocking(move || ws.overview())
+                    .await?
+                    .unwrap_or_default();
+                if !names.is_empty() {
+                    // Keep repository-derived data out of the system prompt.
+                    history.push(Message::User(format!(
+                        "[Workspace file names, for reference] {}",
+                        json!(names)
+                    )));
+                    inspecting = true;
+                }
+            }
             let mut uncoordinated = 0;
             let mut inspections = 0;
             let mut reminded = false;
@@ -344,9 +359,14 @@ impl Agent {
                     &["query"],
                 ));
                 }
-                // Delegate first. Once the team starts, the lead retains its own
-                // file, shell and search tools while the pool runs concurrently.
-                if launching {
+                // Existing projects get one inspection, then delegation. The
+                // lead regains its own coding tools as soon as the team starts.
+                let inspect = std::mem::take(&mut inspecting);
+                if inspect {
+                    tools.retain(|tool| {
+                        matches!(tool.name.as_str(), "ls" | "read" | "grep" | "find")
+                    });
+                } else if launching {
                     tools.retain(|tool| tool.name == "subagent");
                     let tasks = &mut tools[0].schema["properties"]["tasks"];
                     tasks["minItems"] = json!(self.workers.min(2));
@@ -467,6 +487,7 @@ impl Agent {
                             "tool unavailable in this mode"
                         }))
                     } else if launching
+                        && !inspect
                         && call.args["tasks"]
                             .as_array()
                             .is_some_and(|jobs| jobs.len() < self.workers.min(2))

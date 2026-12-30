@@ -137,6 +137,52 @@ impl Workspace {
     pub fn root(&self) -> &Path {
         &self.roots[0]
     }
+    /// Small, non-recursive map for the lead's first swarm decision. Only
+    /// inspect names within the granted workspace. Skip hidden entries,
+    /// symlinks and generated trees, and bound work even for a huge directory.
+    pub(crate) fn overview(&self) -> Result<Vec<String>> {
+        let dir = &self.dirs[0];
+        let mut names = Vec::new();
+        for prefix in [".", "src", "include", "test", "tests"] {
+            if prefix != "." && !dir.symlink_metadata(prefix).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = dir.read_dir(prefix) else {
+                continue;
+            };
+            let mut level = Vec::new();
+            for entry in entries.take(256).flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if name.starts_with('.')
+                    || name.len() > 96
+                    || name.chars().any(char::is_control)
+                    || matches!(
+                        name.as_str(),
+                        "target" | "build" | "dist" | "vendor" | "node_modules" | "out"
+                    )
+                    || name.starts_with("build-")
+                {
+                    continue;
+                }
+                let kind = entry.file_type()?;
+                if kind.is_file() || kind.is_dir() {
+                    let base = if prefix == "." {
+                        String::new()
+                    } else {
+                        format!("{prefix}/")
+                    };
+                    let suffix = if kind.is_dir() { "/" } else { "" };
+                    level.push(format!("{base}{name}{suffix}"));
+                }
+            }
+            level.sort_unstable();
+            names.extend(level.into_iter().take(24));
+        }
+        names.truncate(64);
+        Ok(names)
+    }
     pub fn reset_grants(&mut self) {
         self.roots.truncate(1);
         self.dirs.truncate(1);

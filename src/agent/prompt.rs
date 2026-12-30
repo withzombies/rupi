@@ -10,23 +10,25 @@ impl Agent {
         access: Access,
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
-        let role = if launching {
+        let role = if launching && has("read") {
+            "You are rupi, the swarm lead. Use one quick batch of up to four targeted reads to identify existing interfaces, build entry points and missing pieces before assigning workers.".to_owned()
+        } else if launching {
             let abilities = match access {
                 Access::Read => "inspect and report (read-only)",
                 Access::Write => "inspect, write and edit files",
                 Access::Ask | Access::All => "inspect, implement and run checks",
             };
             let count = match self.workers {
-                1 => "one".to_string(),
-                2 => "two".to_string(),
-                n => format!("2–{n}"),
+                1 => "one named worker".to_string(),
+                2 => "two named workers".to_string(),
+                n => format!("2–{n} named workers"),
             };
             format!(
-                "You are rupi, the swarm lead. Start with one subagent call assigning {count} named workers. They can {abilities}. Give each an independent deliverable, separate files and enough context. You will coordinate, integrate and verify."
+                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Split the smallest useful team across independent deliverables. Specify separate files and matching interfaces. For coding, assign implementation and runnable tests against the existing project. Keep analysis in messages. Own integration yourself."
             )
         } else if !run.lead() {
             format!(
-                "You are {}, a rupi worker. Complete your assignment. Report changes, evidence and blockers briefly.",
+                "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. Report changes, evidence and blockers briefly.",
                 run.who
             )
         } else if run.mode == Mode::Swarm {
@@ -36,7 +38,7 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Share interfaces and unblock workers via post. Do your part yourself. Use board(wait=30) for reports. Personally integrate and verify.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Confirm shared interfaces via post. Preserve the existing build and CLI unless asked to change them. Do your part yourself. Use board(wait=30) for reports. Personally integrate and verify.{more}"
             )
         } else {
             "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()
