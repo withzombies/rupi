@@ -479,11 +479,11 @@ async fn lead_sends_guidance_and_starts_more_work_before_join() {
     );
 }
 
-struct Waiting(tokio::sync::Notify);
+struct Waiting(tokio::sync::Barrier);
 #[async_trait::async_trait]
 impl Observer for Waiting {
     async fn approve(&self, _: &str, _: &Call) -> bool {
-        self.0.notify_one();
+        self.0.wait().await;
         std::future::pending().await
     }
 }
@@ -494,47 +494,63 @@ impl Model for Waiting {
             if r.messages.len() == 1 {
                 return Ok(call(
                     "subagent",
-                    json!({"tasks":[{"name":"writer","task":"write it"}]}),
+                    json!({"tasks":[{"name":"writer","task":"write it"},{"name":"builder","task":"run the check"}]}),
                 ));
             }
-            if format!("{:?}", r.messages).contains("Report:") {
+            if format!("{:?}", r.messages).matches("Report:").count() == 2 {
                 return Ok(say("finished"));
             }
             return Ok(call("board", json!({"wait":10})));
         }
-        if r.messages.len() == 1 {
-            return Ok(call("write", json!({"path":"live","content":"new"})));
+        let Some(result) = r.messages.iter().find_map(|m| match m {
+            Message::Results(results) => Some(&results[0]),
+            _ => None,
+        }) else {
+            return Ok(if r.agent == "writer" {
+                call("write", json!({"path":"live","content":"new"}))
+            } else {
+                call("bash", json!({"command":"mkdir shell-ran"}))
+            });
+        };
+        // The next request must advertise the same permissions that decided
+        // this pending approval.
+        assert_eq!(r.tools.iter().any(|t| t.name == result.name), !result.error);
+        if result.error {
+            assert!(result.content.contains("permission denied"));
         }
-        assert!(!r.tools.iter().any(|t| t.name == "bash"));
         Ok(say("updated"))
     }
 }
 #[tokio::test]
-async fn changing_access_unblocks_active_swarm_approval() {
-    let d = tempfile::tempdir().unwrap();
-    let mut a = agent(&d);
-    let observer = Arc::new(Waiting(tokio::sync::Notify::new()));
-    a.model = observer.clone();
-    a.observer = observer.clone();
-    a.workers = 1;
-    a.access = Access::Ask;
-    let control = a.access_channel();
-    let mut session = Session::default();
-    let work = a.run(&mut session, "work", Mode::Swarm);
-    let switch = async {
-        observer.0.notified().await;
-        control.send_replace(Access::Write);
-    };
-    let (answer, _) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        tokio::join!(work, switch)
-    })
-    .await
-    .unwrap();
-    assert_eq!(answer.unwrap(), "finished");
-    assert_eq!(
-        std::fs::read_to_string(d.path().join("live")).unwrap(),
-        "new"
-    );
+async fn changing_access_resolves_concurrent_file_and_shell_approvals_individually() {
+    for next in [Access::Write, Access::Read, Access::All] {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = agent(&d);
+        let observer = Arc::new(Waiting(tokio::sync::Barrier::new(3)));
+        a.model = observer.clone();
+        a.observer = observer.clone();
+        a.access = Access::Ask;
+        let control = a.access_channel();
+        let mut session = Session::default();
+        let work = a.run(&mut session, "work", Mode::Swarm);
+        let switch = async {
+            observer.0.wait().await;
+            control.send_replace(next);
+        };
+        let (answer, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(work, switch)
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer.unwrap(), "finished");
+        assert_eq!(d.path().join("shell-ran").is_dir(), next == Access::All);
+        let file = d.path().join("live");
+        if next == Access::Read {
+            assert!(!file.exists());
+        } else {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "new");
+        }
+    }
 }
 
 struct Stale(std::path::PathBuf);
