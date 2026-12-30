@@ -6,7 +6,8 @@ use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 
 /// No redirects. A client restricted to plain HTTP needs no system trust
 /// store. In particular a local inference server works on a minimal Linux
@@ -68,6 +69,7 @@ pub struct Endpoint {
     pub(crate) explicit_max: bool,
     pub effort: Option<Effort>,
     pub stream: bool,
+    capacity: Option<(usize, Arc<Semaphore>)>,
 }
 pub(crate) fn vision(m: &Value) -> Option<bool> {
     for path in [
@@ -106,6 +108,7 @@ pub(crate) fn vision(m: &Value) -> Option<bool> {
     None
 }
 pub(crate) struct Entry {
+    pub max_concurrency: Option<usize>,
     pub vision: Option<bool>,
     pub id: String,
     pub loaded: bool,
@@ -129,6 +132,18 @@ impl Endpoint {
     pub fn set_max_tokens(&mut self, n: u32) {
         self.max_tokens = n.max(1);
         self.explicit_max = true;
+    }
+    /// Limit in-flight inference streams across all subsequent clones and models.
+    pub fn set_max_concurrency(&mut self, limit: usize) -> Result<()> {
+        ensure!(
+            (1..=Semaphore::MAX_PERMITS).contains(&limit),
+            "invalid concurrency limit"
+        );
+        self.capacity = Some((limit, Arc::new(Semaphore::new(limit))));
+        Ok(())
+    }
+    pub fn max_concurrency(&self) -> Option<usize> {
+        self.capacity.as_ref().map(|(n, _)| *n)
     }
     pub fn set_api(&mut self, api: Api) {
         self.api = api
@@ -162,6 +177,7 @@ impl Endpoint {
             explicit_max: false,
             effort: None,
             stream: true,
+            capacity: None,
         })
     }
     fn auth(&self, mut b: RequestBuilder) -> RequestBuilder {
@@ -240,7 +256,16 @@ impl Endpoint {
                     && (m["owned_by"] == "superalloy" || m["superalloy"].is_object())
                     && id.to_ascii_lowercase().contains("nemochonk"))
                 .then_some(Effort::Low);
+                let max_concurrency = metadata(&[
+                    "/max_concurrency",
+                    "/superalloy/max_concurrency",
+                    "/limits/max_concurrency",
+                    "/max_concurrent_requests",
+                ])
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n <= Semaphore::MAX_PERMITS);
                 entries.push(Entry {
+                    max_concurrency,
                     effort,
                     vision: vision(m),
                     id: id.into(),
@@ -315,6 +340,34 @@ pub struct HttpModel {
     id: String,
 }
 impl HttpModel {
+    /// Retry only explicit capacity failures, never a broken connection
+    /// after generation started. A long Retry-After goes back to the caller.
+    async fn send(&self, path: &str, body: &Value) -> Result<Response> {
+        let ep = &self.endpoint;
+        for attempt in 0..=2 {
+            let request = ep.client.post(format!("{}/{path}", ep.base)).json(body);
+            let res = ep.auth(request).send().await?;
+            if attempt == 2 || !matches!(res.status().as_u16(), 429 | 503 | 529) {
+                return Ok(res);
+            }
+            let delay = if let Some(header) = res.headers().get(reqwest::header::RETRY_AFTER) {
+                let Some(seconds) = header
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|s| *s <= 10)
+                else {
+                    return Ok(res);
+                };
+                Duration::from_secs(seconds)
+            } else {
+                Duration::from_millis(200 << attempt)
+            };
+            drop(res);
+            tokio::time::sleep(delay).await;
+        }
+        unreachable!()
+    }
     fn body(&self, r: &Request<'_>, max_tokens: u32) -> Value {
         let ep = &self.endpoint;
         let open = ep.api == Api::OpenAi;
@@ -628,12 +681,14 @@ impl Model for HttpModel {
             .options
             .max_tokens
             .map_or(ep.max_tokens, |n| n.min(ep.max_tokens));
-        let mut body = self.body(&r, max_tokens);
-        let send = |body: &Value| {
-            ep.auth(ep.client.post(format!("{}/{path}", ep.base)).json(body))
-                .send()
+        // Acquire before serializing large transcripts and hold until the SSE
+        // stream ends. Dropping a cancelled request always frees its slot.
+        let _slot = match &ep.capacity {
+            Some((_, slots)) => Some(slots.acquire().await?),
+            None => None,
         };
-        let mut response = send(&body).await?;
+        let mut body = self.body(&r, max_tokens);
+        let mut response = self.send(path, &body).await?;
         // Some local OpenAI-compatible servers implement tools but reject
         // tool_choice. Only retry an explicit pre-generation rejection.
         if matches!(response.status().as_u16(), 400 | 422) && r.options.require_tool {
@@ -647,7 +702,7 @@ impl Model for HttpModel {
                 );
             }
             body.as_object_mut().unwrap().remove("tool_choice");
-            response = send(&body).await?;
+            response = self.send(path, &body).await?;
         }
         let res = checked(response).await?;
         let mut output = Output {

@@ -63,6 +63,9 @@ impl Choice {
                 .unwrap_or_else(|| "unknown".into())
         ));
         limits.push(format!("request {}", self.endpoint.max_tokens));
+        if let Some(n) = self.endpoint.max_concurrency() {
+            limits.push(format!("{n} parallel"));
+        }
         limits.join(" · ")
     }
     pub fn label(&self) -> String {
@@ -127,6 +130,14 @@ impl Config {
                         }
                         let mut endpoint = ep.clone();
                         endpoint.effort = endpoint.effort.or(entry.effort);
+                        if let Some(limit) = entry.max_concurrency
+                            && endpoint.max_concurrency().is_none_or(|n| n > limit)
+                        {
+                            // Already validated against Semaphore::MAX_PERMITS.
+                            endpoint
+                                .set_max_concurrency(limit)
+                                .expect("validated nonzero concurrency");
+                        }
                         // The Superalloy NemoChonk profile needs room for reasoning
                         // and a complete edit. A caller's explicit limit wins.
                         if entry.effort.is_some()
