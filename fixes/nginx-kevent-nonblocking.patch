@@ -14,7 +14,7 @@
 @@ -457,8 +457,20 @@
          return operation->id;
      }
- 
+
 +    static ssize_t sendNonblocking(int fd, const void* buffer, std::size_t size) {
 +        const int original = ::fcntl(fd, F_GETFL);
 +        if (original < 0) return -1;
