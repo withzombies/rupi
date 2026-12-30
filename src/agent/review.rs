@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum Decision {
     Recommend { action: String, reason: String },
     Stop(String),
+    Yield,
 }
 
 fn parse(reply: Reply) -> Result<Decision> {
@@ -36,6 +37,23 @@ fn parse(reply: Reply) -> Result<Decision> {
 
 impl Agent {
     pub(super) async fn review(&self, history: &[Message], objective: &str) -> Result<Decision> {
+        let Some(queued) = &self.queued_turn else {
+            return self.review_answer(history, objective).await;
+        };
+        // A review is decision-only. It can be skipped or dropped without
+        // cancelling a tool, replaying work or losing the completed answer.
+        let mut signal = queued.clone();
+        tokio::select! {
+            biased;
+            Ok(_) = signal.wait_for(|pending| *pending) => Ok(Decision::Yield),
+            result = self.review_answer(history, objective) => {
+                // A Tab can arrive while polling a ready model response.
+                if *queued.borrow() { Ok(Decision::Yield) } else { result }
+            }
+        }
+    }
+
+    async fn review_answer(&self, history: &[Message], objective: &str) -> Result<Decision> {
         let string = json!({"type":"string"});
         let tools = [
             Tool::new(
@@ -69,7 +87,7 @@ impl Agent {
                 Access::Read => "Read-only. No commands or edits.",
                 Access::Write => "File edits allowed. Bash unavailable.",
                 Access::Ask => "Edits and commands require approval.",
-                Access::All => "File edits and sandboxed Bash available.",
+                Access::All => "File edits and Bash available.",
             };
             let instructions = format!(
                 "Review the last answer against the request and tool results. Check tests, paths, numbers and claims. Recommend one concrete action for a material gap. Respect scope and denied permissions. Stop if complete, blocked or repeating work. Call exactly one of recommend or stop. {access}"
@@ -96,6 +114,9 @@ impl Agent {
                     }
                     Err(_) => (),
                 },
+                Err(e) if attempt == 0 && e.is::<http::InputOverflow>() => {
+                    messages = super::overflow::reduce(history, objective, "");
+                }
                 Err(e)
                     if attempt == 0
                         && (e.is::<http::OutputLimit>() || e.is::<sdk::InvalidCall>()) => {}

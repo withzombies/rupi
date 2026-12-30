@@ -2,11 +2,15 @@ use anyhow::{Context, Result, bail, ensure};
 use cap_std::fs::Dir;
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
+    collections::BTreeMap,
+    io::{Read, Seek, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
     sync::atomic::AtomicU64,
 };
+mod git;
+mod jobs;
+pub use jobs::ShellJobs;
 mod shell;
 pub use shell::ShellControl;
 
@@ -33,7 +37,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         });
         tools.push(Tool::new(
             "bash",
-            &format!("Run commands, builds and checks in the workspace. Create files with write and change them with edit. Timeout in seconds (default {default}, max {max})."),
+            &format!("Run commands, builds and checks in the workspace. Timeout in seconds (default {default}, max {max})."),
             json!({"command":string,"timeout":number}),
             &["command"],
         ));
@@ -116,6 +120,7 @@ pub(crate) use crate::{MAX, clip};
 #[derive(PartialEq, Eq)]
 pub enum Preview {
     Shell {
+        sandboxed: bool,
         cwd: PathBuf,
         command: String,
         timeout: usize,
@@ -131,7 +136,12 @@ pub struct Workspace {
     roots: Vec<PathBuf>,
     dirs: Vec<Arc<Dir>>,
     read_only: Vec<PathBuf>,
+    read_files: BTreeMap<PathBuf, Arc<std::sync::Mutex<std::fs::File>>>,
+    pub(crate) home_links: BTreeMap<PathBuf, PathBuf>,
     toolchains: Vec<PathBuf>,
+    repo_scope: Option<PathBuf>,
+    pub full_documents: bool,
+    shell_sandbox: bool,
     loopback: bool,
     scratch: Option<Arc<tempfile::TempDir>>,
     timeout: Arc<AtomicU64>,
@@ -143,7 +153,12 @@ impl Workspace {
             roots: vec![],
             dirs: vec![],
             read_only: vec![],
+            read_files: BTreeMap::new(),
+            home_links: BTreeMap::new(),
             toolchains: vec![],
+            repo_scope: None,
+            full_documents: false,
+            shell_sandbox: true,
             loopback: false,
             scratch: None,
             timeout: Default::default(),
@@ -158,7 +173,42 @@ impl Workspace {
     }
     /// Grant read access for project dependencies without making them writable.
     pub fn grant_read(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        self.grant_dir(path.as_ref(), true)
+        if path.as_ref().is_file() {
+            self.grant_read_file(path)
+        } else {
+            self.grant_dir(path.as_ref(), true)
+        }
+    }
+    /// A file grant must never expand to a directory, even if the path changes.
+    pub fn grant_read_file(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let original = path.as_ref();
+        let path = original.canonicalize()?;
+        ensure!(path.is_file(), "expected file: {}", path.display());
+        ensure!(
+            !self
+                .roots
+                .iter()
+                .any(|root| path.starts_with(root) && !self.is_read_only(root)),
+            "file already inside a writable directory"
+        );
+        let file = std::fs::File::open(&path)?;
+        ensure!(file.metadata()?.is_file(), "expected regular file");
+        // Retain only the granted file handle, never its parent directory.
+        self.read_files
+            .insert(path.clone(), Arc::new(std::sync::Mutex::new(file)));
+        if let Some(home) = std::env::home_dir()
+            && let Ok(relative) = original.strip_prefix(home)
+            && relative.as_os_str().as_encoded_bytes().starts_with(b".")
+            && relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        {
+            self.home_links.insert(relative.into(), path);
+        }
+        Ok(())
+    }
+    pub fn read_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.read_files.keys()
     }
     /// Explicitly trust a read-only SDK tree and put its bin directory on PATH.
     pub fn grant_toolchain(&mut self, path: impl AsRef<Path>) -> Result<()> {
@@ -183,6 +233,10 @@ impl Workspace {
         );
         // A writable parent would undo a read-only grant on macOS, and
         // overlapping bind mounts have order-dependent semantics on Linux.
+        ensure!(
+            read_only || !self.read_files().any(|file| file.starts_with(&path)),
+            "writable directory overlaps a read-only file"
+        );
         for root in &self.roots {
             if path.starts_with(root) || root.starts_with(&path) {
                 ensure!(
@@ -202,14 +256,22 @@ impl Workspace {
         Ok(())
     }
     pub fn is_read_only(&self, path: &Path) -> bool {
-        self.read_only.iter().any(|dir| path.starts_with(dir))
+        self.read_files.contains_key(path) || self.read_only.iter().any(|dir| path.starts_with(dir))
     }
     fn require_writable(&self, path: &Path) -> Result<()> {
-        ensure!(!self.is_read_only(path), "read-only directory grant");
+        ensure!(!self.is_read_only(path), "read-only grant");
         Ok(())
     }
     pub fn toolchains(&self) -> &[PathBuf] {
         &self.toolchains
+    }
+    /// Library workspaces start isolated. The CLI explicitly chooses host Bash
+    /// unless launched with --sandbox. File tool grants are independent.
+    pub fn set_shell_sandbox(&mut self, enabled: bool) {
+        self.shell_sandbox = enabled;
+    }
+    pub fn shell_sandbox(&self) -> bool {
+        self.shell_sandbox
     }
     /// On macOS, grant future shells access to host loopback services.
     /// Linux always uses a private network namespace per command.
@@ -221,7 +283,9 @@ impl Workspace {
     }
     /// Network scope for commands only. The inference client runs separately.
     pub fn network_scope(&self) -> &'static str {
-        if cfg!(target_os = "linux") {
+        if !self.shell_sandbox {
+            "host shell and network"
+        } else if cfg!(target_os = "linux") {
             "private loopback within one command"
         } else if self.loopback {
             "host loopback only"
@@ -234,6 +298,171 @@ impl Workspace {
     }
     pub fn root(&self) -> &Path {
         &self.roots[0]
+    }
+    pub fn repository_scope(&mut self, choice: &str) -> Result<String> {
+        if choice == "local" {
+            self.repo_scope = None;
+        }
+        ensure!(
+            matches!(choice, "" | "repo" | "local"),
+            "Use /scope [repo|local]"
+        );
+        let Some(repo) = self
+            .root()
+            .ancestors()
+            .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+            .map(Path::to_path_buf)
+        else {
+            self.repo_scope = None;
+            return Ok(format!(
+                "No repository detected · workspace {}",
+                self.root().display()
+            ));
+        };
+        if choice == "repo" {
+            ensure!(
+                Self::git_metadata(&repo).is_some(),
+                "Repository requires a local .git directory"
+            );
+            self.repo_scope = Some(repo.clone());
+        }
+        let mut paths = self
+            .root()
+            .ancestors()
+            .take_while(|d| d.starts_with(&repo))
+            .map(|d| d.join("AGENTS.md"))
+            .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+            .collect::<Vec<_>>();
+        paths.reverse();
+        Ok(format!(
+            "Scope {} · /scope repo to include parent instructions and repo-wide Git reads · /scope local to reset\nRepository {} · Git reads {} · file tool write root {} (unchanged)\nInstruction candidates in order\n{}",
+            if self.repo_scope.is_some() {
+                "repo"
+            } else {
+                "local"
+            },
+            repo.display(),
+            if self.git_root() {
+                self.git_base().display().to_string()
+            } else {
+                "unavailable".into()
+            },
+            self.root().display(),
+            paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ))
+    }
+    pub(crate) fn git_base(&self) -> &Path {
+        self.repo_scope.as_deref().unwrap_or(self.root())
+    }
+    /// Build the prompt and its user-facing inventory from the same reads.
+    pub fn project_context(&self) -> (String, String) {
+        let mut sections = vec![];
+        let mut inventory = vec![];
+        if let Some(repo) = &self.repo_scope {
+            let parents = self
+                .root()
+                .ancestors()
+                .skip(1)
+                .take_while(|d| d.starts_with(repo))
+                .collect::<Vec<_>>();
+            for parent in parents.into_iter().rev() {
+                if let Ok(mut ws) = Self::new(parent) {
+                    ws.full_documents = self.full_documents;
+                    ws.include_document(
+                        "AGENTS.md",
+                        "inherited instructions",
+                        16384,
+                        &mut sections,
+                        &mut inventory,
+                    );
+                }
+            }
+        }
+        for (name, label, excerpt) in [
+            ("AGENTS.md", "project instructions", 16384),
+            ("README.md", "background reference only", 2048),
+        ] {
+            self.include_document(name, label, excerpt, &mut sections, &mut inventory);
+        }
+        (sections.join("\n\n"), inventory.join("\n"))
+    }
+    fn include_document(
+        &self,
+        name: &str,
+        label: &str,
+        excerpt: usize,
+        sections: &mut Vec<String>,
+        inventory: &mut Vec<String>,
+    ) {
+        const MAX_DOC: usize = 256 * 1024;
+        let path = self.root().join(name);
+        let Some((raw, total)) = self.project_document(name, MAX_DOC) else {
+            inventory.push(format!(
+                "{} · skipped (missing, linked or unreadable text)",
+                path.display()
+            ));
+            return;
+        };
+        let limit = if self.full_documents {
+            MAX_DOC
+        } else {
+            excerpt
+        };
+        let cut = raw.floor_char_boundary(limit.min(raw.len()));
+        let text = raw[..cut].trim_start_matches('\u{feff}').trim();
+        let mut info = format!(
+            "{} · {} of {total} bytes included",
+            path.display(),
+            text.len()
+        );
+        let mut content = text.to_owned();
+        if cut < total {
+            let headings = raw[cut..]
+                .lines()
+                .map(str::trim)
+                .filter(|line| {
+                    line.starts_with('#') && line.trim_start_matches('#').starts_with(' ')
+                })
+                .collect::<Vec<_>>();
+            info.push_str(" · truncated");
+            if !headings.is_empty() {
+                info.push_str(&format!(" · omitted headings {}", headings.join(", ")));
+            }
+            if raw.len() < total {
+                info.push_str(" · scan capped at 256 KiB");
+            }
+            if !content.is_empty() {
+                content.push_str(&format!("\n[Excerpt ends here. Read {name} for the rest.]"));
+            }
+        }
+        if !content.is_empty() {
+            sections.push(format!("{name} ({label})\n{content}"));
+        }
+        inventory.push(info);
+    }
+    fn project_document(&self, name: &str, limit: usize) -> Option<(String, usize)> {
+        let dir = &self.dirs[0];
+        if !dir.symlink_metadata(name).ok()?.is_file() {
+            return None;
+        }
+        let file = dir.open(name).ok()?;
+        let total = file.metadata().ok()?.len() as usize;
+        let mut bytes = Vec::new();
+        file.take(limit as u64).read_to_end(&mut bytes).ok()?;
+        if bytes.contains(&0) {
+            return None;
+        }
+        if let Err(e) = std::str::from_utf8(&bytes) {
+            if total <= limit || e.error_len().is_some() {
+                return None;
+            }
+            bytes.truncate(e.valid_up_to());
+        }
+        Some((String::from_utf8(bytes).ok()?, total))
     }
     /// Small, non-recursive map for the lead's first swarm decision. Only
     /// inspect names within the granted workspace. Skip hidden entries,
@@ -282,9 +511,12 @@ impl Workspace {
         Ok(names)
     }
     pub fn reset_grants(&mut self) {
+        self.repo_scope = None;
         self.roots.truncate(1);
         self.dirs.truncate(1);
         self.read_only.clear();
+        self.read_files.clear();
+        self.home_links.clear();
         self.toolchains.clear();
         self.loopback = false;
         self.scratch = None
@@ -326,6 +558,9 @@ impl Workspace {
             !path.components().any(|p| p == Component::ParentDir),
             "parent traversal is not allowed"
         );
+        if self.read_files.contains_key(&path) {
+            return Ok(path);
+        }
         let (dir, rel) = self.locate(&path)?;
         let mut resolved = PathBuf::new();
         for part in rel.components() {
@@ -348,6 +583,7 @@ impl Workspace {
     pub fn preview(&self, name: &str, a: &Value) -> Result<Preview> {
         if name == "bash" {
             return Ok(Preview::Shell {
+                sandboxed: self.shell_sandbox,
                 cwd: self.root().into(),
                 command: field(a, "command")?.into(),
                 timeout: self.bash_timeout(a)?,
@@ -372,7 +608,7 @@ impl Workspace {
             after,
         })
     }
-    /// Executes directly, including sandboxed shell access. Apply permissions before calling.
+    /// Executes directly, including the configured shell. Apply permissions before calling.
     pub async fn execute(&self, name: &str, args: &Value) -> Result<String> {
         self.execute_checked(name, args, None, |_| {}).await
     }
@@ -388,12 +624,15 @@ impl Workspace {
                 Some(Preview::Shell { timeout, .. }) => timeout,
                 _ => self.bash_timeout(args)?,
             };
-            return shell::run(self, args, timeout, started).await;
+            return shell::run(self, field(args, "command")?, timeout, started).await;
         }
         let (w, n, a) = (self.clone(), name.to_owned(), args.clone());
         tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await?
     }
     fn file_tool(&self, name: &str, a: &Value, preview: Option<Preview>) -> Result<String> {
+        if matches!(name, "git_status" | "git_diff") {
+            return self.git_read(name, a);
+        }
         let _lock = if matches!(name, "edit" | "write") {
             Some(
                 self.mutations
@@ -419,27 +658,35 @@ impl Workspace {
                 "file changed during approval; read again and retry"
             );
         }
+        if name == "read" {
+            let text = if let Some(handle) = self.read_files.get(&path) {
+                let mut file = handle.lock().unwrap();
+                file.rewind()?;
+                read_bounded(&*file)?
+            } else {
+                let (dir, rel) = self.locate(&path)?;
+                read_text(dir, &rel)?
+            };
+            let start = count(a, "offset", 1)?;
+            ensure!(start > 0, "offset starts at 1");
+            let limit = count(a, "limit", 2000)?;
+
+            let lines = text.lines().skip(start - 1);
+            let mut out = String::new();
+            for (i, line) in lines.enumerate() {
+                if i >= limit || out.len() >= MAX {
+                    out.push_str(&format!("\n[continue with offset={}]", start + i));
+                    break;
+                }
+                if i > 0 {
+                    out.push('\n')
+                }
+                out.push_str(line);
+            }
+            return Ok(out);
+        }
         let (dir, path) = self.locate(&path)?;
         match name {
-            "read" => {
-                let start = count(a, "offset", 1)?;
-                ensure!(start > 0, "offset starts at 1");
-                let limit = count(a, "limit", 2000)?;
-                let text = read_text(dir, &path)?;
-                let lines = text.lines().skip(start - 1);
-                let mut out = String::new();
-                for (i, line) in lines.enumerate() {
-                    if i >= limit || out.len() >= MAX {
-                        out.push_str(&format!("\n[continue with offset={}]", start + i));
-                        break;
-                    }
-                    if i > 0 {
-                        out.push('\n')
-                    }
-                    out.push_str(line);
-                }
-                Ok(out)
-            }
             "write" | "edit" => {
                 ensure!(path.file_name().is_some(), "expected file");
                 let (content, changes) = if name == "write" {
@@ -499,9 +746,12 @@ fn read_text(dir: &Dir, path: &Path) -> Result<String> {
         other => other?,
     };
     ensure!(metadata.is_file(), "not a regular file: {}", path.display());
+    read_bounded(dir.open(path)?)
+}
+fn read_bounded(file: impl Read) -> Result<String> {
     let mut s = String::new();
     const LIMIT: u64 = 32 * 1024 * 1024;
-    dir.open(path)?.take(LIMIT + 1).read_to_string(&mut s)?;
+    file.take(LIMIT + 1).read_to_string(&mut s)?;
     ensure!(s.len() <= LIMIT as usize, "file exceeds 32 MiB");
     Ok(s)
 }

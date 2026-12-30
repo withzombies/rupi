@@ -94,6 +94,38 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         " rupi ".fg(MINT).bold(),
         format!(" {label} ").fg(INK).bg(color).bold(),
     ];
+    if mode != Mode::Plan {
+        spans.push(format!(" {mode:?}").fg(LILAC));
+    }
+    if mode != Mode::Plan && matches!(ui.settings.access, Access::Ask | Access::All) {
+        if ui.settings.workspace.shell_sandbox() {
+            spans.push(" sandbox".fg(MUTED));
+        } else {
+            spans.push(" host".fg(GOLD));
+        }
+    }
+    if ui.context.tokens > 0
+        && let Some((limit, reserve)) = ui.budget()
+    {
+        let pct = ui.context.tokens.saturating_mul(100) / limit;
+        if pct >= 80 {
+            spans.push(format!(" ~{pct}% ctx · /compact").fg(Color::LightRed));
+        } else if !narrow {
+            spans.push(format!(" ~{pct}% ctx +{reserve} out").fg(MUTED));
+        }
+    }
+    let jobs = ui.session.jobs.running();
+    if jobs > 0 {
+        spans.push(format!("  {jobs} bg · /jobs").fg(LILAC));
+    }
+    if ui.staged.len() > 0 {
+        let noun = if ui.staged.len() == 1 {
+            "command"
+        } else {
+            "commands"
+        };
+        spans.push(format!("  {} {noun} staged", ui.staged.len()).fg(LILAC));
+    }
     if ui.settings.search.is_some() && !narrow {
         spans.push("  web".fg(MINT));
     }
@@ -101,9 +133,6 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
         for i in 1..=ui.images.len() {
             spans.push(format!(" [image #{i}]").fg(LILAC))
         }
-    }
-    if !matches!(mode, Mode::Chat | Mode::Plan) {
-        spans.push(format!("  {}", format!("{mode:?}").to_lowercase()).fg(LILAC))
     }
     let mut total = 0;
     let mut active = 0;
@@ -139,6 +168,16 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             spans.push(warning.fg(Color::LightRed));
         }
     }
+    if !ui.session.todos.is_empty() {
+        let done = ui
+            .session
+            .todos
+            .iter()
+            .filter(|t| t.status == Status::Completed)
+            .count();
+        let suffix = " checklist";
+        spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
+    }
     let time = ui.meter.time().as_secs_f64();
     if time > 0.0 && (!narrow || ui.busy()) {
         let pending: usize = ui.members.values().map(|m| m.estimate).sum();
@@ -157,16 +196,6 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
             };
             spans.push(speed.fg(MINT))
         }
-    }
-    if !ui.session.todos.is_empty() && (!narrow || ui.busy()) {
-        let done = ui
-            .session
-            .todos
-            .iter()
-            .filter(|t| t.status == Status::Completed)
-            .count();
-        let suffix = if narrow { "" } else { " tasks" };
-        spans.push(format!("  {done}/{}{suffix}", ui.session.todos.len()).fg(GOLD))
     }
     if narrow && ui.busy() {
         let mut left = width as usize;
@@ -221,8 +250,45 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     if commands::picker(f, ui, menu) {
         return;
     }
+    let body = if let Some((turn, _)) = ui.queue.steering.first()
+        && body.height >= 2
+    {
+        let [row, rest] = Layout::vertical([Length(1), Min(1)]).areas(body);
+        f.render_widget(
+            format!(
+                " {} before next step · {}",
+                ui.queue.steering.len(),
+                short(&turn.draft, row.width as usize)
+            )
+            .fg(GOLD),
+            row,
+        );
+        rest
+    } else {
+        body
+    };
+    let body = if let Some(next) = ui.queue.items.front()
+        && body.height >= 2
+    {
+        let [queued, rest] = Layout::vertical([Length(1), Min(1)]).areas(body);
+        let state = if ui.queue.paused {
+            "paused"
+        } else {
+            "queued after answer"
+        };
+        f.render_widget(
+            Line::from(vec![
+                format!(" {} {state} · ", ui.queue.items.len()).fg(GOLD),
+                short(&next.draft, queued.width as usize).fg(MUTED),
+            ]),
+            queued,
+        );
+        rest
+    } else {
+        body
+    };
     let block = Block::default()
-        .borders(if narrow {
+        .borders(if narrow || body.height < 4 {
             Borders::NONE
         } else {
             Borders::TOP | Borders::BOTTOM
@@ -236,9 +302,9 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         .iter()
         .filter_map(|(name, m)| Some((name, m.request?, m.slow_request()?)))
         .min_by_key(|(_, started, _)| *started);
-    if ui.busy() {
+    if (ui.busy() || ui.user_shell.is_some()) && ui.edit.is_empty() {
         let [top, bottom] = Layout::vertical([Length(1), Min(0)]).areas(area);
-        let elapsed = ui.meter.time();
+        let elapsed = running.map_or_else(|| ui.meter.time(), |(_, shell)| shell.elapsed());
         let spin = SPINNER[(elapsed.as_millis() / 90) as usize % SPINNER.len()];
         let lead = ui.members.get("lead");
         let mut state = lead.map(|m| m.state.as_str()).unwrap_or("working");
@@ -270,9 +336,18 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 )
                 .bold(),
             );
-            text.push(name.to_owned().fg(LILAC));
+            let label = if name == "you" && ui.user_shell.as_ref().is_some_and(|s| s.private) {
+                "you · private"
+            } else {
+                name
+            };
+            if label != "lead" || ui.active == Mode::Swarm {
+                text.push(label.to_owned().fg(LILAC));
+            }
         } else if let Some((name, _, progress)) = &slowest {
-            text.push(format!("{name} ").fg(LILAC));
+            if name.as_str() != "lead" || ui.active == Mode::Swarm {
+                text.push(format!("{name} ").fg(LILAC));
+            }
             text.push(progress.clone().bold());
         } else {
             text.push(format!(" {state}  ").bold());
@@ -294,7 +369,12 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 .rsplit(['\r', '\n'])
                 .find(|l| !l.trim().is_empty())
                 .map(|s| short(s, usize::from(bottom.width)))
-                .unwrap_or_else(|| ui.members[name].state.clone());
+                .unwrap_or_else(|| {
+                    ui.members.get(name).map_or_else(
+                        || "Waiting for output".to_owned(),
+                        |member| member.state.clone(),
+                    )
+                });
             f.render_widget(Line::from(format!(" {latest}")).fg(MUTED), bottom);
         } else if let Some(m) = lead
             && (!m.thinking || ui.thinking)
@@ -318,9 +398,9 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     }
     let mut hints = vec![" /help".fg(MUTED)];
     if ui.busy() {
-        hints.push("   / mode · Esc stop".fg(GOLD))
+        hints.push("   Enter steer · Tab queue · Esc stop".fg(GOLD))
     } else {
-        hints.push("   ⇧Tab mode   ^R history".fg(MUTED))
+        hints.push("   ! shell   ⇧Tab mode   ^R history".fg(MUTED))
     }
     hints.push(
         format!("   ^T thinking {}", if ui.thinking { "on" } else { "off" }).fg(if ui.thinking {
@@ -333,13 +413,50 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     f.render_widget(
         if !ui.hint.is_empty() {
             Line::from(ui.hint.clone()).fg(GOLD)
+        } else if ui.shell_draft() {
+            let scope = if ui.settings.workspace.shell_sandbox() {
+                "sandbox"
+            } else {
+                "host"
+            };
+            let share = if ui.edit.lines()[0].starts_with("!!") {
+                "private"
+            } else {
+                "share with next message"
+            };
+            Line::from(format!(
+                " Enter run · {scope} · {share} · Esc {}",
+                if ui.user_shell.is_some() {
+                    "stop command"
+                } else if ui.busy() {
+                    "stop run"
+                } else {
+                    "clear draft"
+                }
+            ))
+            .fg(LILAC)
+        } else if ui.user_shell.is_some() {
+            Line::from(" Esc stop your command · /timeout you N").fg(GOLD)
+        } else if !ui.inputs.is_empty() {
+            Line::from(" F2 question · Esc stop · Enter steer · Tab queue").fg(GOLD)
+        } else if ui.queue.paused && !ui.busy() {
+            Line::from(" /queue · ⌥↓ resume · Esc clear draft").fg(GOLD)
+        } else if ui.busy() && !ui.edit.is_empty() {
+            Line::from(" Enter steer · Tab queue · Esc stop").fg(GOLD)
+        } else if !ui.queue.items.is_empty() {
+            Line::from(" /queue · ⌥↑ recall last · Esc stop & pause").fg(GOLD)
         } else if running.is_some() {
-            Line::from(" /kill [name] · /timeout name N · a agents").fg(GOLD)
+            Line::from(
+                " Esc stop · Enter steer · Tab queue · /kill [name] · /timeout name N · ⌥A agents",
+            )
+            .fg(GOLD)
         } else if ui.busy() && slowest.is_some() {
-            Line::from(" /retry [name] · a agents · Esc stop").fg(GOLD)
+            Line::from(" Enter steer · Tab queue · /retry [name] · ⌥A agents · Esc stop").fg(GOLD)
+        } else if !ui.busy() && !ui.edit.is_empty() {
+            Line::from(" Esc clear draft · Enter send · /help").fg(MUTED)
         } else if narrow {
             Line::from(if ui.busy() {
-                " a agents · b board · t tasks · Esc stop"
+                " Enter steer · Tab queue · Esc stop"
             } else if !ui.images.is_empty() {
                 " Return send · ⌫ remove · /detach all"
             } else {
@@ -373,6 +490,50 @@ fn detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: &mut usi
 }
 const HELP: &[(&str, &str)] = &[
     (
+        "/changes · /review",
+        "Show the last turn diff or review it read-only",
+    ),
+    (
+        "/scope",
+        "Preview parent instructions and Git scope · repo or local",
+    ),
+    (
+        "/logs on",
+        "Retain logs · /logs #1 query · /logs off clears them",
+    ),
+    (
+        "/fork",
+        "Copy conversation · --worktree NAME also creates a branch",
+    ),
+    (
+        "/queue save on",
+        "Recover waiting text prompts paused on resume",
+    ),
+    (
+        "/queue",
+        "List waiting turns · pause, resume, edit N text or remove N",
+    ),
+    (
+        "/context",
+        "See project files and input estimate · full or default",
+    ),
+    (
+        "/compact",
+        "Shorten history locally · /compact undo restores it",
+    ),
+    (
+        "/bg COMMAND",
+        "Run shared background Bash · /jobs lists commands",
+    ),
+    (
+        "/jobs #1",
+        "Inspect output · /kill #1 stops it · /timeout #1 300 extends it",
+    ),
+    (
+        "!cmd / !!cmd",
+        "Run Bash now. ! shares with your next message. !! stays private.",
+    ),
+    (
         "/",
         "Choose with arrows, a number or Tab. Available during work.",
     ),
@@ -396,9 +557,21 @@ const HELP: &[(&str, &str)] = &[
         "/vision",
         "Check image support. /vision on confirms unknown models.",
     ),
-    ("a / b / t", "During work, open agents, board or tasks."),
     (
-        "/select · s",
+        "Enter during work",
+        "Send a message to the lead between steps.",
+    ),
+    (
+        "Tab during work",
+        "Queue a separate turn. In persistent mode, chat runs after the current answer, before more automatic work.",
+    ),
+    (
+        "Alt-Up / Alt-Down",
+        "Recall newest queued turn / resume a paused queue.",
+    ),
+    ("Alt-A / B / T", "Open agents, board or tasks."),
+    (
+        "/select",
         "Freeze output and select text. In /agents use c.",
     ),
     (
@@ -459,7 +632,10 @@ const HELP: &[(&str, &str)] = &[
         "Ctrl-C / Ctrl-V",
         "Copy selected text or paste · Cmd-C / Cmd-V when forwarded",
     ),
-    ("Shift-Tab", "Cycle ask → auto → yolo → plan"),
+    (
+        "Shift-Tab",
+        "Previous option in a question. Otherwise cycle permissions.",
+    ),
     ("Ctrl-T", "Toggle provider thinking blocks"),
     (
         "/effort low",
@@ -481,13 +657,10 @@ const HELP: &[(&str, &str)] = &[
         "Browse activity with Tab, arrows and Page Up/Down",
     ),
     ("/read /ask", "Read only / approve changes individually"),
-    (
-        "/auto /yolo",
-        "Approve file edits / also allow sandboxed Bash",
-    ),
+    ("/auto /yolo", "Approve file edits / also allow Bash"),
     (
         "/sandbox",
-        "Show grants · add, read, toolchain, loopback, reset",
+        "Bash isolation on/off · add, read, toolchain, loopback, reset",
     ),
     ("/model /models", "Pick an HTTP model / refresh discovery"),
     (
@@ -557,10 +730,13 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         Panel::Sandbox => ("Sandbox", " /sandbox reset · q back"),
         Panel::Sessions => ("Sessions", "j/k select   Enter resume   q back"),
         Panel::History => ("History", "Ctrl-R next   ↑ ↓ select   Enter restore"),
-        Panel::Models => ("Models", "↑ ↓ select   Enter switch and clear conversation"),
+        Panel::Models => (
+            "Models",
+            "↑ ↓ select   Enter share history with model   r retry",
+        ),
         Panel::Question => (
             "Waiting for you",
-            "↑ ↓ choose   Enter send   PgUp PgDn scroll",
+            "↑ ↓ choose   Enter send   F2 message lead   PgUp PgDn scroll",
         ),
         _ => return,
     };
@@ -577,12 +753,13 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         );
         let hint = match ui.panel {
             Panel::Sessions => " j/k choose · Enter resume · q",
-            Panel::History | Panel::Models => " ↑↓ choose · Enter · Esc",
+            Panel::History => " ↑↓ choose · Enter · Esc",
+            Panel::Models => " Enter share history · r retry · Esc",
             Panel::Import => " Enter accept · Esc cancel",
             Panel::Question if ui.inputs.front().is_some_and(|p| p.permission) => {
-                " j/k scroll · Enter choose · Esc"
+                " Esc deny · F2 message · Enter select"
             }
-            Panel::Question => " ↑↓ choose · Enter · Esc",
+            Panel::Question => " Esc dismiss · ↑↓ choose · Enter",
             Panel::Agents => " j/k agent · c select · q",
             _ => " j/k scroll · a/b/t views · q",
         };
@@ -601,9 +778,17 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
             title,
         );
         f.render_widget(
-            Paragraph::new(format!(" {help}   Esc back"))
-                .fg(MUTED)
-                .block(Block::default().borders(Borders::TOP)),
+            Paragraph::new(if ui.panel == Panel::Question {
+                if ui.inputs[0].permission {
+                    " Esc deny · Tab / Shift-Tab choose · Enter confirm · F2 message".to_owned()
+                } else {
+                    " Esc dismiss · Tab / Shift-Tab choose · Enter send · F2 message".to_owned()
+                }
+            } else {
+                format!(" {help}   Esc back")
+            })
+            .fg(MUTED)
+            .block(Block::default().borders(Borders::TOP)),
             keys,
         );
     }
@@ -716,11 +901,21 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         Panel::Sandbox => {
             let ws = &ui.settings.workspace;
             let mut lines = vec![
-                Line::from(format!("  Bash · {} · temporary HOME", ws.network_scope()))
+                if ws.shell_sandbox() {
+                    Line::from(format!(
+                        "  Sandbox on · {} · temporary HOME",
+                        ws.network_scope()
+                    ))
                     .fg(MINT)
-                    .bold(),
+                    .bold()
+                } else {
+                    Line::from("  Sandbox off · Bash uses host files, environment and network")
+                        .fg(GOLD)
+                        .bold()
+                },
+                Line::from("  /sandbox on|off · file tool grants below").fg(MUTED),
             ];
-            for path in ws.roots() {
+            for path in ws.roots().iter().chain(ws.read_files()) {
                 let kind = if ws.toolchains().contains(path) {
                     "toolchain (read only)"
                 } else if ws.is_read_only(path) {
@@ -733,9 +928,8 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
                     clean(&path.display().to_string())
                 )));
             }
-            lines.push(Line::from("  The sandbox stays active in YOLO.").fg(MUTED));
-            lines.push(Line::from("  /sandbox add DIR · read DIR · toolchain DIR").fg(MUTED));
-            if cfg!(target_os = "macos") {
+            lines.push(Line::from("  /sandbox add DIR · read PATH · toolchain DIR").fg(MUTED));
+            if ws.shell_sandbox() && cfg!(target_os = "macos") {
                 lines.push(
                     Line::from(
                         "  /sandbox loopback on|off grants access to host localhost services.",
@@ -1183,7 +1377,7 @@ mod live_tests {
                 assert_eq!((u.mode, u.settings.access), (mode, access));
                 let line = render(&mut u, 40, 18);
                 assert!(
-                    line.contains(&command[1..]) && line.contains(&permission[1..]),
+                    line.to_lowercase().contains(&command[1..]) && line.contains(&permission[1..]),
                     "{line}"
                 );
             }
@@ -1262,6 +1456,49 @@ mod live_tests {
         }
         u.cancel();
     }
+    #[tokio::test]
+    async fn typing_through_an_approval_cannot_accept_it() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.edit = editor("onl");
+        let (answer, mut wait) = tokio::sync::oneshot::channel();
+        u.update(
+            "lead".into(),
+            Update::Input(Prompt {
+                title: "Edit?".into(),
+                options: vec!["Deny".into(), "Allow".into()],
+                permission: true,
+                answer,
+            }),
+        );
+        u.key(KeyEvent::new(K::Char('y'), Mod::NONE));
+        assert_eq!(u.edit.lines(), ["only"]);
+        assert!(wait.try_recv().is_err());
+        u.key(KeyEvent::new(K::F(2), Mod::NONE));
+        assert!(u.panel == Panel::Question);
+        u.key(KeyEvent::new(K::Char('n'), Mod::NONE));
+        assert_eq!(wait.try_recv().unwrap(), None);
+        assert_eq!(u.edit.lines(), ["only"]);
+        u.cancel();
+    }
+
+    #[tokio::test]
+    async fn busy_editor_keeps_shortcut_letters_paths_and_unsent_text() {
+        let mut u = ui();
+        u.job = Some(tokio::spawn(std::future::pending()));
+        u.active = Mode::Swarm;
+        let message = "also test a/b?";
+        for c in message.chars() {
+            assert!(u.key(KeyEvent::new(K::Char(c), Mod::NONE)).is_none());
+        }
+        assert!(render(&mut u, 40, 6).contains(message));
+        assert!(u.key(KeyEvent::new(K::Enter, Mod::NONE)).is_none());
+        assert_eq!(u.edit.lines(), [message]);
+        u.key(KeyEvent::new(K::Char('b'), Mod::ALT));
+        assert!(u.panel == Panel::Board);
+        u.cancel();
+    }
+
     #[tokio::test]
     async fn control_commands_are_not_prompts_and_busy_paste_stays_a_draft() {
         let mut u = ui();

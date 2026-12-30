@@ -17,7 +17,7 @@ async fn turn(project: &Path, mode: &str, access: &str, task: &str) -> Result<St
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
-        .args(["--provider", "superalloy", "--session-dir"])
+        .args(["--sandbox", "--provider", "superalloy", "--session-dir"])
         .arg(project.parent().unwrap().join("sessions"))
         .args([
             "--workers",

@@ -22,6 +22,10 @@ impl Ui {
         } else {
             arg
         };
+        ensure!(
+            self.queue.items.is_empty(),
+            "Waiting prompts · use /queue resume or /queue remove N before switching conversations"
+        );
         let saved = journal.load(id)?;
         let model = saved.target.find(&self.list)?.clone();
         if !self
@@ -36,7 +40,7 @@ impl Ui {
         Ok(())
     }
 
-    pub(super) fn restore(&mut self, saved: Saved) {
+    pub(super) fn restore(&mut self, mut saved: Saved) {
         self.clear();
         self.open(Panel::None);
         self.history = History::default();
@@ -79,11 +83,15 @@ impl Ui {
                 GOLD,
             );
         }
+        if let Some(queue) = saved.waiting.take() {
+            self.restore_queue(queue);
+        }
         self.session = self
             .journal
             .as_mut()
             .expect("saved session needs a journal")
             .resume(saved);
+        self.recount();
         for p in &self.session.posts {
             self.board.push(p.clone());
             if p.from == "you" {
@@ -96,9 +104,10 @@ impl Ui {
         }
     }
 
-    pub(super) fn log_start(&mut self, task: &str, mode: Mode) -> Result<()> {
+    pub(super) fn log_start(&mut self, task: &str, mode: Mode, images: usize) -> Result<()> {
+        let waiting = self.saved_queue();
         if let (Some(log), Some(model)) = (&mut self.journal, &self.choice) {
-            log.begin(&model.into(), task, mode, self.images.len(), &self.session)?;
+            log.begin_with_queue(&model.into(), task, mode, images, &self.session, waiting)?;
         }
         Ok(())
     }
@@ -113,6 +122,7 @@ impl Ui {
             match answer {
                 Some(answer) => {
                     if let Err(err) = log.finish(&self.session, answer) {
+                        self.queue.pause();
                         self.note(
                             format!("  ! Could not save reply: {err:#}"),
                             Color::LightRed,

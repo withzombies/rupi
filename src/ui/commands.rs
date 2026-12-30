@@ -11,7 +11,7 @@ type Entry = (&'static str, &'static str);
 const ALWAYS: &[Entry] = &[
     ("/ask", "Confirm changes"),
     ("/auto", "Allow file changes"),
-    ("/yolo", "Allow sandboxed Bash too"),
+    ("/yolo", "Allow Bash without approval"),
     ("/read", "Inspect only"),
     ("/agents", "Browse workers"),
     ("/board", "Swarm posts"),
@@ -19,6 +19,10 @@ const ALWAYS: &[Entry] = &[
     ("/stop", "Stop this turn"),
     ("/timeout", "Bash limits or timer"),
     ("/kill", "Stop a bash command"),
+    ("/bg", "Run background Bash and share its result"),
+    ("/queue", "Inspect, pause, edit or remove waiting turns"),
+    ("/logs", "Retain or search output · on/off/#ID query"),
+    ("/jobs", "List background shells or inspect #ID"),
     ("/retry", "Restart one model request"),
     ("/todo", "Task progress"),
     ("/effort", "Model reasoning level"),
@@ -30,6 +34,15 @@ const ALWAYS: &[Entry] = &[
     ("/help", "Commands and keys"),
 ];
 const IDLE: &[Entry] = &[
+    (
+        "/fork",
+        "Branch this conversation · optional --worktree NAME",
+    ),
+    ("/scope", "Preview repository instructions and Git scope"),
+    ("/changes", "Show last turn diff"),
+    ("/review", "Review last turn read-only"),
+    ("/compact", "Shorten history locally · undo to restore"),
+    ("/context", "Project instructions · full or default"),
     ("/plan", "Inspect and plan"),
     ("/goal", "Run to verification"),
     ("/swarm", "Coordinate workers"),
@@ -37,7 +50,7 @@ const IDLE: &[Entry] = &[
     ("/chat", "Ordinary chat"),
     ("/model", "Switch models"),
     ("/models", "Refresh HTTP catalog"),
-    ("/sandbox", "Directory grants"),
+    ("/sandbox", "Bash isolation and file grants"),
     ("/attach", "Attach image path"),
     ("/detach", "Remove image"),
     ("/vision", "Image support"),
@@ -89,6 +102,21 @@ struct LiveModel {
 #[async_trait::async_trait]
 impl Model for LiveModel {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        if request.agent == "lead" {
+            let bytes = request.system.len()
+                + request
+                    .tools
+                    .iter()
+                    .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len())
+                    .sum::<usize>();
+            let _ = self.updates.send((
+                "lead".into(),
+                Update::Context(
+                    context::estimate(request.messages),
+                    (bytes as u64).div_ceil(4),
+                ),
+            ));
+        }
         let mut options = request.options;
         loop {
             // The handle belongs to this attempt only. A late keypress must
@@ -132,6 +160,7 @@ pub(super) struct Commands {
     pub selected: usize,
     pub control: Option<watch::Sender<Access>>,
     pub model: Option<watch::Sender<Choice>>,
+    pub lead: Option<LeadInput>,
     pub swarm: Option<SwarmInput>,
     pub suggest: bool,
     pub next: String,
@@ -183,7 +212,7 @@ impl Ui {
             let reply = d.step().await?;
             let s = clean(&reply.text).trim().trim_matches('"').to_owned();
             ensure!(
-                !s.is_empty() && !s.starts_with('/') && !s.contains('\n') && s.len() <= 512,
+                !s.is_empty() && !s.starts_with(['/', '!']) && !s.contains('\n') && s.len() <= 512,
                 "no usable suggestion"
             );
             Ok(s)
@@ -240,10 +269,13 @@ impl Ui {
         swarm.post(to, body.trim())
     }
     pub(super) fn shells(&self) -> impl Iterator<Item = (&str, &tools::ShellControl)> {
-        self.members.iter().filter_map(|(name, member)| {
-            let shell = member.shell.as_ref().filter(|s| s.active())?;
-            Some((name.as_str(), shell))
-        })
+        let user = self.user_shell.as_ref().and_then(shell::Running::control);
+        user.map(|shell| ("you", shell))
+            .into_iter()
+            .chain(self.members.iter().filter_map(|(name, member)| {
+                let shell = member.shell.as_ref().filter(|s| s.active())?;
+                Some((name.as_str(), shell))
+            }))
     }
     fn shell_for(&self, name: &str) -> Result<(&str, &tools::ShellControl)> {
         if !name.is_empty() {
@@ -265,9 +297,48 @@ impl Ui {
         Ok(shell)
     }
     fn adjust_bash(&self, cmd: &str, arg: &str) -> Result<String> {
+        if cmd == "/logs" {
+            let jobs = &self.session.jobs;
+            if matches!(arg, "on" | "off") {
+                jobs.retain_logs(arg == "on");
+                return Ok(format!("Shell log retention {arg}"));
+            }
+            let (id, query) = arg.split_once(' ').unwrap_or((arg, ""));
+            if let Some(n) = query.strip_prefix("offset ") {
+                return jobs.log(id, "", n.parse()?);
+            }
+            return jobs.log(id, query, 0);
+        }
+        if cmd == "/jobs" {
+            return self.session.jobs.status(arg);
+        }
+        if cmd == "/bg" {
+            let ws = &self.settings.workspace;
+            let id = self.session.jobs.start(
+                ws.clone(),
+                &self.pastes.expand(arg),
+                ws.bash_limits().0 as usize,
+            )?;
+            let scope = if ws.shell_sandbox() {
+                "sandbox"
+            } else {
+                "host"
+            };
+            return Ok(format!("Background {id} · {scope} · shared · /jobs {id}"));
+        }
         if cmd == "/kill" {
+            if arg.starts_with('#') {
+                ensure!(
+                    self.session.jobs.control(arg)?.cancel(),
+                    "Command already stopped"
+                );
+                return Ok(format!("Stopping {arg}"));
+            }
             let (name, shell) = self.shell_for(arg)?;
             ensure!(shell.cancel(), "Command already stopped");
+            if name == "you" {
+                return Ok("Stopping your command".into());
+            }
             return Ok(format!("Stopping {name}'s command · agent continues"));
         }
         match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -278,7 +349,11 @@ impl Ui {
                     .context("Use /timeout SECONDS or /timeout NAME SECONDS")?,
             ))?,
             [name, s] => {
-                let (_, shell) = self.shell_for(name)?;
+                let shell = if name.starts_with('#') {
+                    self.session.jobs.control(name)?
+                } else {
+                    self.shell_for(name)?.1.clone()
+                };
                 let seconds = s.parse().context("Use /timeout NAME SECONDS")?;
                 shell.set_remaining(seconds)?;
                 return Ok(format!("{name} · {seconds}s left"));
@@ -298,7 +373,7 @@ impl Ui {
     pub(super) fn bash_command(&mut self, cmd: &str, arg: &str) {
         let msg = self.adjust_bash(cmd, arg).unwrap_or_else(|e| e.to_string());
         self.note(&msg, GOLD);
-        self.hint = msg;
+        self.hint = short(&msg, 100);
     }
     fn adjust_model(&mut self, cmd: &str, arg: &str) -> Result<String> {
         let choice = self.choice.as_mut().context("No model selected")?;
@@ -394,6 +469,7 @@ impl Ui {
             }
             "/thinking" => self.thinking = !self.thinking,
             "/stop" => self.cancel(),
+            s if s.split_whitespace().next() == Some("/queue") => self.queue_command(&s[6..]),
             s if s.split_whitespace().next() == Some("/retry") => {
                 self.hint = self
                     .retry_model(s["/retry".len()..].trim())
@@ -407,7 +483,11 @@ impl Ui {
                 let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
                 self.model_command(cmd, arg.trim())
             }
-            s if matches!(s.split_whitespace().next(), Some("/timeout" | "/kill")) => {
+            s if matches!(
+                s.split_whitespace().next(),
+                Some("/timeout" | "/kill" | "/jobs" | "/bg" | "/logs")
+            ) =>
+            {
                 let (cmd, arg) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
                 self.bash_command(cmd, arg.trim())
             }
@@ -444,7 +524,12 @@ impl Ui {
     pub fn entries(&self) -> Vec<Entry> {
         let mut entries = matches(self.command_text(), !self.commands.live().is_empty());
         if !self.busy() {
-            entries.retain(|(cmd, _)| !matches!(*cmd, "/stop" | "/kill" | "/retry"))
+            entries.retain(|(cmd, _)| {
+                !matches!(*cmd, "/stop" | "/retry")
+                    && (*cmd != "/kill"
+                        || self.user_shell.is_some()
+                        || self.session.jobs.running() > 0)
+            })
         }
         if self.commands.swarm.is_none() {
             entries.retain(|(cmd, _)| *cmd != "/post")
@@ -454,7 +539,14 @@ impl Ui {
     /// Consume picker navigation before the text editor or a waiting permission.
     pub fn command_key(&mut self, k: KeyEvent) -> bool {
         let code = k.code;
-        if self.busy() && code == K::BackTab {
+        if code == K::BackTab && (self.busy() || !self.inputs.is_empty()) {
+            if !self.inputs.is_empty() {
+                if self.panel == Panel::Question && self.commands.live().is_empty() {
+                    let n = self.inputs[0].options.len().max(1);
+                    self.index = (self.index + n - 1) % n;
+                }
+                return true;
+            }
             let next = match self.settings.access {
                 Access::Ask => Access::Write,
                 Access::Write => Access::All,
@@ -467,6 +559,7 @@ impl Ui {
         if self.busy()
             && self.commands.live().is_empty()
             && code == K::Char('/')
+            && (self.panel != Panel::None || self.edit.is_empty())
             && (self.panel != Panel::Question || self.inputs.front().is_some_and(|p| p.permission))
         {
             self.commands.set_live("/");
@@ -653,7 +746,7 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
 }
 
 #[cfg(test)]
-fn ui_with_model() -> Ui {
+pub(super) fn ui_with_model() -> Ui {
     let mut ui = view::tests::ui();
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();
     endpoint.set_max_concurrency(2).unwrap();

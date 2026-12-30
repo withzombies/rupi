@@ -30,10 +30,15 @@ impl History {
         self.items = all;
     }
     pub fn push(&mut self, s: &str) {
+        self.remember(s);
+        self.reset()
+    }
+    // Automatic starts can arrive while the user is browsing older prompts.
+    // The cursor and the draft they left behind still belong to that editor.
+    pub fn remember(&mut self, s: &str) {
         if !s.is_empty() && self.items.last().is_none_or(|last| last != s) {
             self.items.push(s.into())
         }
-        self.reset()
     }
     pub fn reset(&mut self) {
         self.at = None;

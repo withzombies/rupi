@@ -36,7 +36,7 @@ tar -xf "$run/source.tar" -C "$run/project"
   cd "$run/project" || exit
   rupi --provider superalloy --models
   rupi --sandbox-check
-  time rupi --provider superalloy --swarm --access yolo \
+  time rupi --sandbox --provider superalloy --swarm --access yolo \
     --bash-timeout 45 --session-dir "$run/logs" -v \
     -p 'rewrite nginx in c++ using kevent' \
     > "$run/answer.txt" 2> "$run/activity.txt"

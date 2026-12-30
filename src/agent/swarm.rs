@@ -121,12 +121,62 @@ fn brief(s: &str) -> String {
 #[derive(Default)]
 pub(super) struct Inbox {
     pending: Mutex<Pending>,
+    steering: tokio::sync::Notify,
     wake: tokio::sync::Notify,
+}
+struct Steer {
+    text: String,
+    context: BoxFuture<'static, Vec<String>>,
+    received: tokio::sync::oneshot::Sender<()>,
 }
 #[derive(Default)]
 struct Pending {
+    messages: Vec<Steer>,
     posts: Vec<Post>,
     closed: bool,
+}
+
+/// Send user messages to the main conversation between steps of one turn.
+#[derive(Clone)]
+pub struct LeadInput(Weak<Inbox>);
+impl LeadInput {
+    pub fn send(&self, message: &str) -> Result<()> {
+        self.send_with_context(message, std::future::ready(Vec::new()))
+    }
+
+    /// Reserve the message's place immediately. Resolve any user-provided
+    /// context (for example a running shell command) before the next request.
+    pub fn send_with_context(
+        &self,
+        message: &str,
+        context: impl Future<Output = Vec<String>> + Send + 'static,
+    ) -> Result<()> {
+        self.send_tracked(message, context).map(drop)
+    }
+    /// Acknowledge the batch once all staged context is ready for inference.
+    pub fn send_tracked(
+        &self,
+        message: &str,
+        context: impl Future<Output = Vec<String>> + Send + 'static,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>> {
+        ensure!(!message.trim().is_empty(), "empty message");
+        let inbox = self
+            .0
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("turn ended"))?;
+        let mut pending = inbox.pending.lock().unwrap();
+        ensure!(!pending.closed, "turn is finishing");
+        ensure!(pending.messages.len() < 16, "message queue full");
+        let (received, receipt) = tokio::sync::oneshot::channel();
+        pending.messages.push(Steer {
+            text: message.into(),
+            context: Box::pin(context),
+            received,
+        });
+        inbox.steering.notify_waiters();
+        inbox.wake.notify_one();
+        Ok(receipt)
+    }
 }
 
 /// A bounded input for a single swarm turn, provided via [Event::Swarm].
@@ -196,12 +246,59 @@ impl Board {
         }))
     }
 
+    pub(super) fn lead_input(&self) -> LeadInput {
+        LeadInput(Arc::downgrade(&self.inbox))
+    }
+    pub(super) fn has_messages(&self) -> bool {
+        let pending = self.inbox.pending.lock().unwrap();
+        !pending.messages.is_empty() || (!pending.closed && self.jobs.pending())
+    }
+    pub(super) fn has_steering(&self) -> bool {
+        !self.inbox.pending.lock().unwrap().messages.is_empty()
+    }
+    pub(super) async fn steering(&self) {
+        let wake = self.inbox.steering.notified();
+        if self.inbox.pending.lock().unwrap().messages.is_empty() {
+            wake.await
+        }
+    }
+    pub(super) async fn append_messages(&self, history: &mut Vec<Message>, last: bool) {
+        let mut receipts: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
+        loop {
+            let messages = {
+                let mut pending = self.inbox.pending.lock().unwrap();
+                pending.closed |= last;
+                if pending.messages.is_empty() {
+                    for receipt in receipts {
+                        let _ = receipt.send(());
+                    }
+                    return;
+                }
+                std::mem::take(&mut pending.messages)
+            };
+            // Later input may arrive while a user's command is running.
+            // Drain it too before the lead starts its next request.
+            for Steer {
+                text: message,
+                context,
+                received,
+            } in messages
+            {
+                receipts.push(received);
+                history.extend(context.await.into_iter().map(Message::User));
+                history.push(Message::User(message));
+            }
+        }
+    }
     pub(super) fn input(&self) -> SwarmInput {
         SwarmInput(Arc::downgrade(&self.inbox))
     }
     pub(super) async fn receive(&self, agent: &Agent) {
         loop {
             self.inbox.wake.notified().await;
+            if self.has_messages() {
+                self.wake.notify_waiters();
+            }
             self.deliver(agent, false);
         }
     }
@@ -209,7 +306,7 @@ impl Board {
     // Synchronize the last delivery with senders before accepting an answer.
     pub(super) fn seal_if_empty(&self) -> bool {
         let mut pending = self.inbox.pending.lock().unwrap();
-        if pending.posts.is_empty() {
+        if pending.posts.is_empty() && pending.messages.is_empty() {
             pending.closed = true;
         }
         pending.closed

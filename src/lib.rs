@@ -172,6 +172,11 @@ pub enum Status {
 }
 #[derive(Default, Clone)]
 pub struct Session {
+    /// Running jobs belong to the live conversation and its clones.
+    /// Saved transcripts never restart processes.
+    #[cfg(feature = "coding")]
+    pub jobs: tools::ShellJobs,
+    pub last_documents: String,
     pub messages: Vec<Message>,
     pub posts: Vec<Post>,
     pub todos: Vec<Todo>,
@@ -206,6 +211,9 @@ pub enum Event<'a> {
 }
 #[async_trait::async_trait]
 pub trait Observer: Send + Sync {
+    /// Called once per coding turn, before the first model request.
+    #[cfg(feature = "coding")]
+    fn lead_input(&self, _input: LeadInput) {}
     fn event(&self, _agent: &str, _event: Event<'_>) {}
     fn can_ask(&self) -> bool {
         false

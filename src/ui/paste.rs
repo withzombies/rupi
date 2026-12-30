@@ -17,6 +17,21 @@ impl Pastes {
         if text.len() <= THRESHOLD && !text.contains("[pasted ") {
             return text;
         }
+        // Keep the action and its visibility visible. Folding a private
+        // command into a plain prompt would send it to the model on Enter.
+        let prefix = if text.starts_with("!!") {
+            "!!"
+        } else if text.starts_with('!') {
+            "!"
+        } else {
+            ""
+        };
+        if !prefix.is_empty() {
+            return format!("{prefix}{}", self.marker(text[prefix.len()..].to_owned()));
+        }
+        self.marker(text)
+    }
+    fn marker(&mut self, text: String) -> String {
         if let Some((marker, _)) = self.bodies.iter().find(|(_, body)| **body == text) {
             return marker.clone();
         }

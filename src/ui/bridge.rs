@@ -2,7 +2,10 @@ use super::*;
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(super) enum Update {
+    Changes(String),
+    Context(u64, u64),
     Inference(tokio::time::Instant, oneshot::Sender<()>),
+    Lead(LeadInput),
     Swarm(SwarmInput),
     Shell(tools::ShellControl),
     Text(String, bool),
@@ -49,6 +52,9 @@ impl Bridge {
 }
 #[async_trait::async_trait]
 impl Observer for Bridge {
+    fn lead_input(&self, input: LeadInput) {
+        let _ = self.0.send(("lead".into(), Update::Lead(input)));
+    }
     fn event(&self, who: &str, event: Event<'_>) {
         if let Err(e) = self.2.observe(who, &event) {
             let _ = self.0.send((
@@ -93,7 +99,14 @@ impl Observer for Bridge {
     async fn approve_preview(&self, who: &str, c: &Call, preview: &tools::Preview) -> bool {
         self.input(
             who,
-            describe(&c.name, preview, &self.1),
+            if c.name == "bash" && c.args["background"] == true {
+                format!(
+                    "Background command · continues after this turn\n{}",
+                    describe(&c.name, preview, &self.1)
+                )
+            } else {
+                describe(&c.name, preview, &self.1)
+            },
             vec!["Deny".into(), "Allow once".into()],
             true,
         )
@@ -106,11 +119,13 @@ impl Observer for Bridge {
 fn describe(name: &str, preview: &tools::Preview, root: &std::path::Path) -> String {
     match preview {
         tools::Preview::Shell {
+            sandboxed,
             cwd,
             command,
             timeout,
         } => format!(
-            "Run bash?  ·  {timeout}s limit\n{}\n\n$ {}",
+            "Run Bash {}?  ·  {timeout}s limit\n{}\n\n$ {}",
+            if *sandboxed { "in sandbox" } else { "on host" },
             clean(&cwd.display().to_string()),
             clean(command)
         ),

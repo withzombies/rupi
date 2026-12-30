@@ -334,13 +334,42 @@ impl Endpoint {
         }
     }
 }
+#[derive(Debug)]
+pub struct InputOverflow(String);
+impl std::fmt::Display for InputOverflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for InputOverflow {}
+fn rejection(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
+    let detail = format!(
+        "HTTP {status}: {}",
+        body.chars().take(1024).collect::<String>()
+    );
+    let lower = body.to_ascii_lowercase();
+    if matches!(status.as_u16(), 400 | 413 | 422)
+        && [
+            "context_length_exceeded",
+            "maximum context length",
+            "context window exceeded",
+            "exceeds the context",
+            "prompt is too long",
+            "input is too long",
+            "too many input tokens",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        InputOverflow(detail).into()
+    } else {
+        anyhow::anyhow!(detail)
+    }
+}
 async fn checked(r: Response) -> Result<Response> {
     let status = r.status();
     if !status.is_success() {
-        bail!(
-            "HTTP {status}: {}",
-            r.text().await?.chars().take(1024).collect::<String>()
-        )
+        return Err(rejection(status, &r.text().await?));
     }
     Ok(r)
 }
@@ -741,10 +770,7 @@ impl Model for HttpModel {
             {
                 body.as_object_mut().unwrap().remove("tool_choice");
             } else {
-                bail!(
-                    "HTTP {status}: {}",
-                    msg.chars().take(1024).collect::<String>()
-                );
+                return Err(rejection(status, &msg));
             }
             response = self.send(path, &body).await?;
         }

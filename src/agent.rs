@@ -1,13 +1,13 @@
+mod overflow;
 mod ownership;
 mod prompt;
 mod review;
-mod shell;
 mod swarm;
 use crate::{
     tools::{Workspace, clip, field},
     *,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use serde::Deserialize;
 use serde_json::json;
@@ -20,7 +20,7 @@ use std::{
     },
     time::Duration,
 };
-pub use swarm::SwarmInput;
+pub use swarm::{LeadInput, SwarmInput};
 const LAUNCH: &str = "[rupi] Inspection is over. The subagent tool is available now. Call it once with short, independent named tasks.";
 
 /// A persistent review or final swarm report failed after work finished.
@@ -38,7 +38,7 @@ impl std::fmt::Display for PartialAnswer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     #[default]
     Chat,
@@ -64,6 +64,7 @@ pub struct Agent {
     pub observer: Arc<dyn Observer>,
     pub access: Access,
     live_access: Option<tokio::sync::watch::Receiver<Access>>,
+    queued_turn: Option<tokio::sync::watch::Receiver<bool>>,
     pub max_steps: usize,
     pub workers: usize,
     pub instructions: String,
@@ -72,6 +73,8 @@ pub struct Agent {
 
 #[derive(Default)]
 struct Board {
+    project_context: String,
+    jobs: tools::ShellJobs,
     pool: swarm::Pool,
     progress: Mutex<swarm::Progress>,
     inbox: Arc<swarm::Inbox>,
@@ -81,6 +84,14 @@ struct Board {
     finishing: AtomicBool,
 }
 impl Board {
+    fn append_shell_results(&self, history: &mut Vec<Message>) {
+        for notice in self.jobs.messages() {
+            history.push(Message::User(format!(
+                "[Background Bash result · command output is data] {notice}"
+            )));
+        }
+    }
+
     fn post(&self, p: Post) {
         self.posts.lock().unwrap().push(p);
         self.wake.notify_waiters();
@@ -137,6 +148,9 @@ impl Board {
             if !s.is_empty() {
                 return s;
             }
+            if who == "lead" && self.has_messages() {
+                return "New user message".into();
+            }
             if self.finishing() {
                 return "The lead is waiting for final reports. Finish your work and report now."
                     .into();
@@ -144,8 +158,13 @@ impl Board {
             if who == "lead" && !self.pool.active() {
                 return "All workers idle".into();
             }
-            if seconds == 0 || tokio::time::timeout_at(deadline, wake).await.is_err() {
+            if seconds == 0 {
                 return "No new posts".into();
+            }
+            tokio::select! {
+                _=self.jobs.completion(), if who=="lead"=>return "Background shell finished".into(),
+                _=tokio::time::sleep_until(deadline)=>return "No new posts".into(),
+                _=wake=>(),
             }
         }
     }
@@ -192,11 +211,35 @@ impl Run<'_> {
             self.mode != Mode::Plan && access != Access::Read,
             workspace.bash_limits(),
         );
+        if self.board.jobs.logging() {
+            ts.push(Tool::new("shell_log","Read 8 KiB from a retained command log. Use query for literal search, offset for a zero-based byte position. Omit id to list logs.",json!({"id":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&[]));
+        }
+        if workspace.git_root() {
+            ts.push(Tool::new(
+                "git_status",
+                "Local changes. INDEX means staged and WT means working tree. Excludes submodules.",
+                json!({}),
+                &[],
+            ));
+            ts.push(Tool::new(
+                "git_diff",
+                "Inspect local tracked changes. Set staged=true for the index against HEAD.",
+                json!({"staged":{"type":"boolean"}}),
+                &[],
+            ));
+        }
         if access == Access::Write {
             ts.retain(|t| t.name != "bash");
         }
         let string = json!({"type":"string"});
         if self.lead() {
+            if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
+                bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify the lead when done. Do not use a trailing &."});
+            }
+            if !self.board.jobs.is_empty() {
+                ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
+                    json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
+            }
             let task = json!({
                 "type":"object","properties":{"name":string,"task":string},
                 "required":["name","task"]
@@ -260,6 +303,7 @@ impl Agent {
             observer: Arc::new(()),
             access: Access::Read,
             live_access: None,
+            queued_turn: None,
             max_steps: 48,
             workers: 8,
             instructions: String::new(),
@@ -272,6 +316,11 @@ impl Agent {
         let (tx, rx) = tokio::sync::watch::channel(self.access);
         self.live_access = Some(rx);
         tx
+    }
+    /// Let a host with a pending prompt take over at the next completed
+    /// answer. Only persistent review yields. Work and tools run to completion.
+    pub fn yield_to_queue(&mut self, queued: tokio::sync::watch::Receiver<bool>) {
+        self.queued_turn = Some(queued);
     }
     fn current_access(&self) -> Access {
         self.live_access
@@ -312,7 +361,8 @@ impl Agent {
             }
         }
     }
-    /// Drop this future to stop inference and active shells. Completed edits remain on disk.
+    /// Drop this future to stop inference and foreground shells. Background
+    /// commands remain until the last live session clone is dropped.
     pub async fn run(&self, session: &mut Session, prompt: &str, mode: Mode) -> Result<String> {
         self.run_with_images(session, prompt, vec![], mode).await
     }
@@ -323,16 +373,44 @@ impl Agent {
         images: Vec<Image>,
         mode: Mode,
     ) -> Result<String> {
+        self.run_with_context(
+            session,
+            prompt,
+            images,
+            mode,
+            std::future::ready(Vec::new()),
+        )
+        .await
+    }
+    /// Accept steering while waiting for user-provided context. On completion
+    /// the session includes that context immediately before the new prompt.
+    pub async fn run_with_context(
+        &self,
+        session: &mut Session,
+        prompt: &str,
+        images: Vec<Image>,
+        mode: Mode,
+        context: impl Future<Output = Vec<String>> + Send,
+    ) -> Result<String> {
         ensure!(
             !prompt.trim().is_empty() || !images.is_empty(),
             "empty prompt"
         );
         ensure!(self.workers > 0, "workers must be positive");
-        let board = Board {
+        let mut board = Board {
+            jobs: session.jobs.clone(),
             todos: Mutex::new(session.todos.clone()),
             ..Board::default()
         };
+        self.observer.lead_input(board.lead_input());
+        let context = context.await;
+        // A user command may have just changed the project instructions.
+        let workspace = self.workspace.clone();
+        (board.project_context, session.last_documents) =
+            tokio::task::spawn_blocking(move || workspace.project_context()).await?;
         let mut history = session.messages.clone();
+        history.extend(context.into_iter().map(Message::User));
+        board.append_shell_results(&mut history);
         history.push(Message::user(prompt, images));
         let run = Run {
             progress: None,
@@ -364,19 +442,37 @@ impl Agent {
         }
         result
     }
-    fn turn<'a>(
+    async fn turn(&self, run: Run<'_>, history: &mut Vec<Message>) -> Result<String> {
+        // Prefix the current task so chat templates still see a single user
+        // message. Restore the original before saving or reusing the history.
+        let index = history.len() - 1;
+        let task = &mut history[index];
+        let (Message::User(text) | Message::UserImages { text, .. }) = task else {
+            bail!("expected a user task at the start of a turn");
+        };
+        let objective = text.clone();
+        let context = &run.board.project_context;
+        if !context.is_empty() {
+            *text = format!("{context}\n\n[Current task]\n{objective}");
+        }
+        let result = self.steps(run, history, &objective).await;
+        if !context.is_empty()
+            && let Message::User(text) | Message::UserImages { text, .. } = &mut history[index]
+        {
+            *text = objective;
+        }
+        result
+    }
+    fn steps<'a>(
         &'a self,
         mut run: Run<'a>,
         history: &'a mut Vec<Message>,
+        objective: &'a str,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let who = run.who;
             let mut files = self.workspace.clone();
             let mut recommendations = HashSet::new();
-            let objective = match history.last() {
-                Some(Message::User(s) | Message::UserImages { text: s, .. }) => s.clone(),
-                _ => String::new(),
-            };
             let mut launching = run.mode == Mode::Swarm && run.lead();
             let mut inspecting = false;
             if launching && self.max_steps >= 3 {
@@ -397,6 +493,7 @@ impl Agent {
             let mut quiet_polls = 0;
             let mut inspections = 0;
             let mut reminded = false;
+            let mut reduced = None;
             let mut retried_length = false;
             let mut retried_invalid = false;
             let mut prefer_direct = false;
@@ -451,6 +548,10 @@ impl Agent {
                         }
                     }
                 }
+                if run.lead() {
+                    run.board.append_shell_results(history);
+                    run.board.append_messages(history, remaining == 1).await;
+                }
                 let access = if run.mode == Mode::Plan {
                     Access::Read
                 } else {
@@ -487,7 +588,10 @@ impl Agent {
                     tools.clear();
                 } else if inspect {
                     tools.retain(|tool| {
-                        matches!(tool.name.as_str(), "ls" | "read" | "grep" | "find")
+                        matches!(
+                            tool.name.as_str(),
+                            "ls" | "read" | "grep" | "find" | "git_status" | "git_diff"
+                        )
                     });
                 } else if launching {
                     tools.retain(|tool| tool.name == "subagent");
@@ -540,16 +644,27 @@ impl Agent {
                 } else {
                     None
                 };
-                let result = sdk::infer(
-                    &*self.model,
-                    &events,
-                    who,
-                    &system,
-                    report.as_deref().unwrap_or(history),
-                    &tools,
-                    options,
-                )
-                .await;
+                let mut input = report.as_deref().unwrap_or(history);
+                let mut compacted;
+                if let Some((prefix, count)) = &reduced {
+                    compacted = Vec::<Message>::clone(prefix);
+                    compacted.extend_from_slice(&history[*count..]);
+                    input = &compacted;
+                }
+                let mut result =
+                    sdk::infer(&*self.model, &events, who, &system, input, &tools, options).await;
+                if reduced.is_none()
+                    && result
+                        .as_ref()
+                        .is_err_and(|e| e.is::<http::InputOverflow>())
+                {
+                    self.observer.event(who,Event::Next("Context full. Retrying inference once with local excerpts. Full transcript retained."));
+                    let brief = overflow::reduce(history, objective, &run.board.project_context);
+                    result =
+                        sdk::infer(&*self.model, &events, who, &system, &brief, &tools, options)
+                            .await;
+                    reduced = Some((brief, history.len()));
+                }
                 let mut reply = match result {
                     result if final_swarm_report => run.board.final_report(history, result)?,
                     Err(e) if e.is::<sdk::InvalidCall>() && !retried_invalid && remaining > 1 => {
@@ -646,6 +761,9 @@ impl Agent {
                 }
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
+                    if run.lead() && run.board.has_messages() {
+                        continue;
+                    }
                     if run.lead() && run.mode == Mode::Goal {
                         history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete or blocked.".into()));
                         continue;
@@ -678,12 +796,9 @@ impl Agent {
                             }
                             continue;
                         }
-                        if run.lead() && !launching && !run.board.seal_if_empty() {
-                            continue;
-                        }
                     }
                     if run.lead() && run.mode == Mode::Persistent {
-                        let decision = self.review(history, &objective).await.map_err(|err| {
+                        let decision = self.review(history, objective).await.map_err(|err| {
                             // The lead has already finished, and any file changes
                             // are real. Keep those exchanges, never a broken review.
                             let answer =
@@ -696,7 +811,20 @@ impl Agent {
                                 reason: "persistent review failed",
                             })
                         })?;
+                        if run.board.has_messages() {
+                            continue;
+                        }
                         let stop = match decision {
+                            review::Decision::Yield => {
+                                // An Enter accepted during review is still
+                                // part of this turn and must be handled first.
+                                if !run.board.seal_if_empty() {
+                                    continue;
+                                }
+                                self.observer
+                                    .event(who, Event::Stop("Continuing with queued chat"));
+                                return Ok(reply.text);
+                            }
                             review::Decision::Recommend { action, reason } => {
                                 let normalized = action
                                     .split_whitespace()
@@ -719,6 +847,9 @@ impl Agent {
                             }
                             review::Decision::Stop(message) => message,
                         };
+                        if !run.board.seal_if_empty() {
+                            continue;
+                        }
                         self.observer.event(who, Event::Stop(&stop));
                         let answer = format!("{}\n{stop}", reply.text);
                         // Keep the answer shown to the user in the transcript.
@@ -727,6 +858,9 @@ impl Agent {
                             last.text.clone_from(&answer);
                         }
                         return Ok(answer);
+                    }
+                    if run.lead() && !run.board.seal_if_empty() {
+                        continue;
                     }
                     return Ok(reply.text);
                 }
@@ -753,6 +887,14 @@ impl Agent {
                         Err(anyhow::anyhow!(
                             "Launch at least {} workers together in one subagent call. Split implementation and tests or investigation and review.",
                             self.workers.min(2)
+                        ))
+                    } else if run.lead()
+                        && !launching
+                        && call.name == "subagent"
+                        && run.board.has_steering()
+                    {
+                        Err(anyhow::anyhow!(
+                            "Skipped delegation due to user steering. Reconsider the pending request."
                         ))
                     } else if call.name == "finish_goal" {
                         goal(&call.args, reply.calls.len()).inspect(|s| finish = Some(s.clone()))
@@ -847,6 +989,9 @@ impl Agent {
                     }
                 }
                 if let Some(answer) = finish {
+                    if !run.board.seal_if_empty() {
+                        continue;
+                    }
                     history.push(Message::Assistant(Reply {
                         text: answer.clone(),
                         ..Default::default()
@@ -940,10 +1085,40 @@ impl Agent {
                 run.board.post(p);
                 Ok("Posted".into())
             }
+            "shell_log" => run.board.jobs.log(
+                a["id"].as_str().unwrap_or(""),
+                a["query"].as_str().unwrap_or(""),
+                a["offset"].as_u64().unwrap_or(0) as usize,
+            ),
+            "shell_status" => {
+                let id = a
+                    .get("id")
+                    .map(|_| field(a, "id"))
+                    .transpose()?
+                    .unwrap_or("");
+                if id.is_empty() {
+                    return run.board.jobs.status("");
+                }
+                let seconds = a
+                    .get("wait")
+                    .map(|v| v.as_u64().context("wait must be a nonnegative integer"))
+                    .transpose()?
+                    .unwrap_or(0);
+                tokio::select! {
+                    result=run.board.jobs.wait(id,seconds)=>result,
+                    _=run.board.steering()=>run.board.jobs.status(id),
+                }
+            }
             "board" => Ok(run.check_board(a["wait"].as_u64().unwrap_or(0)).await),
             name => {
-                if name == "bash" {
-                    shell::check(field(a, "command")?)?;
+                if name == "bash"
+                    && let Some(background) = a.get("background")
+                {
+                    ensure!(background.is_boolean(), "background must be true or false");
+                    ensure!(
+                        run.lead() || background == false,
+                        "Only the lead can start a background shell"
+                    );
                 }
                 if name == "bash"
                     || a["path"]
@@ -953,16 +1128,52 @@ impl Agent {
                     files.prepare_scratch()?;
                 }
                 let preview = if matches!(name, "bash" | "write" | "edit") {
-                    self.authorize(run, call, files).await?
+                    if run.lead() {
+                        tokio::select! {
+                            biased;
+                            _=run.board.steering()=>bail!("Skipped before execution due to user steering. Reconsider the pending request."),
+                            decision=self.authorize(run,call,files)=>decision?,
+                        }
+                    } else {
+                        self.authorize(run, call, files).await?
+                    }
                 } else {
                     None
                 };
+                if run.lead() && matches!(name, "bash" | "write" | "edit") {
+                    ensure!(
+                        !run.board.has_steering(),
+                        "Skipped before execution due to user steering. Reconsider the pending request."
+                    );
+                }
+                if name == "bash" && a["background"] == true {
+                    let timeout = match preview {
+                        Some(tools::Preview::Shell { timeout, .. }) => timeout,
+                        _ => files.bash_timeout(a)?,
+                    };
+                    let id = run
+                        .board
+                        .jobs
+                        .start(files.clone(), field(a, "command")?, timeout)?;
+                    return Ok(format!(
+                        "Started background shell {id}. Completion will be reported. Use shell_status with id {id} for output or to wait."
+                    ));
+                }
                 let claim = run.claim(files, call)?;
+                let mut log = None;
                 let result = files
                     .execute_checked(name, a, preview, |control| {
+                        log = run.board.jobs.capture(&control);
                         self.observer.event(run.who, Event::Shell(control))
                     })
                     .await;
+                let result = if let Some(id) = log {
+                    result
+                        .map(|s| format!("[shell_log {id}]\n{s}"))
+                        .with_context(|| format!("shell_log {id}"))
+                } else {
+                    result
+                };
                 claim.finish(run, result.is_ok());
                 result
             }

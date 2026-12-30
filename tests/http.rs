@@ -1475,3 +1475,179 @@ async fn discovered_capacity_is_shared_until_the_last_stream_byte() {
     assert_eq!(server.join().unwrap(), 2);
     assert!(catalog.models[0].limits().contains("2 parallel"));
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_uses_host_git_and_environment_unless_sandbox_is_requested() {
+    for sandbox in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[user]\n name = HostFixture\n",
+        )
+        .unwrap();
+        let command = r#"printf '%s ' "${RUPI_TEST_SCOPE:-isolated}"; git config --global --get user.name || echo missing"#;
+        let (url, server) = server(vec![
+            json!({"data":[{"id":"fixture"}]}).to_string(),
+            json!({"choices":[{"message":{"tool_calls":[{"id":"check","function":{
+                "name":"bash","arguments":json!({"command":command}).to_string()
+            }}]}}]})
+            .to_string(),
+            json!({"choices":[{"message":{"content":"done"}}]}).to_string(),
+        ]);
+        let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cli.current_dir(project.path())
+            .env("HOME", home.path())
+            .env("RUPI_TEST_SCOPE", "host")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("BASH_ENV")
+            .args([
+                "--base-url",
+                &url,
+                "--access",
+                "yolo",
+                "--no-log",
+                "-p",
+                "check",
+            ]);
+        if sandbox {
+            cli.arg("--sandbox");
+        }
+        let output = cli.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let requests = server.join().unwrap();
+        let result = requests[2].1["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(
+            result["content"].as_str().unwrap().trim(),
+            if sandbox {
+                "isolated missing"
+            } else {
+                "host HostFixture"
+            }
+        );
+    }
+}
+
+#[test]
+fn json_cli_distinguishes_blocked_rejected_and_recovered_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let tool = |id: &str, name: &str, args: Value| {
+        json!({"choices":[{"message":{"tool_calls":[{"id":id,"function":{"name":name,"arguments":args.to_string()}}]}}]}).to_string()
+    };
+    let answer = json!({"choices":[{"message":{"content":"done"}}]}).to_string();
+    for (flag, code, status, replies) in [
+        (
+            "--goal",
+            2,
+            "blocked",
+            vec![tool(
+                "a",
+                "finish_goal",
+                json!({"status":"blocked","summary":"no access","evidence":"missing"}),
+            )],
+        ),
+        (
+            "--access=read",
+            1,
+            "failed",
+            vec![
+                tool("b", "write", json!({"path":"foo","content":"oops"})),
+                answer.clone(),
+            ],
+        ),
+        (
+            "--access=yolo",
+            1,
+            "failed",
+            vec![
+                tool("a", "bash", json!({"command":"exit 7"})),
+                tool("b", "bash", json!({"command":"pwd"})),
+                answer.clone(),
+            ],
+        ),
+        (
+            "--access=yolo",
+            0,
+            "completed",
+            vec![
+                tool("c", "bash", json!({"command":"test -f ready"})),
+                tool("fix", "bash", json!({"command":"touch ready"})),
+                tool("d", "bash", json!({"command":"test -f ready"})),
+                answer,
+            ],
+        ),
+    ] {
+        let mut responses = vec![json!({"data":[{"id":"mock"}]}).to_string()];
+        responses.extend(replies);
+        let (url, h) = server(responses);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(d.path())
+            .args([
+                "--base-url",
+                &url,
+                "--no-stream",
+                "--json",
+                flag,
+                "-p",
+                "test",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let events = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events[0]["type"], "tool_result");
+        if status == "completed" {
+            assert_eq!(events[2]["resolves"][0], events[0]["check_id"]);
+        }
+        assert_eq!(events.last().unwrap()["status"], status);
+        h.join().unwrap();
+    }
+    assert!(!d.path().join("foo").exists());
+}
+
+#[tokio::test]
+async fn input_overflow_retries_only_inference() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let command =
+        json!({"command":"echo once >> marker; printf '%030000d' 1; echo DIAGNOSTIC; exit 2"});
+    let (base,server)=status_server(vec![
+        (200,json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"bash","arguments":command.to_string()}}]}}]}).to_string()),
+        (400,json!({"error":{"code":"context_length_exceeded"}}).to_string()),
+        (200,json!({"choices":[{"message":{"content":"reported"}}]}).to_string()),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let mut ws = tools::Workspace::new(dir.path())?;
+    ws.set_shell_sandbox(false);
+    let mut agent = Agent::new(Arc::new(model), ws);
+    agent.access = Access::All;
+    let mut session = Session::default();
+    assert_eq!(
+        agent.run(&mut session, "check build", Mode::Chat).await?,
+        "reported"
+    );
+    let reqs = server.join().unwrap();
+    let brief = reqs[2].1["messages"].to_string();
+    assert!(
+        brief.len() < reqs[1].1["messages"].to_string().len()
+            && brief.contains("DIAGNOSTIC")
+            && brief.contains("check build")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))?,
+        "once\n"
+    );
+    Ok(())
+}

@@ -1,0 +1,419 @@
+//! Conversation-owned shells. Tasks hold the workspace and output, but never
+//! the job table itself. Dropping the table stops the process groups.
+use super::*;
+use std::sync::{Mutex, OnceLock};
+use tokio::{sync::Notify, task::JoinHandle};
+
+#[derive(Default, Clone)]
+pub struct ShellJobs {
+    table: Arc<Mutex<Table>>,
+    changed: Arc<Notify>,
+}
+pub(super) const LOG_CAP: usize = 4 * 1024 * 1024;
+pub(super) type Capture = std::sync::Weak<Mutex<Vec<u8>>>;
+#[derive(Default)]
+struct Table {
+    retain: bool,
+    logs: std::collections::VecDeque<(String, Arc<Mutex<Vec<u8>>>)>,
+    next: u64,
+    jobs: Vec<Job>,
+}
+struct Job {
+    id: String,
+    command: String,
+    control: Arc<OnceLock<ShellControl>>,
+    result: Arc<OnceLock<String>>,
+    task: JoinHandle<()>,
+    shown: bool,
+    delivered: bool,
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Job {
+    fn report(&self, full: bool) -> String {
+        let status = if let Some(result) = self.result.get() {
+            if full || result.len() <= 1200 {
+                result.clone()
+            } else {
+                format!(
+                    "{}\n…{}",
+                    result.lines().next().unwrap_or_default(),
+                    &result[result.ceil_char_boundary(result.len() - 1100)..]
+                )
+            }
+        } else if let Some(c) = self.control.get() {
+            let mut text = format!(
+                "running · {}s elapsed · {}s left",
+                c.elapsed().as_secs(),
+                c.remaining().as_secs()
+            );
+            if full {
+                text.push('\n');
+                text.push_str(&c.recent());
+            }
+            text
+        } else {
+            "starting".into()
+        };
+        format!("{} · {} · {status}", self.id, self.command)
+    }
+}
+impl Table {
+    fn log(&mut self, id: &str) -> Capture {
+        if !self.retain {
+            return Capture::new();
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let handle = Arc::downgrade(&log);
+        if self.logs.len() >= 8 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back((id.into(), log));
+        handle
+    }
+}
+impl ShellJobs {
+    pub fn retain_logs(&self, on: bool) {
+        let mut table = self.table.lock().unwrap();
+        table.retain = on;
+        if !on {
+            table.logs.clear();
+        }
+    }
+    pub(crate) fn capture(&self, control: &ShellControl) -> Option<String> {
+        let mut table = self.table.lock().unwrap();
+        if !table.retain {
+            return None;
+        }
+        table.next += 1;
+        let id = format!("#{}", table.next);
+        control.capture(table.log(&id));
+        Some(id)
+    }
+    pub fn logging(&self) -> bool {
+        self.table.lock().unwrap().retain
+    }
+    pub fn log(&self, id: &str, query: &str, offset: usize) -> Result<String> {
+        let table = self.table.lock().unwrap();
+        ensure!(
+            table.retain,
+            "Log retention off · /logs on for future commands"
+        );
+        if id.is_empty() {
+            return Ok(format!(
+                "Retained logs · {}",
+                table
+                    .logs
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+        }
+        let log = table
+            .logs
+            .iter()
+            .find(|(key, _)| key == id)
+            .context("Unknown or expired log ID")?
+            .1
+            .clone();
+        drop(table);
+        let bytes = log.lock().unwrap();
+        let data = &bytes[..bytes.len().min(LOG_CAP)];
+        ensure!(offset <= data.len(), "Offset exceeds retained bytes");
+        let start = if query.is_empty() {
+            offset
+        } else {
+            let at = regex::bytes::RegexBuilder::new(&regex::escape(query))
+                .unicode(false)
+                .build()?
+                .find_at(data, offset)
+                .context("No match in retained output")?
+                .start();
+            at.saturating_sub(400).max(offset)
+        };
+        let end = data.len().min(start + 8192);
+        Ok(format!(
+            "{id} bytes {start}..{end} of {}{}\n{}",
+            data.len(),
+            if bytes.len() > LOG_CAP {
+                " · capped"
+            } else {
+                ""
+            },
+            String::from_utf8_lossy(&data[start..end])
+        ))
+    }
+
+    /// Caller must authorize the command first, just like Workspace::execute.
+    pub fn start(&self, workspace: Workspace, command: &str, seconds: usize) -> Result<String> {
+        ensure!(!command.trim().is_empty(), "expected a command");
+        ensure!((1..=86400).contains(&seconds), "expected 1–86400 seconds");
+        let mut table = self.table.lock().unwrap();
+        ensure!(
+            table
+                .jobs
+                .iter()
+                .filter(|j| j.result.get().is_none())
+                .count()
+                < 16,
+            "16 background shells running · stop or wait for one"
+        );
+        if table.jobs.len() >= 64 {
+            let old = table
+                .jobs
+                .iter()
+                .position(|j| j.result.get().is_some())
+                .unwrap();
+            table.jobs.remove(old);
+        }
+        table.next += 1;
+        let id = format!("#{}", table.next);
+        let capture = table.log(&id);
+        let control = Arc::new(OnceLock::new());
+        let result = Arc::new(OnceLock::new());
+        let handle = control.clone();
+        let output = result.clone();
+        let wake = self.changed.clone();
+        let script = command.to_owned();
+        let task = tokio::spawn(async move {
+            let outcome = shell::run(&workspace, &script, seconds, |c| {
+                c.capture(capture);
+                let _ = handle.set(c);
+            })
+            .await;
+            let text = match outcome {
+                Ok(s) => format!("completed · exit 0\n{s}"),
+                Err(e) => format!("failed · {e:#}"),
+            };
+            let _ = output.set(text);
+            wake.notify_waiters();
+        });
+        table.jobs.push(Job {
+            id: id.clone(),
+            command: command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(110)
+                .collect(),
+            control,
+            result,
+            task,
+            shown: false,
+            delivered: false,
+        });
+        Ok(id)
+    }
+    /// Latest state of each retained job at the end of a one-shot run.
+    pub fn outcomes(&self) -> Vec<(String, &'static str, String)> {
+        self.table
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .map(|job| {
+                let status = match job.result.get() {
+                    None => "unfinished",
+                    Some(text) if text.starts_with("completed") => "completed",
+                    Some(_) => "failed",
+                };
+                (job.id.clone(), status, job.report(false))
+            })
+            .collect()
+    }
+    pub fn running(&self) -> usize {
+        self.table
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .filter(|j| j.result.get().is_none())
+            .count()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.table.lock().unwrap().jobs.is_empty()
+    }
+    pub fn control(&self, id: &str) -> Result<ShellControl> {
+        self.table
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| j.control.get())
+            .filter(|s| s.active())
+            .cloned()
+            .context("No running command with that ID · /jobs")
+    }
+    pub fn status(&self, id: &str) -> Result<String> {
+        let table = self.table.lock().unwrap();
+        if id.is_empty() {
+            if table.jobs.is_empty() {
+                return Ok("No background shells".into());
+            }
+            return Ok(table
+                .jobs
+                .iter()
+                .map(|j| j.report(false).lines().next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        let job = table
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .context("unknown background shell ID")?;
+        Ok(job.report(true))
+    }
+    pub(crate) async fn wait(&self, id: &str, seconds: u64) -> Result<String> {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds.min(120));
+        loop {
+            let wake = self.changed.notified();
+            let done = self
+                .table
+                .lock()
+                .unwrap()
+                .jobs
+                .iter()
+                .find(|j| j.id == id)
+                .context("unknown background shell ID")?
+                .result
+                .get()
+                .is_some();
+            if done || seconds == 0 || tokio::time::timeout_at(until, wake).await.is_err() {
+                let mut table = self.table.lock().unwrap();
+                let job = table
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == id)
+                    .context("unknown background shell ID")?;
+                // A completed status reply itself delivers the result.
+                if job.result.get().is_some() {
+                    job.delivered = true;
+                }
+                return Ok(job.report(true));
+            }
+        }
+    }
+    pub(crate) fn pending(&self) -> bool {
+        self.table
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .any(|j| !j.delivered && j.result.get().is_some())
+    }
+    pub(crate) async fn completion(&self) {
+        loop {
+            let wake = self.changed.notified();
+            if self.pending() {
+                return;
+            }
+            wake.await;
+        }
+    }
+    /// Terminal delivery and model delivery have independent cursors.
+    pub fn notifications(&self) -> Vec<String> {
+        self.drain(false)
+    }
+    pub(crate) fn messages(&self) -> Vec<String> {
+        self.drain(true)
+    }
+    fn drain(&self, model: bool) -> Vec<String> {
+        let mut messages = vec![];
+        for job in &mut self.table.lock().unwrap().jobs {
+            let seen = if model {
+                &mut job.delivered
+            } else {
+                &mut job.shown
+            };
+            if !*seen && job.result.get().is_some() {
+                *seen = true;
+                messages.push(job.report(false));
+            }
+        }
+        messages
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn log_retention_is_bounded_and_revocable() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        jobs.retain_logs(true);
+        let id = jobs.start(
+            Workspace::new(d.path())?,
+            "printf '%060000d' 1; echo NEEDLE; head -c 4300000 /dev/zero",
+            10,
+        )?;
+        timeout(Duration::from_secs(8), jobs.completion()).await?;
+        let hit = jobs.log(&id, "NEEDLE", 0)?;
+        assert!(hit.contains("capped") && hit.contains("NEEDLE"));
+        assert!(jobs.log(&id, "", 60000)?.contains("NEEDLE"));
+        jobs.retain_logs(false);
+        assert!(jobs.log(&id, "", 0).is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn job_status_and_delivery_are_independent_and_bounded() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        let ws = Workspace::new(d.path())?;
+        let id = jobs.start(
+            ws.clone(),
+            "printf '%070000d' 3; echo diagnostic >&2; exit 7",
+            5,
+        )?;
+        timeout(Duration::from_secs(4), jobs.completion()).await?;
+        let notices = jobs.notifications();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("exit status: 7") && notices[0].contains("diagnostic"));
+        assert!(notices[0].len() < 1500);
+        assert!(jobs.notifications().is_empty());
+        assert_eq!(jobs.messages(), notices);
+        assert!(jobs.messages().is_empty());
+        let report = jobs.status(&id)?;
+        assert!(report.contains("truncated") && report.ends_with("diagnostic\n"));
+        assert!(jobs.status("#missing").is_err());
+        let id2 = jobs.start(ws, "printf done", 5)?;
+        assert!(jobs.wait(&id2, 3).await?.ends_with("done"));
+        assert!(jobs.messages().is_empty());
+        assert_eq!(jobs.notifications().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn running_job_has_live_output_and_cancels_on_last_drop() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let jobs = ShellJobs::default();
+        let id = jobs.start(Workspace::new(d.path())?, "printf marker; sleep 30", 30)?;
+        let control = timeout(Duration::from_secs(4), async {
+            loop {
+                if let Ok(c) = jobs.control(&id)
+                    && c.recent() == "marker"
+                {
+                    break c;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let another = jobs.clone();
+        drop(jobs);
+        assert!(another.status(&id)?.ends_with("\nmarker"));
+        assert!(another.status("")?.contains("running"));
+        drop(another);
+        timeout(Duration::from_secs(2), control.finished()).await?;
+        Ok(())
+    }
+}

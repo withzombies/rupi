@@ -15,17 +15,26 @@ A single Rust binary for coding with local models. Run one agent, give independe
 
 ## Getting started
 
-Build with stable Rust on macOS or Linux. For Bash, macOS needs `/usr/bin/sandbox-exec`. Linux needs `/usr/bin/bwrap` and working user namespaces. File tools work independently of the shell launcher.
+Build with stable Rust on macOS or Linux. For the optional Bash sandbox, macOS needs `/usr/bin/sandbox-exec`. Linux needs `/usr/bin/bwrap` and working user namespaces. File tools work independently of the shell launcher.
 
 ```sh
 cargo install --path . --locked
 cd /path/to/project
-rupi --sandbox-check
 rupi --models
 rupi --provider superalloy
 ```
 
-Start a tool-capable inference server separately. Rupi grants the directory you start in. Pick a project directory that contains only data you want the agent to see. The interactive default asks before changing files or running Bash. You can also build locally with `cargo build --locked` and run `target/debug/rupi`.
+Start a tool-capable inference server separately. File tools start in the project directory. **Bash runs on your host by default** with your files, environment and network access. Use `rupi --sandbox` to isolate commands. The interactive default asks before the agent changes files or runs Bash. You can also build locally with `cargo build --locked` and run `target/debug/rupi`.
+
+### Project instructions
+
+Place `AGENTS.md` in the directory where you start Rupi. Use it for project conventions, build commands and checks. At the start of each turn Rupi reads up to 16 KiB of `AGENTS.md` and 2 KiB of `README.md`. The README provides background. The current request and permissions take precedence.
+
+The lead, workers and persistent reviewer share that snapshot. Edits take effect next turn. The text goes to the selected model and stays out of saved history unless quoted or read through a tool. By default Rupi skips symlinks and uses only the launch directory.
+
+From a subdirectory use `/scope` to preview applicable instruction files and the Git boundary. `/scope repo` opts into ancestor `AGENTS.md` files from the closest repository root down to the launch directory, and gives the model repository-wide Git status and diff. `/scope local` restores local scope. You can also start with `--repo-scope`. Parent directories do not become writable file-tool roots. Host Bash retains its usual OS access.
+
+Use `/context` to see the last turn’s file paths, included byte counts, omitted Markdown headings and a preview of the next turn. `/context full` increases both per-file limits to 256 KiB for this conversation. `/context default` restores the excerpts. The heading scan covers the first 256 KiB of each file. Run Rupi from the directory whose instructions you want to use.
 
 ### Try a task
 
@@ -48,15 +57,25 @@ Choose one mode at a time. Add a task after a mode for a single turn. Enter just
 
 Modes control how rupi works. Permissions control what every agent can do. For example, use `/plan Find the bug`, then `/auto` and `/persistent Implement the plan and add a regression test`. Auto allows file changes. Choose `/ask` or `/yolo` if rupi should also run tests.
 
+At a repository root with a local `.git` directory, even read-only and plan agents can use `git_status` and `git_diff`. The latter compares tracked files against the index, or the index against HEAD with `staged: true`. Both use libgit2, skip submodules and cap the returned text at 50 KiB. These readers also work in a Rupi-managed worktree and under explicit repository scope.
+
+The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
+
 In persistent mode, watch for **reviewing** after an answer. The reviewer sees the request, answers, tool calls, results and current permissions. Separate reasoning blocks stay with the lead. The reviewer can recommend or stop. The lead executes the recommendation. Rupi retries an incomplete review once without replaying earlier work.
 
 If review still fails, the lead's answer is marked **unreviewed**. The CLI prints the answer and exits with an error. With logging enabled, `-c` can pick up from the finished work. For example, run `rupi --provider superalloy -c --persistent -p "Review the previous answer and address any remaining gaps."`
 
 The default budget is 48 model steps per agent. Set `--max-steps` for longer tasks. Plan, goal, swarm and persistent modes reserve a final step for reporting. A goal must end with evidence or an explanation of what's blocked. If persistent mode runs out of room for both an action and a report, rupi saves the next recommendation with the answer. To pick it up, say “Carry out that recommendation” in the same conversation or resume with `-c`.
 
+### Inspect and review changes
+
+Use `/changes` after a completed, non-plan interactive turn. The diff compares workspace text before and after the turn, including untracked files and shell edits. Concurrent changes can be included. A stopped turn has no final snapshot. Results are in memory and capped at 50,000 bytes. Snapshots skip ignored files, symlinks and Git metadata, and cover up to 10,000 files, 1 MiB each and 24 MiB of text overall.
+
+`/review` sends the captured diff to the selected model in read-only plan mode. Add a focus such as `/review check for blocking I/O`. Inspect the diff before sharing it, especially when another program is editing files. The review leaves the captured diff available.
+
 ### Drive the swarm
 
-Press **b** during a run for the board, **a** to inspect a worker, **t** for tasks, or **?** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
+Press **Alt-B** during a run for the board, **Alt-A** to inspect a worker, **Alt-T** for tasks, or **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps.
 
 Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](docs/swarms.md)
 
@@ -67,11 +86,11 @@ Start with two or three independent deliverables. Give each file one owner. A wo
 | `/read` | Inspect files. Default for one-shot requests. |
 | `/ask` | Review a diff or shell command and its deadline. Default in the terminal. |
 | `/auto` | Allow file changes automatically. Bash is unavailable. |
-| `/yolo` | Also allow Bash within the sandbox. |
+| `/yolo` | Also allow Bash without asking for approval. |
 
 These changes reach active workers and pending approvals. For example, switching to `/auto` approves queued edits and denies queued shell commands. It leaves a swarm, goal or persistent run in its current mode. An active plan stays read-only and ignores permission changes. Once idle, choosing a permission takes you out of sticky plan mode.
 
-Use `--access read|ask|auto|yolo` at startup. `/sandbox` shows the current grants. The shell runs with a temporary home and limited network access. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
+Use `--access read|ask|auto|yolo` at startup. The footer and command approvals show whether Bash runs on the host or in the sandbox. Use `/sandbox on` or `/sandbox off` between turns. `/sandbox` shows the current grants. [Grant dependencies, run local servers and diagnose compiler issues](docs/sandbox.md)
 
 **A build taking too long?** The footer shows the latest output and remaining time. `/timeout` lists running commands. `/timeout lead 300` gives the lead's current command five more minutes from now. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
 
@@ -98,7 +117,7 @@ rupi --endpoint superalloy=http://127.0.0.1:8080 --endpoint ds4=http://127.0.0.1
 
 Use a root URL or an API base. OpenAI Chat Completions is the default for custom servers. `--api anthropic` selects Messages. Streaming is on by default, with `--no-stream` for JSON-only servers. For one explicit endpoint, use `--ask-key` or pipe the key as the first line with `--key-stdin`. Use HTTPS off your machine.
 
-Models reported as loaded sort first. Select an advertised model with `-m provider/id`, an unambiguous ID or a list number. `/models` refreshes the catalog and `/model` opens the picker. Switching models starts a fresh conversation.
+Models reported as loaded sort first. Select an advertised model with `-m provider/id`, an unambiguous ID or a list number. `/models` refreshes the catalog and `/model` opens the picker. If discovery fails, the current model stays selected. Press **r** in the picker to retry. Switching models keeps the conversation and journal. **The next request shares the existing history with the selected provider.** Use `/new` first for a fresh start. Resume uses the last model you sent a prompt to.
 
 - `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
 - `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
@@ -106,6 +125,14 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 - `/effort low` or `/effort none` pins a choice for every request. `/effort default` leaves the choice to the server. `/effort auto` restores Rupi's automatic profile. At startup, use `--effort` to override the profile or omit it for automatic behavior. `/thinking` changes only what you see.
 
 You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.
+
+### Managing a long conversation
+
+Rupi estimates text input from the main agent’s messages, instructions and tools at roughly four bytes per token. The footer shows usage against the advertised input budget after reserving output in a shared window. At 80% it suggests `/compact`. The estimate excludes image tokens and can differ from the provider’s tokenizer. Use `/context` for details.
+
+Between turns, `/compact` replaces the live transcript with local excerpts of requests, answers, worker reports and tool results. This can omit details and images. It costs no model call and leaves waiting prompts alone. `/compact undo` restores the original history plus later turns. The journal retains the full text, so restarting loads the unabridged conversation.
+
+When a provider explicitly rejects an oversized input, Rupi retries inference once with a shorter local summary. It keeps the task and project instructions, and excerpts of recent requests, failures, worker reports and results. It does not rerun previously dispatched tools. The full history stays in the session. If the remaining input still exceeds the window, try shorter instructions or a larger model window.
 
 ### Web search
 
@@ -115,20 +142,70 @@ Use `--web -p 'your question'` or `--web -- 'your question'`. The optional argum
 
 ## Terminal and Rex
 
+While Rupi works, type in the main editor and choose when the lead should act.
+
+- **Enter** steers the current turn. The lead gets the text at its next model step. Pending steering skips unstarted lead writes, edits and Bash calls from the old reply, including calls awaiting approval. Running commands and active workers continue. Use `/kill` or `/stop` when needed. If the lead is already on its final step, your draft stays editable.
+- **Tab** queues a separate turn, including any attached images. Queued turns run in order after the current answer and its workers finish. They normally use the mode selected for regular prompts. After a one-off `/swarm TASK` in chat, for example, a queued follow-up runs in chat.
+- **Alt-Up** retracts the newest queued turn into an empty editor. **Esc** in the main editor stops the run and pauses the queue. Failed runs also pause it. **Alt-Down** resumes. Undelivered Enter corrections return to the front of the paused queue as chat turns, with staged commands intact. Delivery means the correction has entered the next model step. A newer draft stays in the editor.
+
+Use `/queue` to inspect prompts and their positions, `/queue pause` to hold them, and `/queue resume` to continue. `/queue edit 2 revised prompt` changes just the second waiting turn’s text. `/queue remove 2` drops that turn and its attachments. By default waiting turns stay in memory. Use `/quit discard` to drop them on exit.
+
+`/queue save on` opts this session into recovery of text-only waiting prompts. They are recorded in the plaintext journal. On resume, inspect them with `/queue`, then explicitly use `/queue resume` or Alt-Down. Restored text never goes through shell or slash-command dispatch. Prompts with staged command results or images are excluded and still require explicit discard to quit. `/queue save off` disables recovery. Earlier journal entries remain on disk.
+
+In **persistent mode**, Tab gives your prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
+
+Press **F2** to switch between a pending question and your message. Slash commands and panel controls keep their own Tab behavior.
+
+### Run your own commands
+
+Type a command at the start of the main editor and press **Enter**, even while the agent works. It runs immediately in a fresh Bash process in the project directory, without a model call or approval prompt.
+
+| Input | What happens |
+| --- | --- |
+| `!git diff --stat` | Show the result and include the command, status and output with your next message. That message can be an Enter correction or a Tab follow-up. If the command is still running, the message waits for its result. |
+| `!!git status` | Show the result only in your terminal. The command and output stay out of prompt history, the model and saved sessions. The agent can continue without waiting. |
+
+Both use the current host or sandbox setting and Bash deadline. Your commands work even when the agent has read-only access. **Esc** stops your running command first. Use `/kill you` or `/timeout you 300` to target it by name. A stopped shared command includes partial output. Private commands can still change files that the agent may later read.
+
+Prefix a literal `!` prompt with a space. In a shell draft, Tab completes paths. Only Enter in the interactive editor runs a command. Startup prompts and `-p` treat the prefix as text.
+
+### Background shells
+
+Ask Rupi to “run the tests in the background while you review the diff” or type `/bg cargo test --locked` yourself. You can keep typing while the command runs. The footer shows the running count.
+
+| Command | Effect |
+| --- | --- |
+| `/jobs` | List running and recent commands with their IDs and status. |
+| `/jobs #1` | Check elapsed time, time left and recent output, or inspect the final result. |
+| `/timeout #1 300` | Give that job five minutes from now. |
+| `/kill #1` | Stop that job and retain partial output. |
+
+The main agent can start `bash` with `background: true` under the usual approval rules. It can call `shell_status` to list jobs, check an ID or wait up to 120 seconds per call. Rupi shows completion in the terminal and shares the result with the agent at its next step. If idle, Rupi waits for your next prompt before calling the model. **Output from /bg is shared.** Use `!!` for private commands.
+
+Jobs use the current host or sandbox settings and Bash deadline (120 seconds by default). Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
+
+### Search retained shell output
+
+`/logs on` captures the first 4 MiB of each of the next agent Bash and `/bg` commands. The eight most recent captures stay in memory until evicted, cleared with `/logs off` or the conversation ends. Direct `!` and `!!` commands are excluded. Use `--shell-logs` with `-p` to enable this in a script.
+
+`/logs` lists IDs. `/logs #1 error` searches for literal text, and `/logs #1 offset 60000` reads from byte 60000. The model can use `shell_log` with the same ID, optional query and zero-based byte offset. Each read returns at most 8 KiB of source bytes. Retrieved snippets can enter the model transcript and journal.
+
+### Keyboard shortcuts
+
 | Keys or command | Action |
 | --- | --- |
-| `/`, Tab, arrows, Enter | Find and complete a command, including near matches like `/persistnt`. Tab also completes paths. |
+| `/`, Tab, arrows, Enter | Find and complete a command, including near matches like `/persistnt`. When idle, Tab also completes paths. |
 | Ctrl-A / Ctrl-E | Go to the beginning / end of the current logical line, even when wrapped. |
 | Up / Down, Ctrl-R | Recall prompts, return to your draft or search backwards. Enter restores a match for editing. |
 | Ctrl-J or Alt-Enter | Insert a newline. |
-| Ctrl-T, Shift-Tab | Toggle thinking or cycle permissions. While idle the cycle includes plan mode. |
+| Ctrl-T, Shift-Tab | Toggle thinking or cycle permissions. Shift-Tab moves backward in questions and approvals. While idle the cycle includes plan mode. |
 | `/suggest on` | Request a follow-up after each answer. Tab in an empty prompt loads it for editing. This costs an extra model call. |
 | `/agents`, `/board`, `/todo` | Inspect worker transcripts, messages and the task list. Use Tab, arrows or j/k, then q to return. |
 | `/help`, `/quit` | See all shortcuts or exit. |
 
 Output uses normal terminal selection. **Ctrl-C** copies an editor selection. With nothing selected it cancels a run or clears a draft. **Ctrl-V** pastes from the local clipboard. Cmd-C and Cmd-V work through the terminal or when forwarded to rupi. Large pastes fold into a marker and expand at submission.
 
-On a phone, use **s** during work or `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.
+On a phone, use `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.
 
 For a vision model, paste an image locally, use Rex's composer, `/attach PATH` or `--image PATH`. Review file imports before sending. `/detach` removes the last image. Up to four images fit in one prompt. If metadata is missing, confirm support with `/vision on` or `--vision`.
 
@@ -140,9 +217,30 @@ rupi --sessions
 rupi --show-session latest
 rupi --provider superalloy --resume ID
 rupi --provider superalloy -p 'Summarize the request path'
-rupi --provider superalloy --swarm --workers 3 --access yolo --allow-loopback \
+rupi --provider superalloy --swarm --workers 3 --access yolo --sandbox --allow-loopback \
   --bash-timeout 45 --log -v -p 'Implement and test the missing event backend'
 ```
+
+### Script outcomes
+
+Run `rupi --json -p "Check the project"` for JSON Lines on stdout. Each `tool_result` includes the agent and the result’s ID, tool name, error flag and content. Retained background shells emit `background_result` records at shutdown. The final record has `type` set to `final`, with `status`, `answer`, `error` and `unresolved_tools`.
+
+| Status | Exit | Meaning |
+| --- | --- | --- |
+| completed | 0 | The run returned an answer without an unresolved tool failure in JSON mode. |
+| failed | 1 | A runtime error occurred, or JSON mode detected unresolved tool failures or unfinished jobs. |
+| blocked | 2 | A goal explicitly reported a blocker, including in plain print mode. |
+| interrupted | 130 | Ctrl-C interrupted the running agent. |
+
+Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. Plain print mode retains its answer-based behavior for tool errors.
+
+### Fork a conversation
+
+`/fork` continues from the current transcript in a separate journal while sharing the checkout. Finish or remove queued work and stop active shells first. With `--no-log`, the fork only exists in memory.
+
+`/fork --worktree trial` also creates a new local branch and checkout from HEAD at `.agents/worktrees/trial`. Uncommitted changes stay in the original checkout. Rupi switches its workspace to the new checkout, drops extra file grants and keeps the Bash sandbox setting. Host Bash can still access the original checkout. To reopen the child later, launch Rupi in the new directory with `-c`. Git branches and worktrees remain on disk after exit.
+
+### Saved conversations
 
 Interactive sessions are saved by default. `/sessions` browses logs, `/restart` reloads the current or latest conversation, and `/new` starts fresh while keeping old logs. Resume from the same directory with the same provider label, model and server origin. For example, if you used `--base-url http://127.0.0.1:8080/v1`, repeat that flag with `-c`.
 

@@ -22,6 +22,8 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
                 p.to_owned()
             }
         }
+        "shell_status" => text("id").to_owned(),
+        "bash" if a["background"] == true => format!("background · {}", text("command")),
         "bash" => {
             let cmd = text("command");
             cmd.strip_prefix(&format!("cd {} && ", root.display()))

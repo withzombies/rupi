@@ -28,6 +28,21 @@ pub(crate) fn shell(workspace: &Workspace, scratch: &Path) -> Result<Command> {
             "workspace root moved or too broad"
         );
     }
+    for file in workspace.read_files() {
+        ensure!(
+            file.is_file() && file.canonicalize()? == *file,
+            "read grant moved: {}",
+            file.display()
+        );
+    }
+    // Mirror granted dotfiles under the temporary HOME, including dotfiles
+    // symlinked into a separate configuration repository.
+    #[cfg(unix)]
+    for (relative, file) in &workspace.home_links {
+        let link = scratch.join(relative);
+        std::fs::create_dir_all(link.parent().unwrap())?;
+        std::os::unix::fs::symlink(file, link)?;
+    }
     let mut cmd = platform(workspace, scratch)?;
     let defaults =
         std::env::split_paths("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
@@ -97,6 +112,14 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
         };
         profile.push_str(&format!("(allow {access} (subpath (param \"ROOT{i}\")))\n"));
     }
+    for (i, file) in workspace.read_files().enumerate() {
+        let mut arg = std::ffi::OsString::from(format!("FILE{i}="));
+        arg.push(file);
+        cmd.arg("-D").arg(arg);
+        profile.push_str(&format!(
+            "(allow file-read* (literal (param \"FILE{i}\")))\n"
+        ));
+    }
     cmd.arg("-p").arg(profile).arg("/bin/bash");
     Ok(cmd)
 }
@@ -140,6 +163,9 @@ fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
             "--bind"
         };
         cmd.arg(bind).arg(path).arg(path);
+    }
+    for file in workspace.read_files() {
+        cmd.arg("--ro-bind").arg(file).arg(file);
     }
     cmd.arg("--chdir")
         .arg(workspace.root())

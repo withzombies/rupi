@@ -510,3 +510,35 @@ PY"#;
         "{blocked}"
     );
 }
+
+#[tokio::test]
+async fn single_file_grants_scope_file_tools_and_shells_and_reset() -> anyhow::Result<()> {
+    let parent = tempfile::tempdir()?;
+    let home = parent.path().canonicalize()?;
+    let project = home.join("project");
+    fs::create_dir(&project)?;
+    let mut ws = Workspace::new(project)?;
+    let config = home.join(".gitconfig");
+    let other = home.join("other");
+    fs::write(&config, "example")?;
+    fs::write(&other, "private")?;
+    ws.grant_read(&config)?;
+    assert!(ws.grant(&home).is_err());
+    let file = json!({"path":config,"content":"changed"});
+    let command = json!({"command":format!("cat '{}'",config.display())});
+    assert_eq!(ws.execute("read", &file).await?, "example");
+    assert_eq!(ws.execute("bash", &command).await?, "example");
+    assert!(ws.execute("read", &json!({"path":other})).await.is_err());
+    assert!(ws.execute("write", &file).await.is_err());
+    for cmd in [
+        format!("cat '{}'", other.display()),
+        format!("echo changed > '{}'", config.display()),
+    ] {
+        assert!(ws.execute("bash", &json!({"command":cmd})).await.is_err());
+    }
+    ws.reset_grants();
+    assert!(ws.execute("read", &file).await.is_err());
+    assert!(ws.execute("bash", &command).await.is_err());
+    assert_eq!(fs::read_to_string(config)?, "example");
+    Ok(())
+}

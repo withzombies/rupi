@@ -1,6 +1,6 @@
 //! A shell belongs to a single tool call. Only its observer can change a live
 //! deadline. Each worker shares the workspace policy for future commands.
-use super::{MAX, Workspace, field};
+use super::{MAX, Workspace};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -18,6 +18,16 @@ fn validate(seconds: u64) -> Result<()> {
 }
 
 impl Workspace {
+    /// Run a caller-authorized command with this workspace's shell policy and
+    /// default deadline. Dropping the future stops the process group.
+    pub async fn run_bash(
+        &self,
+        command: &str,
+        started: impl FnOnce(ShellControl),
+    ) -> Result<String> {
+        run(self, command, self.bash_limits().0 as usize, started).await
+    }
+
     /// Set the default and maximum duration in seconds for future commands,
     /// including in existing clones. None restores 120s default and 600s max.
     pub fn set_bash_timeout(&self, seconds: Option<u64>) -> Result<()> {
@@ -36,7 +46,7 @@ impl Workspace {
             n => (n, n),
         }
     }
-    pub(super) fn bash_timeout(&self, args: &Value) -> Result<usize> {
+    pub(crate) fn bash_timeout(&self, args: &Value) -> Result<usize> {
         let (default, max) = self.bash_limits();
         let n = match args.get("timeout") {
             None | Some(Value::Null) => default,
@@ -65,6 +75,9 @@ pub struct ShellControl {
     output: Arc<Mutex<Output>>,
 }
 impl ShellControl {
+    pub(super) fn capture(&self, log: super::jobs::Capture) {
+        self.output.lock().unwrap().capture = log;
+    }
     pub fn active(&self) -> bool {
         !self.deadline.is_closed() && self.deadline.borrow().is_some()
     }
@@ -121,16 +134,35 @@ impl Drop for ProcessGroup {
 
 pub(super) async fn run(
     workspace: &Workspace,
-    args: &Value,
+    command: &str,
     timeout: usize,
     started: impl FnOnce(ShellControl),
 ) -> Result<String> {
-    let scratch = tempfile::tempdir()?;
-    let mut launcher = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
+    let scratch;
+    let mut launcher = if workspace.shell_sandbox() {
+        scratch = tempfile::tempdir()?;
+        let mut shell = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
+        shell.arg(crate::sandbox::script(command));
+        shell
+    } else {
+        let mut shell = tokio::process::Command::new("/bin/bash");
+        shell
+            .current_dir(workspace.root())
+            .args(["--noprofile", "--norc", "-c"])
+            .arg(format!("exec 2>&1\n{command}"));
+        if !workspace.toolchains().is_empty() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let bins = workspace.toolchains().iter().map(|p| p.join("bin"));
+            shell.env(
+                "PATH",
+                std::env::join_paths(bins.chain(std::env::split_paths(&path)))?,
+            );
+        }
+        shell
+    };
     if workspace.scratch.is_some() {
         launcher.env("TMPDIR", workspace.roots.last().unwrap());
     }
-    launcher.arg(crate::sandbox::script(field(args, "command")?));
     supervise(launcher, timeout, started).await
 }
 
@@ -162,9 +194,7 @@ async fn supervise(
         // sandbox launcher too, before the shell has run that redirection.
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .context(
-            "sandbox launch failed (requires sandbox-exec on macOS or /usr/bin/bwrap on Linux)",
-        )?;
+        .context("shell launch failed")?;
     let group = ProcessGroup(nix::unistd::Pid::from_raw(
         child.id().context("no pid")? as i32
     ));
@@ -252,12 +282,20 @@ async fn launcher_errors_are_returned_to_the_agent_and_close_progress_handles() 
 /// Preserve the start and the latest diagnostics from verbose compilers.
 #[derive(Default)]
 struct Output {
+    capture: super::jobs::Capture,
     first: Vec<u8>,
     last: VecDeque<u8>,
     omitted: bool,
 }
 impl Output {
     fn append(&mut self, buf: &[u8]) {
+        if let Some(log) = self.capture.upgrade() {
+            let mut log = log.lock().unwrap();
+            let take = buf
+                .len()
+                .min((super::jobs::LOG_CAP + 1).saturating_sub(log.len()));
+            log.extend_from_slice(&buf[..take]);
+        }
         const HEAD: usize = MAX / 3;
         const TAIL: usize = MAX - HEAD - 192;
         let split = buf.len().min(HEAD - self.first.len());

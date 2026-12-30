@@ -50,7 +50,14 @@ struct Header {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
+    Queue {
+        items: Option<Vec<(String, Mode)>>,
+    },
     Prompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<Vec<(String, Mode)>>,
+        #[serde(default)]
+        target: Option<Target>,
         prompt: String,
         mode: String,
         images: usize,
@@ -115,6 +122,7 @@ fn remember_unfinished(state: &mut Session, turns: &[Turn]) {
 }
 
 pub struct Saved {
+    pub waiting: Option<Vec<(String, Mode)>>,
     pub target: Target,
     pub state: Session,
     pub turns: Vec<Turn>,
@@ -214,6 +222,51 @@ impl Journal {
             cursor: None,
             pending: None,
         }
+    }
+    /// Give the child its own append-only history. Do not copy any earlier
+    /// pending queue contents, including items that have since been removed.
+    pub fn fork(&self, root: PathBuf, title: &str) -> Result<Self> {
+        let mut fork = Self::new(self.dir.clone(), root);
+        let Some(cursor) = &self.cursor else {
+            return Ok(fork);
+        };
+        let mut source = BufReader::new(self.open(&cursor.id, false)?);
+        let (mut header, mut pos) = self.header(&mut source)?;
+        header.title = title.into();
+        header.workspace = fork.workspace.clone();
+        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
+        serde_json::to_writer(&mut file, &header)?;
+        file.write_all(b"\n")?;
+        let mut line = Vec::new();
+        while pos < cursor.complete {
+            line.clear();
+            pos += source.read_until(b'\n', &mut line)? as u64;
+            ensure!(
+                pos <= cursor.complete && line.ends_with(b"\n"),
+                "source journal changed"
+            );
+            let mut record: Record = serde_json::from_slice(&line)?;
+            match &mut record {
+                Record::Queue { .. } => continue,
+                Record::Prompt { waiting, .. } => *waiting = None,
+                _ => (),
+            }
+            serde_json::to_writer(&mut file, &record)?;
+            file.write_all(b"\n")?;
+        }
+        file.as_file().sync_data()?;
+        let len = file.as_file().metadata()?.len();
+        let id = format!(
+            "{:016x}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
+        file.persist_noclobber(self.dir.join(format!("{id}.jsonl")))?;
+        fork.cursor = Some(Cursor {
+            id,
+            len,
+            complete: len,
+        });
+        Ok(fork)
     }
     pub fn recorder(&self) -> Recorder {
         self.pending
@@ -329,7 +382,8 @@ impl Journal {
         let file = self.open(&id, false)?;
         let len = file.metadata()?.len();
         let mut reader = BufReader::new(file);
-        let (header, mut complete) = self.header(&mut reader)?;
+        let (mut header, mut complete) = self.header(&mut reader)?;
+        let mut waiting = None;
         let mut state = Session::default();
         let mut turns = vec![];
         let mut line = vec![];
@@ -339,7 +393,20 @@ impl Journal {
             }
             complete += line.len() as u64;
             match serde_json::from_slice(&line).context("corrupt session record")? {
-                Record::Prompt { prompt, images, .. } => {
+                Record::Queue { items } => waiting = items,
+                Record::Prompt {
+                    waiting: remaining,
+                    prompt,
+                    images,
+                    target,
+                    ..
+                } => {
+                    if remaining.is_some() {
+                        waiting = remaining;
+                    }
+                    if let Some(t) = target {
+                        header.target = t;
+                    }
                     remember_unfinished(&mut state, &turns);
                     turns.push(Turn {
                         prompt,
@@ -380,6 +447,7 @@ impl Journal {
         ensure!(!turns.is_empty(), "no prompts in session");
         remember_unfinished(&mut state, &turns);
         Ok(Saved {
+            waiting,
             target: header.target,
             state,
             turns,
@@ -391,6 +459,36 @@ impl Journal {
         self.cursor = Some(saved.cursor);
         saved.state
     }
+    pub fn save_queue(&mut self, items: Option<Vec<(String, Mode)>>) -> Result<()> {
+        let record = Record::Queue { items };
+        if let Some(pending) = &self.pending {
+            let mut log = pending.log.lock().unwrap();
+            ensure!(!log.closed, "session closed");
+            match append(&mut log.file, &record) {
+                Ok(len) => log.written = len,
+                Err(err) => {
+                    log.closed = true;
+                    return Err(err);
+                }
+            }
+        } else {
+            let Some(cursor) = &self.cursor else {
+                return Ok(());
+            };
+            let mut file = self.open(&cursor.id, true)?;
+            file.try_lock().context("session busy")?;
+            ensure!(
+                file.metadata()?.len() == cursor.len,
+                "session changed · restart to reload"
+            );
+            file.set_len(cursor.complete)?;
+            let len = append(&mut file, &record)?;
+            let cursor = self.cursor.as_mut().unwrap();
+            cursor.len = len;
+            cursor.complete = len;
+        }
+        Ok(())
+    }
     pub fn begin(
         &mut self,
         target: &Target,
@@ -398,6 +496,17 @@ impl Journal {
         mode: Mode,
         images: usize,
         state: &Session,
+    ) -> Result<()> {
+        self.begin_with_queue(target, prompt, mode, images, state, None)
+    }
+    pub fn begin_with_queue(
+        &mut self,
+        target: &Target,
+        prompt: &str,
+        mode: Mode,
+        images: usize,
+        state: &Session,
+        waiting: Option<Vec<(String, Mode)>>,
     ) -> Result<()> {
         ensure!(self.pending.is_none(), "a turn is already being logged");
         let mut file = if let Some(cursor) = &self.cursor {
@@ -454,6 +563,8 @@ impl Journal {
         let len = append(
             &mut file,
             &Record::Prompt {
+                waiting,
+                target: Some(target.clone()),
                 prompt: prompt.into(),
                 mode: format!("{mode:?}").to_lowercase(),
                 images,
@@ -526,6 +637,23 @@ mod tests {
             label: "local/coder".into(),
             origin: "http://127.0.0.1:8000".into(),
         }
+    }
+    #[test]
+    fn resume_keeps_last_chosen_model_in_one_journal() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut log = store(temp.path());
+        let state = Session::default();
+        let mut next = target();
+        next.label = "local/new".into();
+        for model in [target(), next.clone()] {
+            log.begin(&model, "prompt", Mode::Chat, 0, &state)?;
+            log.finish(&state, "ok")?;
+        }
+        assert_eq!(log.list()?.len(), 1);
+        let saved = log.load("latest")?;
+        assert_eq!(saved.target.label, next.label);
+        assert_eq!(saved.turns.len(), 2);
+        Ok(())
     }
     #[test]
     fn interrupted_swarm_has_the_same_bounded_history_live_and_after_another_turn() -> Result<()> {

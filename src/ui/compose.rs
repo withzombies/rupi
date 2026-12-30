@@ -86,7 +86,7 @@ impl Ui {
         let images = import
             .paths
             .iter()
-            .map(|p| clipboard::read_image(p))
+            .map(|p| clipboard::read_image(&self.settings.workspace.root().join(p)))
             .collect::<Result<Vec<_>>>();
         match images {
             Ok(images) => {
@@ -116,6 +116,7 @@ impl Ui {
             return;
         }
         if self.busy()
+            && (self.panel != Panel::None || self.edit.is_empty())
             && s.starts_with('/')
             && (s.starts_with("/post ") || !s[1..].contains('/'))
             && !s.contains('\n')
@@ -136,10 +137,16 @@ impl Ui {
             }
             _ if self.busy() => {
                 self.edit.insert_str(self.pastes.fold(s));
-                self.pasted_during_run = true;
-                self.hint = "Paste saved for your next prompt".into();
+                self.pasted_during_run = self.panel != Panel::None;
+                if !self.shell_draft() {
+                    self.hint = "Enter steer · Tab queue next turn".into();
+                }
             }
             Panel::None => {
+                if self.shell_draft() {
+                    self.edit.insert_str(self.pastes.fold(s));
+                    return;
+                }
                 let (paths, rest) = clipboard::uploads(&s);
                 // Keep independently pasted paths separate from the following composer text.
                 if !paths.is_empty()
@@ -227,7 +234,7 @@ impl Ui {
             K::Char('v' | 'V') if ctrl || command => self.paste(),
             K::Char('c' | 'C') if (ctrl || command) && selected => self.copy("selection"),
             K::Char('y') if ctrl && self.panel == Panel::None => {
-                if self.can_restore && !selected && !self.busy() {
+                if self.can_restore && !selected {
                     self.can_restore = false;
                     self.edit.undo();
                     Ok(())

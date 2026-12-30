@@ -20,6 +20,15 @@ struct Cli {
     /// Run a single prompt and print the final answer
     #[arg(short, long, conflicts_with = "prompt")]
     print: Option<String>,
+    /// Emit JSON Lines tool results and a final outcome for scripts
+    #[arg(long, requires = "print", conflicts_with = "models")]
+    json: bool,
+    /// Retain bounded searchable agent shell logs for this print run
+    #[arg(long, requires = "print")]
+    shell_logs: bool,
+    /// Include parent AGENTS.md and repository-wide Git readers up to the Git root
+    #[arg(long)]
+    repo_scope: bool,
     /// Initial interactive prompt
     prompt: Vec<String>,
     /// Continue the latest conversation in this workspace
@@ -78,13 +87,19 @@ struct Cli {
     /// Grant another read-only directory (repeatable)
     #[arg(long, value_name = "DIR")]
     read_dir: Vec<PathBuf>,
+    /// Grant a single read-only file (repeatable)
+    #[arg(long, value_name = "FILE")]
+    read_file: Vec<PathBuf>,
+    /// Isolate Bash with a temporary home, restricted files and limited network access
+    #[arg(long)]
+    sandbox: bool,
     /// Trust a read-only SDK tree and put its bin on the shell PATH (repeatable)
     #[arg(long, value_name = "DIR")]
     toolchain: Vec<PathBuf>,
     /// Allow host loopback services on macOS. Linux stays in a private namespace
     #[arg(long)]
     allow_loopback: bool,
-    /// Check the local shell and compilers without contacting a model
+    /// Check the isolated shell and compilers without contacting a model
     #[arg(long, conflicts_with_all=["models","sessions","show_session","resume","latest","print","prompt","mode"])]
     sandbox_check: bool,
     /// Confirm image support if the server omits capability metadata
@@ -149,7 +164,11 @@ impl Cli {
     }
     fn workspace(&self) -> Result<Workspace> {
         let mut workspace = Workspace::new(env::current_dir()?)?;
+        workspace.set_shell_sandbox(self.sandbox || self.sandbox_check);
         workspace.set_bash_timeout(self.bash_timeout)?;
+        if self.repo_scope {
+            workspace.repository_scope("repo")?;
+        }
         workspace.allow_loopback(self.allow_loopback);
         for path in &self.add_dir {
             workspace.grant(path)?
@@ -159,6 +178,9 @@ impl Cli {
         }
         for path in &self.toolchain {
             workspace.grant_toolchain(path)?
+        }
+        for file in &self.read_file {
+            workspace.grant_read_file(file)?;
         }
         Ok(workspace)
     }
@@ -269,7 +291,64 @@ fn show(list: &Catalog) {
         eprintln!("{}", clean(e))
     }
 }
+#[derive(Default)]
+struct Outcomes {
+    failed: std::collections::BTreeSet<(String, String)>,
+    calls: std::collections::HashMap<(String, String), Call>,
+    unresolved: std::collections::BTreeMap<String, (String, Call)>,
+    sequence: u64,
+    blocked: bool,
+    interrupted: bool,
+    answer: Option<String>,
+}
+impl Outcomes {
+    fn record(&mut self, who: &str, result: &ToolResult) -> (String, Vec<String>) {
+        self.sequence += 1;
+        let id = format!("check-{}", self.sequence);
+        let mut resolves = vec![];
+        if let Some(mut call) = self.calls.remove(&(who.to_owned(), result.id.clone())) {
+            if call.name == "bash"
+                && let Some(args) = call.args.as_object_mut()
+            {
+                args.remove("timeout");
+            }
+            if result.error {
+                self.failed.insert((who.into(), id.clone()));
+                self.unresolved.insert(id.clone(), (who.into(), call));
+            } else {
+                self.unresolved.retain(|prior, (owner, old)| {
+                    let matched = owner == who && old.name == call.name && old.args == call.args;
+                    if matched {
+                        self.failed.remove(&(owner.clone(), prior.clone()));
+                        resolves.push(prior.clone());
+                    }
+                    !matched
+                });
+            }
+        }
+        if !result.error && result.name == "finish_goal" && who == "lead" {
+            self.blocked = result.content.starts_with("blocked:");
+        }
+        (id, resolves)
+    }
+    fn status(&self, error: bool, strict: bool) -> (&'static str, u8) {
+        if self.interrupted {
+            ("interrupted", 130)
+        } else if error {
+            ("failed", 1)
+        } else if self.blocked {
+            ("blocked", 2)
+        } else if strict && !self.failed.is_empty() {
+            ("failed", 1)
+        } else {
+            ("completed", 0)
+        }
+    }
+}
+type OutcomeLog = Arc<std::sync::Mutex<Outcomes>>;
 struct Print {
+    json: bool,
+    outcomes: OutcomeLog,
     recorder: sessions::Recorder,
     root: PathBuf,
     verbose: bool,
@@ -323,6 +402,24 @@ impl Model for VerboseModel {
 
 impl Observer for Print {
     fn event(&self, who: &str, event: Event<'_>) {
+        if let Event::Tool(call) = &event
+            && self.json
+        {
+            self.outcomes
+                .lock()
+                .unwrap()
+                .calls
+                .insert((who.into(), call.id.clone()), (*call).clone());
+        }
+        if let Event::Result(r) = &event {
+            let (check_id, resolves) = self.outcomes.lock().unwrap().record(who, r);
+            if self.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"tool_result","agent":who,"result":r,"check_id":check_id,"resolves":resolves})
+                );
+            }
+        }
         if let Err(e) = self.recorder.observe(who, &event) {
             eprintln!("Session write failed: {e:#}")
         }
@@ -404,8 +501,24 @@ impl Settings {
     }
 }
 #[tokio::main]
-async fn main() -> Result<()> {
-    let mut cli = Cli::parse();
+async fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    let json = cli.json;
+    let outcomes = OutcomeLog::default();
+    let result = run(cli, outcomes.clone()).await;
+    let log = outcomes.lock().unwrap();
+    let (status, code) = log.status(result.is_err(), json);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"type":"final","status":status,"answer":log.answer,"error":result.err().map(|e|format!("{e:#}")),"unresolved_tools":log.failed})
+        );
+    } else if let Err(e) = result {
+        eprintln!("Error: {e:#}");
+    }
+    std::process::ExitCode::from(code)
+}
+async fn run(mut cli: Cli, outcomes: OutcomeLog) -> Result<()> {
     ensure!(
         cli.max_steps > 0 && cli.workers > 0,
         "worker and step limits must be positive"
@@ -427,7 +540,12 @@ for tool in git cmake c++ python3 node rustc cargo; do
     printf '%-10s' "$tool"
     command -v "$tool" || echo 'unavailable'
 done
-if command -v git >/dev/null; then git --version; fi
+if command -v git >/dev/null; then
+    git --version
+    if git config --get user.name >/dev/null && git config --get user.email >/dev/null; then
+        echo "Git identity configured"
+    fi
+fi
 if command -v c++ >/dev/null; then
     printf '#include <iostream>\nint main() { std::cout << "C++ compile and run OK" << std::endl; }\n' > check.cpp
     c++ check.cpp -o check
@@ -526,8 +644,8 @@ fi"#;
         "ask requires a terminal"
     );
     let search = if let Some(value) = cli.web.take() {
-        // Web access is opt-in. Only use this variable for Exa, never for
-        // inference discovery, agent messages, session records or shells.
+        // Rupi uses this variable only for Exa. Host Bash inherits exported
+        // variables as usual. Sandboxed shells start with a clean environment.
         let key = match value.or_else(|| {
             env::var("EXA_API_KEY")
                 .ok()
@@ -624,7 +742,9 @@ fi"#;
         .await;
     }
     let Some(choice) = selected else {
-        show(&list);
+        if !cli.json {
+            show(&list);
+        }
         bail!("no model advertised; start a server or check --base-url")
     };
     let mut session = match saved {
@@ -640,9 +760,12 @@ fi"#;
             &session,
         )?;
     }
+    session.jobs.retain_logs(cli.shell_logs);
     let mut agent = settings.agent(
         Arc::new(choice.endpoint.model(&choice.id)),
         Arc::new(Print {
+            json: cli.json,
+            outcomes: outcomes.clone(),
             recorder: journal
                 .as_ref()
                 .map(|log| log.recorder())
@@ -657,13 +780,38 @@ fi"#;
     }
     let result = tokio::select! {
         result=agent.run_with_images(&mut session,&first,images,cli.mode())=>result,
-        _=tokio::signal::ctrl_c()=>bail!("cancelled")
+        _ = tokio::signal::ctrl_c()=>{outcomes.lock().unwrap().interrupted=true;bail!("cancelled")}
     };
+    if cli.json {
+        for (id, status, report) in session.jobs.outcomes() {
+            if status != "completed" {
+                outcomes
+                    .lock()
+                    .unwrap()
+                    .failed
+                    .insert(("background".into(), id.clone()));
+            }
+            println!(
+                "{}",
+                serde_json::json!({"type":"background_result","id":id,"status":status,"report":report})
+            );
+        }
+    }
+    let running = session.jobs.running();
+    if running > 0 {
+        eprintln!(
+            "Stopping {running} unfinished background shell(s) as this one-shot session ends."
+        );
+    }
     if let Some(answer) = turn_answer(&result) {
         if let Some(log) = &mut journal {
             log.finish(&session, answer)?;
         }
-        println!("{}", clean(answer));
+        if cli.json {
+            outcomes.lock().unwrap().answer = Some(answer.into());
+        } else {
+            println!("{}", clean(answer));
+        }
     }
     result.map(|_| ())
 }
@@ -734,4 +882,13 @@ async fn verbose_ticks_keep_one_request_and_forward_its_stream() -> Result<()> {
         ["thinking", "write 24", "done"]
     );
     Ok(())
+}
+
+#[test]
+fn interruption_wins_over_tool_failures() {
+    let log = Outcomes {
+        interrupted: true,
+        ..Default::default()
+    };
+    assert_eq!(log.status(true, true), ("interrupted", 130));
 }

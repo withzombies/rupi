@@ -55,3 +55,44 @@ fn sandbox_check_does_not_require_inference_or_load_a_session() {
     );
     assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn sandbox_git_only_finds_explicitly_granted_home_configs() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let xdg = home.path().join(".config/git");
+    std::fs::create_dir_all(&xdg).unwrap();
+    std::fs::write(xdg.join("config"), "[user]\n name = Sample\n").unwrap();
+    std::fs::write(
+        home.path().join("dotgit"),
+        "[user]\n email = sample@example.org\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("dotgit", home.path().join(".gitconfig")).unwrap();
+    for enabled in [true, false] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cmd.current_dir(project.path())
+            .env("HOME", home.path())
+            .arg("--sandbox-check");
+        if enabled {
+            cmd.arg("--read-file")
+                .arg(home.path().join(".gitconfig"))
+                .arg("--read-file")
+                .arg(xdg.join("config"));
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            report.contains("Git identity configured"),
+            enabled,
+            "{report}"
+        );
+        assert!(!report.contains("sample@example.org"));
+    }
+}

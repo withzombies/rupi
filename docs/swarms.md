@@ -22,7 +22,7 @@ The advertised `subagent` tool takes a `tasks` array of `{name, task}` objects. 
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 
-During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Open the board with **b** to see who needs help. Reassigning a failed worker clears its failure marker.
+During a run, the status line shows active workers out of all named workers this turn. On a phone, `1/3w !1` means one of three workers is active and one failed its latest assignment. Open the board with **Alt-B** to see who needs help. Reassigning a failed worker clears its failure marker.
 
 The harness enforces delegation, file ownership for edits and writes, and waiting for worker reports. The model chooses what to build and how to test it. Describe important behavior to preserve in the request and check it independently. For example, [a slow dependency can reveal a regression](evaluation.md#test-responsiveness-under-load) even when all existing tests pass.
 
@@ -33,6 +33,8 @@ After project edits, a worker or lead may have read hundreds of kilobytes by its
 If the lead's final reporting request at the step limit fails, comes back empty or tries to run more tools, rupi marks the swarm **incomplete**. It lists up to six changed paths, the last Bash result and up to six open tasks from the run. The CLI exits with an error. The saved conversation includes completed work and the board, so you can resume with `-c` to check the result.
 
 ## Send a message
+
+Type and press Enter to send a user message directly to the lead. This wakes a lead waiting on the board. Workers do not receive a copy. Press Tab instead to queue a separate turn after the lead finishes integrating the team’s work. Use `/post` for the board.
 
 ```text
 /post Use the existing Config type and leave the public CLI unchanged.
@@ -46,9 +48,9 @@ A worker checking the board also gets a short recap of its last four direct mess
 
 If an update arrives while a worker uses its last step to report, the lead gets the worker's report and a warning about the unhandled update. When the lead reaches its own last step, the board delivers queued messages and closes to new posts. Send any remaining requests as a new turn.
 
-Press **b** while working or enter `/board`. On a narrow terminal, the roster, posts and selected message stack vertically. Press **z** to give the message the whole panel.
+Press **Alt-B** while working or enter `/board`. On a narrow terminal, the roster, posts and selected message stack vertically. Press **z** to give the message the whole panel.
 
-If one worker stalls in inference, check its activity with **a**. `/retry NAME` drops that pending model response and resends the same conversation and tool definitions. The automatic NemoChonk profile requests a direct answer for that attempt. A partial file write cannot run. New posts still arrive between steps. Use `/kill NAME` for a running Bash command.
+If one worker stalls in inference, check its activity with **Alt-A**. `/retry NAME` drops that pending model response and resends the same conversation and tool definitions. The automatic NemoChonk profile requests a direct answer for that attempt. A partial file write cannot run. New posts still arrive between steps. Use `/kill NAME` for a running Bash command.
 
 | Key | Action |
 | --- | --- |
@@ -74,7 +76,7 @@ The coding agent checks the complete batch for JSON object arguments, nonempty t
 
 To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 
-The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **a** to see which tool it last used.
+The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **Alt-A** to see which tool it last used.
 
 The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
 
@@ -83,7 +85,7 @@ The footer sums output tokens across the team and divides by elapsed turn time, 
 | Shared | Private |
 | --- | --- |
 | Files under granted roots, live approvals and shell defaults | Each worker's conversation and temporary directory |
-| Team board and task list | Fresh home directory per shell |
+| Team board and task list | Fresh home directory per shell with `--sandbox` |
 | Model endpoint, inference slots and enabled web search | A worker's individual tool results until it reports or posts |
 
 The first successful `write` or `edit` reserves a file for its author until the team is idle. A worker that read an older version cannot blindly replace a sibling's work.
