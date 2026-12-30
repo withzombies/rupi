@@ -5,7 +5,6 @@ use super::*;
 struct Print {
     json: bool,
     outcomes: OutcomeLog,
-    recorder: sessions::Recorder,
     progress: Progress,
 }
 
@@ -57,9 +56,12 @@ impl Model for VerboseModel {
 #[async_trait::async_trait]
 impl Observer for Print {
     async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
-        self.recorder
-            .shell_boundary(who, call, phase, &self.progress.root)
-            .await;
+        if self.progress.verbose || self.progress.recorder.recording() {
+            self.progress
+                .recorder
+                .shell_boundary(who, call, phase)
+                .await;
+        }
     }
     fn event(&self, who: &str, event: Event<'_>) {
         if let Event::Tool(call) = &event
@@ -76,7 +78,7 @@ impl Observer for Print {
                 );
             }
         }
-        match self.recorder.observe(who, &event) {
+        match self.progress.recorder.observe(who, &event) {
             Ok(Some(paths)) if self.progress.verbose => eprintln!("  · {} · {paths}", clean(who)),
             Err(e) => eprintln!("Session write failed: {e:#}"),
             _ => {}
@@ -93,7 +95,7 @@ impl Observer for Print {
 }
 
 struct Progress {
-    root: PathBuf,
+    recorder: sessions::Recorder,
     verbose: bool,
     thinking: bool,
 }
@@ -111,7 +113,7 @@ impl Progress {
             {
                 format!("{who} preparing {} · {} bytes", clean(p.name), p.bytes)
             }
-            Event::Tool(c) => format!("{who} {}", activity::summary(c, &self.root)),
+            Event::Tool(c) => format!("{who} {}", activity::summary(c, &self.recorder.root)),
             Event::Post(p) => format!(
                 "{who} → {}  {}",
                 clean(p.to.as_deref().unwrap_or("*")),
@@ -182,12 +184,8 @@ pub(super) async fn run(
         Arc::new(Print {
             json: options.json,
             outcomes: outcomes.clone(),
-            recorder: journal
-                .as_ref()
-                .map(|log| log.recorder())
-                .unwrap_or_default(),
             progress: Progress {
-                root: settings.workspace.root().to_path_buf(),
+                recorder: sessions::Recorder::new(settings.workspace.root(), journal.as_ref()),
                 verbose: options.verbose,
                 thinking,
             },

@@ -38,7 +38,7 @@ impl Update {
 }
 
 pub(super) type Channel = UnboundedSender<(String, Update)>;
-pub(super) struct Bridge(pub Channel, pub PathBuf, pub sessions::Recorder);
+pub(super) struct Bridge(pub Channel, pub sessions::Recorder);
 impl Bridge {
     async fn input<T>(&self, who: &str, (mut p, rx): (Prompt, oneshot::Receiver<T>)) -> Option<T> {
         p.title = format!("{who}  ·  {}", p.title);
@@ -52,10 +52,10 @@ impl Observer for Bridge {
         let _ = self.0.send(("lead".into(), Update::Lead(input)));
     }
     async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
-        self.2.shell_boundary(who, call, phase, &self.1).await;
+        self.1.shell_boundary(who, call, phase).await;
     }
     fn event(&self, who: &str, event: Event<'_>) {
-        let recap = match self.2.observe(who, &event) {
+        let recap = match self.1.observe(who, &event) {
             Ok(summary) => summary,
             Err(e) => {
                 let _ = self.0.send((
@@ -99,7 +99,7 @@ impl Observer for Bridge {
         .flatten()
     }
     async fn approve_preview(&self, who: &str, c: &Call, preview: &tools::Preview) -> bool {
-        let mut title = describe(&c.name, preview, &self.1);
+        let mut title = describe(&c.name, preview, &self.1.root);
         if c.is_background_shell() {
             title.insert_str(0, "Background command · continues after this turn\n");
         }

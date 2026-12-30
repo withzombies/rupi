@@ -226,11 +226,7 @@ impl Ui {
             provider,
             Arc::new(Bridge(
                 tx.clone(),
-                self.settings.workspace.root().to_path_buf(),
-                self.journal
-                    .as_ref()
-                    .map(|log| log.recorder())
-                    .unwrap_or_default(),
+                sessions::Recorder::new(self.settings.workspace.root(), self.journal.as_ref()),
             )),
         );
         let access = agent.access_channel();

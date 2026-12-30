@@ -1,5 +1,5 @@
 use super::*;
-use rupi::{Call, Image, Reply, Status, ToolResult};
+use rupi::{Call, Event, Image, Reply, ShellPhase, Status, ToolResult};
 use std::os::unix::fs::PermissionsExt;
 
 fn store(root: &std::path::Path) -> Journal {
@@ -287,5 +287,39 @@ fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
     b.reset();
     b.begin(&target(), "new conversation", Mode::Chat, 0, &state)?;
     assert_eq!(b.list()?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shell_paths_follow_the_current_call_even_when_workers_reuse_an_id() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("work");
+    fs::create_dir(&workspace)?;
+    let mut journal = Journal::new(root.path().join("logs"), workspace.clone());
+    journal.begin(&target(), "implement", Mode::Swarm, 0, &Session::default())?;
+    let log = journal.recorder();
+    let call = Call {
+        id: "reused".into(),
+        name: "bash".into(),
+        args: serde_json::json!({"command":"build"}),
+    };
+    let complete = ToolResult::from_call(&call, Ok(String::new()));
+    for (who, path) in [("dev", "first"), ("test", "second")] {
+        log.observe(who, &Event::Tool(&call))?;
+        log.shell_boundary(who, &call, ShellPhase::Before).await;
+        fs::write(workspace.join(path), "fixture")?;
+        log.shell_boundary(who, &call, ShellPhase::After).await;
+    }
+    let second = log.observe("test", &Event::Result(&complete))?.unwrap();
+    assert!(second.contains("Added second") && !second.contains("first"));
+
+    // The first assignment ended before its result was delivered. This
+    // assignment gets a fresh tool call but no permission to start a shell.
+    log.observe("dev", &Event::Tool(&call))?;
+    let denied = ToolResult::from_call(&call, Err(anyhow::anyhow!("denied")));
+    assert_eq!(log.observe("dev", &Event::Result(&denied))?, None);
+    let summaries = journal.interrupt();
+    assert!(summaries[0].contains("Added second"));
+    assert!(summaries[1].contains("denied") && !summaries[1].contains("Added"));
     Ok(())
 }

@@ -29,7 +29,7 @@ impl Member {
 
     /// Full diagnostics stay in the member viewer. The main transcript
     /// receives a compact failure or background handle.
-    fn tool_result(&mut self, result: &ToolResult, actor: Option<&str>) -> Option<Line<'static>> {
+    fn tool_result(&mut self, result: &ToolResult, prefix: &str) -> Option<Line<'static>> {
         self.shell = None;
         self.phase = Phase::Working;
         let action = self.action.take();
@@ -44,7 +44,6 @@ impl Member {
                 .as_ref()
                 .filter(|_| result.name != "bash")
                 .map_or(&result.name, |a| &a.label);
-            let prefix = actor.map(|name| format!("{name} · ")).unwrap_or_default();
             Some(
                 Line::from(format!(
                     "  ! {prefix}{} · {}",
@@ -162,14 +161,17 @@ impl Ui {
                 }
             }
             Update::Result(result, recap) => {
-                let actor = (!lead || mode == Mode::Swarm).then_some(who.as_str());
+                let prefix = if !lead || mode == Mode::Swarm {
+                    format!("{who} · ")
+                } else {
+                    String::new()
+                };
                 if result.error {
                     self.last_error = clean(&result.content);
                 }
                 let m = member.or_default();
-                self.pending.extend(m.tool_result(&result, actor));
+                self.pending.extend(m.tool_result(&result, &prefix));
                 if let Some(paths) = recap {
-                    let prefix = actor.map(|name| format!("{name} · ")).unwrap_or_default();
                     let line = Line::from(format!("    {prefix}{paths}")).fg(MUTED);
                     m.transcript.push(line.clone());
                     self.pending.push(line);

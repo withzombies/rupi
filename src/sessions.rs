@@ -1,19 +1,19 @@
 //! Local CLI journal. Each record is a newline-terminated commit. A partial
 //! final write is ignored on read and repaired only when the owner appends.
 mod index;
+mod recorder;
 mod replay;
-use crate::{activity::Action, changes::ShellSnapshot};
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
-use rupi::{Call, Event, Message, Mode, Post, Session, ShellPhase, Todo, discovery::Choice};
+pub use recorder::Recorder;
+use rupi::{Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -218,8 +218,6 @@ impl Cursor {
 }
 struct Progress {
     file: File,
-    workspace: PathBuf,
-    calls: HashMap<(String, String), Action>,
     recent: Vec<String>,
     written: u64,
     closed: bool,
@@ -240,111 +238,6 @@ impl Progress {
                 self.closed = true;
                 return Err(err);
             }
-        }
-        Ok(())
-    }
-}
-/// Observers can journal effects immediately without holding the session lock
-/// past cancellation or writing into the following turn.
-#[derive(Default)]
-pub struct Recorder {
-    log: Weak<Mutex<Progress>>,
-    // Even when logging is disabled the terminal can show observed paths.
-    shells: Mutex<HashMap<(String, String), ShellObservation>>,
-}
-
-enum ShellObservation {
-    Before(ShellSnapshot),
-    Recap(String),
-}
-impl Recorder {
-    pub async fn shell_boundary(
-        &self,
-        who: &str,
-        call: &Call,
-        phase: ShellPhase,
-        root: &std::path::Path,
-    ) {
-        let key = (who.to_owned(), call.id.clone());
-        let root = root.to_owned();
-        let observed = match phase {
-            ShellPhase::Before => tokio::task::spawn_blocking(move || {
-                ShellObservation::Before(ShellSnapshot::capture(&root))
-            })
-            .await
-            .ok(),
-            ShellPhase::After => {
-                let Some(ShellObservation::Before(before)) =
-                    self.shells.lock().unwrap().remove(&key)
-                else {
-                    return;
-                };
-                tokio::task::spawn_blocking(move || {
-                    before
-                        .recap(&ShellSnapshot::capture(&root))
-                        .map(ShellObservation::Recap)
-                })
-                .await
-                .ok()
-                .flatten()
-            }
-        };
-        if let Some(observed) = observed {
-            self.shells.lock().unwrap().insert(key, observed);
-        }
-    }
-
-    pub fn observe(&self, who: &str, event: &Event<'_>) -> Result<Option<String>> {
-        let recap = if let Event::Result(r) = event
-            && r.name == "bash"
-            && let Some(ShellObservation::Recap(summary)) = self
-                .shells
-                .lock()
-                .unwrap()
-                .remove(&(who.into(), r.id.clone()))
-        {
-            Some(summary)
-        } else {
-            None
-        };
-        self.journal(who, event, recap.as_deref())?;
-        Ok(recap)
-    }
-
-    fn journal(&self, who: &str, event: &Event<'_>, recap: Option<&str>) -> Result<()> {
-        if !matches!(event, Event::Tool(_) | Event::Result(_)) {
-            return Ok(());
-        }
-        let Some(log) = self.log.upgrade() else {
-            return Ok(());
-        };
-        let mut log = log.lock().unwrap();
-        if log.closed {
-            return Ok(());
-        }
-        match event {
-            Event::Tool(c) => {
-                let action = Action::begin(c, &log.workspace);
-                log.calls.insert((who.into(), c.id.clone()), action);
-            }
-            Event::Result(r) => {
-                if let Some(mut summary) = log
-                    .calls
-                    .remove(&(who.into(), r.id.clone()))
-                    .and_then(|action| action.finish(who, r))
-                {
-                    if let Some(recap) = recap {
-                        summary.push_str(" · ");
-                        summary.push_str(recap);
-                    }
-                    if log.recent.len() == RECENT_ACTIONS {
-                        log.recent.remove(0);
-                    }
-                    log.recent.push(summary.clone());
-                    log.checkpoint(&Record::Action { summary })?;
-                }
-            }
-            _ => (),
         }
         Ok(())
     }
@@ -432,15 +325,6 @@ impl Journal {
         file.persist_noclobber(self.dir.join(format!("{id}.jsonl")))?;
         fork.cursor = Some(Cursor::committed(id, len));
         Ok(fork)
-    }
-    pub fn recorder(&self) -> Recorder {
-        self.pending
-            .as_ref()
-            .map(|p| Recorder {
-                log: Arc::downgrade(&p.log),
-                ..Default::default()
-            })
-            .unwrap_or_default()
     }
     pub fn id(&self) -> Option<&str> {
         self.cursor.as_ref().map(|c| c.id.as_str())
@@ -675,8 +559,6 @@ impl Journal {
         self.pending = Some(Pending {
             log: Arc::new(Mutex::new(Progress {
                 file,
-                workspace: self.workspace.clone(),
-                calls: HashMap::new(),
                 recent: Vec::new(),
                 written: len,
                 closed: false,

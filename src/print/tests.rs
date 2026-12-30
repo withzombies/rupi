@@ -55,7 +55,7 @@ async fn verbose_ticks_keep_one_request_and_forward_its_stream() -> Result<()> {
 
 fn progress(verbose: bool, thinking: bool) -> Progress {
     Progress {
-        root: PathBuf::from("/project"),
+        recorder: sessions::Recorder::new(std::path::Path::new("/project"), None),
         verbose,
         thinking,
     }

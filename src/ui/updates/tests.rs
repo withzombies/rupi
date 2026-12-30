@@ -143,7 +143,10 @@ async fn review_activity_and_user_notifications_have_independent_lifetimes() {
 async fn usage_keeps_first_output_separate_from_stream_time_even_after_the_ui_stalls() {
     let mut u = testing::ui_with_model();
     let tx = testing::mark_busy(&mut u, Mode::Chat);
-    let bridge = Bridge(tx, u.settings.workspace.root().into(), Default::default());
+    let bridge = Bridge(
+        tx,
+        sessions::Recorder::new(u.settings.workspace.root(), None),
+    );
     let _lead = infer(&mut u, "lead");
     tokio::time::advance(Duration::from_secs(50)).await;
     bridge.event("lead", Event::Thinking(""));

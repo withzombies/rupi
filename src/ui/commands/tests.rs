@@ -224,7 +224,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut agent = Agent::new(Arc::new(TwoBuilds), ui.settings.workspace.clone());
     agent.access = Access::All;
-    agent.observer = Arc::new(Bridge(tx, tmp.path().to_owned(), Default::default()));
+    agent.observer = Arc::new(Bridge(tx, sessions::Recorder::new(tmp.path(), None)));
     let job = tokio::spawn(async move {
         agent
             .run(&mut Session::default(), "build", Mode::Chat)
