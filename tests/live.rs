@@ -1,7 +1,7 @@
 //! Explicit local-model evaluation. Ordinary test runs never contact a model.
 use anyhow::{Context, Result, ensure};
 use rupi::{
-    Access, Agent, Event, Mode, Observer, Session,
+    Access, Agent, Event, Mode, Observer, Session, SwarmInput,
     discovery::{Config, preset},
     http::Endpoint,
     tools::Workspace,
@@ -10,7 +10,10 @@ use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -164,6 +167,109 @@ async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
         )
         .await?;
     ensure!(output.trim() == "42", "expected the sum 42");
+    Ok(())
+}
+
+struct Handoff {
+    trace: Arc<Trace>,
+    input: Mutex<Option<SwarmInput>>,
+    code: String,
+    forwarded: AtomicBool,
+}
+impl Observer for Handoff {
+    fn event(&self, who: &str, event: Event<'_>) {
+        match &event {
+            Event::Swarm(input) => *self.input.lock().unwrap() = Some(input.clone()),
+            Event::Start(_) if who == "sender" => {
+                self.input
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .post(Some("sender"), &format!("Your code is {}.", self.code))
+                    .unwrap();
+            }
+            Event::Post(p) => {
+                eprintln!(
+                    "  {who} → {} {:?}",
+                    p.to.as_deref().unwrap_or("all"),
+                    p.message
+                );
+                if who == "sender"
+                    && p.to.as_deref() == Some("receiver")
+                    && p.message.contains(&self.code)
+                {
+                    self.forwarded.store(true, Ordering::Release);
+                }
+            }
+            Event::Tool(call) if who == "receiver" && call.name == "write" => {
+                assert!(
+                    self.forwarded.load(Ordering::Acquire),
+                    "receiver wrote before the handoff"
+                );
+            }
+            _ => (),
+        }
+        self.trace.event(who, event);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model"]
+async fn superalloy_direct_message_reaches_a_peer_and_changes_its_output() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Workspace::new(directory.path())?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    agent.access = Access::Write;
+    agent.workers = 2;
+    agent.max_steps = 12;
+    // Only the user post contains the code. The receiver cannot obtain it
+    // from the original request or from a file in the workspace.
+    let code = format!(
+        "tag-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .subsec_nanos()
+    );
+    agent.observer = Arc::new(Handoff {
+        trace: trace.clone(),
+        input: Mutex::default(),
+        code: code.clone(),
+        forwarded: AtomicBool::new(false),
+    });
+    let task = "Start two workers together named sender and receiver. The user will send a code \
+                to sender on the board. Sender must use post with to=receiver to forward the code \
+                directly. Receiver should wait for that message, then write only the code into \
+                receipt.txt. No other files. As lead, let them exchange the code without relaying it +                yourself, then verify the result.";
+    let mut session = Session::default();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(180),
+        agent.run(&mut session, task, Mode::Swarm),
+    )
+    .await
+    .context("handoff took more than three minutes")??;
+    let delivered = session.posts.iter().any(|p| {
+        p.from == "sender" && p.to.as_deref() == Some("receiver") && p.message.contains(&code)
+    });
+    ensure!(delivered, "no direct delivery, lead reported {answer:?}");
+    assert_eq!(
+        trace
+            .0
+            .lock()
+            .unwrap()
+            .writers
+            .get("receipt.txt")
+            .map(String::as_str),
+        Some("receiver")
+    );
+    assert_eq!(workspace.execute("ls", &json!({})).await?, "receipt.txt");
+    assert_eq!(
+        workspace
+            .execute("read", &json!({"path":"receipt.txt"}))
+            .await?
+            .trim(),
+        code
+    );
     Ok(())
 }
 
