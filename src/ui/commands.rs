@@ -328,10 +328,7 @@ impl Ui {
         }
         if cmd == "/kill" {
             if arg.starts_with('#') {
-                ensure!(
-                    self.session.jobs.control(arg)?.cancel(),
-                    "Command already stopped"
-                );
+                self.session.jobs.stop(arg)?;
                 return Ok(format!("Stopping {arg}"));
             }
             let (name, shell) = self.shell_for(arg)?;
@@ -966,4 +963,23 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
     ui.live_submit("/timeout default");
     assert_eq!(ui.settings.workspace.bash_limits(), (120, 600));
     ui.cancel();
+}
+
+#[tokio::test]
+async fn kill_before_background_task_first_poll() -> Result<()> {
+    let mut ui = ui_with_model();
+    let dir = tempfile::tempdir()?;
+    ui.settings.workspace = Workspace::new(dir.path())?;
+    ui.adjust_bash("/bg", "touch unwanted")?;
+    ui.adjust_bash("/kill", "#1")?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while ui.session.jobs.running() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(!dir.path().join("unwanted").exists());
+    assert!(ui.session.jobs.status("#1")?.contains("stopped"));
+    assert_eq!(ui.session.jobs.notifications().len(), 1);
+    Ok(())
 }

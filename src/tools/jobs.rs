@@ -21,7 +21,8 @@ struct Table {
 struct Job {
     id: String,
     command: String,
-    control: Arc<OnceLock<ShellControl>>,
+    // None reserves cancellation before the launcher publishes its handle.
+    control: Arc<OnceLock<Option<ShellControl>>>,
     result: Arc<OnceLock<String>>,
     task: JoinHandle<()>,
     shown: bool,
@@ -44,7 +45,7 @@ impl Job {
                     &result[result.ceil_char_boundary(result.len() - 1100)..]
                 )
             }
-        } else if let Some(c) = self.control.get() {
+        } else if let Some(Some(c)) = self.control.get() {
             let mut text = format!(
                 "running · {}s elapsed · {}s left",
                 c.elapsed().as_secs(),
@@ -180,9 +181,16 @@ impl ShellJobs {
         let wake = self.changed.clone();
         let script = command.to_owned();
         let task = tokio::spawn(async move {
+            if matches!(handle.get(), Some(None)) {
+                let _ = output.set("failed · stopped by user before launch".into());
+                wake.notify_waiters();
+                return;
+            }
             let outcome = shell::run(&workspace, &script, seconds, |c| {
                 c.capture(capture);
-                let _ = handle.set(c);
+                if let Err(Some(control)) = handle.set(Some(c)) {
+                    control.cancel();
+                }
             })
             .await;
             let text = match outcome {
@@ -238,6 +246,22 @@ impl ShellJobs {
     pub fn is_empty(&self) -> bool {
         self.table.lock().unwrap().jobs.is_empty()
     }
+    pub fn stop(&self, id: &str) -> Result<()> {
+        let table = self.table.lock().unwrap();
+        let job = table
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .context("unknown background shell ID")?;
+        ensure!(job.result.get().is_none(), "Command already stopped");
+        if job.control.set(None).is_err() {
+            ensure!(
+                matches!(job.control.get(), Some(Some(c)) if c.cancel()),
+                "Command already stopped"
+            );
+        }
+        Ok(())
+    }
     pub fn control(&self, id: &str) -> Result<ShellControl> {
         self.table
             .lock()
@@ -245,7 +269,7 @@ impl ShellJobs {
             .jobs
             .iter()
             .find(|j| j.id == id)
-            .and_then(|j| j.control.get())
+            .and_then(|j| j.control.get()?.as_ref())
             .filter(|s| s.active())
             .cloned()
             .context("No running command with that ID · /jobs")
