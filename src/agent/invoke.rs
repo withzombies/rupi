@@ -84,7 +84,7 @@ impl Agent {
                     !p.message.trim().is_empty() && p.message.len() <= 4096,
                     "expected a post of 1–4096 bytes"
                 );
-                self.observer.event(run.who, Event::Post(&p));
+                self.observer.board_post(run.who, &p, PostKind::Update);
                 run.board.post(p);
                 Ok("Posted".into())
             }

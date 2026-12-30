@@ -175,11 +175,14 @@ async fn saved_board_ignores_reused_names_in_later_turns() {
     ui.update("dev".into(), Update::Start("implement".into()));
     ui.update(
         "dev".into(),
-        Update::Post(Post {
-            from: "dev".into(),
-            to: Some("lead".into()),
-            message: "build passed".into(),
-        }),
+        Update::Post(
+            Post {
+                from: "dev".into(),
+                to: Some("lead".into()),
+                message: "build passed".into(),
+            },
+            PostKind::Update,
+        ),
     );
     ui.open(Panel::Board);
     ui.board_key(K::Char('o'));

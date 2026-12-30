@@ -408,11 +408,14 @@ async fn worker_reassignment_never_inherits_a_failed_requests_timer_or_retry_han
     u.update("dev".into(), Update::WorkerFailed("connection lost".into()));
     u.update(
         "dev".into(),
-        Update::Post(Post {
-            from: "dev".into(),
-            to: Some("lead".into()),
-            message: "FAILED: connection lost".into(),
-        }),
+        Update::Post(
+            Post {
+                from: "dev".into(),
+                to: Some("lead".into()),
+                message: "FAILED: connection lost".into(),
+            },
+            PostKind::Update,
+        ),
     );
     u.update("dev".into(), Update::Done);
     assert_eq!(

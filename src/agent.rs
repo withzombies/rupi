@@ -615,7 +615,7 @@ impl Agent {
                                 "[Progress] Changed {path}. Work is still in progress."
                             ),
                         };
-                        self.observer.event(who, Event::Post(&post));
+                        self.observer.board_post(who, &post, PostKind::FirstEdit);
                         run.board.post(post);
                     }
                     results.push(result);

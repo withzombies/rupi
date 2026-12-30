@@ -58,6 +58,14 @@ async fn lead_sends_guidance_and_starts_more_work_before_join() {
     );
 }
 
+#[derive(Default)]
+struct PostLog(std::sync::Mutex<Vec<(String, PostKind)>>);
+impl Observer for PostLog {
+    fn board_post(&self, who: &str, _: &Post, kind: PostKind) {
+        self.0.lock().unwrap().push((who.into(), kind))
+    }
+}
+
 struct Team;
 #[async_trait::async_trait]
 impl Model for Team {
@@ -82,11 +90,18 @@ impl Model for Team {
                     && history.contains("docs done")
                     && history.contains("api done") =>
             {
-                assert!(history.contains("api → client"));
+                assert_eq!(history.matches("api → client").count(), 1);
                 say("integrated")
             }
             "lead" => call("board", json!({"wait":10})),
-            "api" if steps == 0 => call("post", json!({"to":"client","message":"use fetch_v2"})),
+            "api" if steps == 0 => {
+                assert!(
+                    r.system.contains("failed approaches") && r.system.contains("lead sees"),
+                    "{}",
+                    r.system
+                );
+                call("post", json!({"to":"client","message":"use fetch_v2"}))
+            }
             "api" => say("api done"),
             "client" if history.contains("use fetch_v2") && !history.contains("fetch_v2();") => {
                 call("write", json!({"path":"client.rs","content":"fetch_v2();"}))
@@ -106,6 +121,8 @@ async fn peer_message_changes_implementation_while_lead_waits() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = agent(&dir);
     a.model = Arc::new(Team);
+    let log = Arc::new(PostLog::default());
+    a.observer = log.clone();
     a.access = Access::Write;
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -115,6 +132,16 @@ async fn peer_message_changes_implementation_while_lead_waits() {
     .unwrap()
     .unwrap();
     assert_eq!(answer, "integrated");
+    let posts = log.0.lock().unwrap();
+    let kinds = |name: &str| {
+        posts
+            .iter()
+            .filter_map(|(who, kind)| (who == name).then_some(*kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds("api"), [PostKind::Update, PostKind::Report]);
+    assert_eq!(kinds("client"), [PostKind::FirstEdit, PostKind::Report]);
+    assert_eq!(kinds("docs"), [PostKind::Report]);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("client.rs")).unwrap(),
         "fetch_v2();"

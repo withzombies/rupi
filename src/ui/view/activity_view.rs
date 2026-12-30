@@ -290,10 +290,11 @@ fn inbox(f: &mut Frame, ui: &mut Ui, list: Rect, reader: Rect) {
         let items = visible
             .iter()
             .map(|&i| {
-                let p = &b.posts[i];
+                let entry = &b.posts[i];
+                let p = &entry.post;
                 ListItem::new(vec![
                     Line::from(clean(&p.heading())),
-                    Line::from(format!("  {}", short(&p.message, 48))),
+                    Line::from(entry.preview()),
                 ])
             })
             .collect();
@@ -309,10 +310,11 @@ fn inbox(f: &mut Frame, ui: &mut Ui, list: Rect, reader: Rect) {
     if reader.width == 0 {
         return;
     }
-    let p = &b.posts[i];
+    let entry = &b.posts[i];
+    let p = &entry.post;
     let [head, body] = Layout::vertical([Length(1), Min(0)]).areas(reader);
     f.render_widget(
-        format!(" #{}  {}", i + 1, clean(&p.heading()))
+        format!(" #{}  {} · {}", i + 1, clean(&p.heading()), entry.label())
             .fg(LILAC)
             .bold(),
         head,

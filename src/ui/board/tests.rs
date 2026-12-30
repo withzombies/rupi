@@ -4,11 +4,14 @@ use testing::{copied, key, project, render, ui};
 fn post(u: &mut Ui, author: &str, recipient: Option<&str>, text: &str) {
     u.update(
         author.into(),
-        Update::Post(Post {
-            from: author.into(),
-            to: recipient.map(str::to_owned),
-            message: text.into(),
-        }),
+        Update::Post(
+            Post {
+                from: author.into(),
+                to: recipient.map(str::to_owned),
+                message: text.into(),
+            },
+            PostKind::Update,
+        ),
     );
 }
 
@@ -222,11 +225,11 @@ async fn live_board_posting_targets_the_roster_or_everyone_and_keeps_errors_edit
                     .board
                     .posts
                     .last()
-                    .is_some_and(|p| p.message == body))
+                    .is_some_and(|p| p.post.message == body))
                 .await
                 .is_none()
         );
-        let p = u.board.posts.last().unwrap();
+        let p = &u.board.posts.last().unwrap().post;
         assert_eq!(p.from, "you");
         assert_eq!(p.to.as_deref(), target);
         assert!(!u.members.contains_key("you"));
@@ -248,4 +251,13 @@ async fn live_board_posting_targets_the_roster_or_everyone_and_keeps_errors_edit
     assert!(u.panel == Panel::Agents);
     u.cancel();
     Ok(())
+}
+
+#[test]
+fn message_text_cannot_impersonate_an_automatic_report() {
+    let mut u = ui();
+    post(&mut u, "dev", Some("lead"), "Report: still investigating");
+    u.open(Panel::Board);
+    let frame = render(&mut u, 110, 20);
+    assert!(frame.contains("Update · Report:"), "{frame}");
 }

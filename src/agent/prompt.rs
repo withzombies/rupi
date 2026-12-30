@@ -160,7 +160,7 @@ impl Agent {
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
             Mode::Swarm if stage.report() => (),
             Mode::Swarm if !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
-            Mode::Swarm if !run.lead() => lines.push("Post interface decisions and blockers to affected peers. Updates arrive automatically. Report as soon as your part is done.".into()),
+            Mode::Swarm if !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs immediately when they change next steps. Tell affected peers or lead. The lead sees every post. Skip routine updates.".into()),
             _ => (),
         }
         if !run.roster.is_empty() {

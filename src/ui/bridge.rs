@@ -18,7 +18,7 @@ pub(super) enum Update {
     Done,
     Review,
     Note(String),
-    Post(Post),
+    Post(Post, PostKind),
     Plan(Vec<Todo>),
     Usage(Option<u64>, usize, Instant),
     Input(Prompt),
@@ -69,6 +69,10 @@ impl Observer for Bridge {
     async fn shell_boundary(&self, who: &str, call: &Call, phase: ShellPhase) {
         self.1.shell_boundary(who, call, phase).await;
     }
+    fn board_post(&self, who: &str, post: &Post, kind: PostKind) {
+        self.record(who, self.1.observe(who, &Event::Post(post)));
+        let _ = self.0.send((who.into(), Update::Post(post.clone(), kind)));
+    }
     fn event(&self, who: &str, event: Event<'_>) {
         let recap = self.record(who, self.1.observe(who, &event)).flatten();
         let u = match event {
@@ -81,7 +85,7 @@ impl Observer for Bridge {
             Event::Preparing(p) => Update::preparing(short(p.name, 48), p.bytes, p.added),
             Event::Tool(c) => Update::Tool(c.clone()),
             Event::Result(t) => Update::Result(t.clone(), recap),
-            Event::Post(p) => Update::Post(p.clone()),
+            Event::Post(p) => Update::Post(p.clone(), PostKind::Update),
             Event::Start(task) => Update::Start(clean(task)),
             Event::WorkerFailed(reason) => Update::WorkerFailed(clean(reason)),
             Event::Done => Update::Done,

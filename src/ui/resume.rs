@@ -144,7 +144,7 @@ impl Ui {
             self.note(hint, GOLD);
         }
         for p in &self.session.posts {
-            self.board.push(p.clone());
+            self.board.push(p.clone(), None);
             if p.from == "you" {
                 continue;
             }

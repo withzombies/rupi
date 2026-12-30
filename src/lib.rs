@@ -161,6 +161,14 @@ impl Tool {
         }
     }
 }
+/// Origin of a live board event. Saved conversations retain the original post format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostKind {
+    Update,
+    FirstEdit,
+    Report,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Post {
     pub from: String,
@@ -280,6 +288,11 @@ pub trait Observer: Send + Sync {
     /// changing the command, its output, or its exit status.
     #[cfg(feature = "coding")]
     async fn shell_boundary(&self, _agent: &str, _call: &Call, _phase: ShellPhase) {}
+
+    /// Typed delivery for live viewers. Existing observers receive one ordinary post.
+    fn board_post(&self, agent: &str, post: &Post, _kind: PostKind) {
+        self.event(agent, Event::Post(post));
+    }
 
     fn event(&self, _agent: &str, _event: Event<'_>) {}
     fn can_ask(&self) -> bool {

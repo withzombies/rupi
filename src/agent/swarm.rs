@@ -369,7 +369,7 @@ impl Board {
                 );
                 continue;
             }
-            agent.observer.event("you", Event::Post(&p));
+            agent.observer.board_post("you", &p, PostKind::Update);
             self.post(p);
         }
     }
@@ -695,7 +695,7 @@ impl Pool {
                 to: Some("lead".into()),
                 message: message.into(),
             };
-            agent.observer.event(&name, Event::Post(&post));
+            agent.observer.board_post(&name, &post, PostKind::Report);
             board.post(post);
             rest = tail;
         }

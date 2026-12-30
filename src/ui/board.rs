@@ -1,12 +1,36 @@
 //! Inbox state is retained when the swarm ends.
 use super::*;
 
+pub(super) struct Entry {
+    pub post: Post,
+    kind: Option<PostKind>,
+}
+impl Entry {
+    pub fn preview(&self) -> String {
+        let text = &self.post.message;
+        let body = match self.kind {
+            Some(PostKind::FirstEdit) => text.strip_prefix("[Progress] "),
+            Some(PostKind::Report) => text.strip_prefix("Report: "),
+            _ => None,
+        };
+        format!("{} · {}", self.label(), short(body.unwrap_or(text), 48))
+    }
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            Some(PostKind::FirstEdit) => "First edit",
+            Some(PostKind::Report) => "Report",
+            Some(PostKind::Update) => "Update",
+            None => "Saved",
+        }
+    }
+}
+
 pub(super) struct Board {
     // The board survives ordinary turns, but their agent names can overlap.
     pub(super) detached: bool,
     names: Vec<String>,
     pub(super) tasks: BTreeMap<String, String>,
-    pub(super) posts: Vec<Post>,
+    pub(super) posts: Vec<Entry>,
     pub(super) selected: usize,
     pub(super) filter: Option<String>,
     pub(super) scroll: Scroll,
@@ -37,12 +61,12 @@ impl Board {
             self.names.push(name.into())
         }
     }
-    pub fn push(&mut self, p: Post) {
+    pub fn push(&mut self, p: Post, kind: Option<PostKind>) {
         self.add(&p.from);
         if let Some(t) = &p.to {
             self.add(t)
         }
-        self.posts.push(p);
+        self.posts.push(Entry { post: p, kind });
         if self.scroll.follow {
             self.latest()
         }
@@ -67,12 +91,14 @@ impl Board {
         self.posts
             .iter()
             .enumerate()
-            .filter(|(_, p)| self.filter.as_ref().is_none_or(|n| p.involves(n)))
+            .filter(|(_, p)| self.filter.as_ref().is_none_or(|n| p.post.involves(n)))
             .map(|(i, _)| i)
             .collect()
     }
     pub(super) fn post(&self) -> Option<&Post> {
-        self.visible().get(self.selected).map(|i| &self.posts[*i])
+        self.visible()
+            .get(self.selected)
+            .map(|i| &self.posts[*i].post)
     }
 
     fn move_selection(&mut self, delta: isize) {

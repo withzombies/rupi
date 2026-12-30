@@ -91,11 +91,14 @@ fn paused_activity_counts_new_lines_and_posts_until_follow_resumes() {
         key(&mut u, K::Home, Mod::NONE);
         u.update(
             "dev".into(),
-            Update::Post(Post {
-                from: "dev".into(),
-                to: None,
-                message: "news".into(),
-            }),
+            Update::Post(
+                Post {
+                    from: "dev".into(),
+                    to: None,
+                    message: "news".into(),
+                },
+                PostKind::Update,
+            ),
         );
         let frame = render(&mut u, 110, 19);
         assert!(frame.contains("1 new"), "{frame}");

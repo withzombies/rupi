@@ -237,11 +237,14 @@ fn opening_a_user_post_shows_the_message_without_selecting_another_author() {
     u.update("dev".into(), Update::Start("implementation".into()));
     u.update(
         "you".into(),
-        Update::Post(Post {
-            from: "you".into(),
-            to: Some("dev".into()),
-            message: "preserve the API".into(),
-        }),
+        Update::Post(
+            Post {
+                from: "you".into(),
+                to: Some("dev".into()),
+                message: "preserve the API".into(),
+            },
+            PostKind::Update,
+        ),
     );
     u.open(Panel::Board);
     u.key(KeyEvent::new(K::Char('o'), Mod::NONE));
@@ -261,11 +264,14 @@ fn board_roster_filter_follow_and_zoom() {
     for name in ["alpha", "beta"] {
         u.update(
             name.into(),
-            Update::Post(Post {
-                from: name.into(),
-                to: Some("lead".into()),
-                message: format!("{name} status"),
-            }),
+            Update::Post(
+                Post {
+                    from: name.into(),
+                    to: Some("lead".into()),
+                    message: format!("{name} status"),
+                },
+                PostKind::Update,
+            ),
         );
     }
     u.open(Panel::Board);

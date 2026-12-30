@@ -218,14 +218,14 @@ impl Ui {
                     self.note(format!("  ✓ {who}"), MINT);
                 }
             }
-            Update::Post(post) => {
+            Update::Post(post, kind) => {
                 if user {
                     self.hint = "Posted".into();
                 } else {
                     let m = member.or_default();
                     if m.failed() {
                         // The worker failure is already visible in scrollback.
-                        self.board.push(post);
+                        self.board.push(post, Some(kind));
                         return;
                     }
                     m.transcript.push(
@@ -238,7 +238,7 @@ impl Ui {
                     );
                 }
                 self.note(format!("  {}", activity::post_preview(&post)), LILAC);
-                self.board.push(post);
+                self.board.push(post, Some(kind));
             }
             Update::Plan(t) => self.session.todos = t,
             Update::Review => member.or_default().phase = Phase::Reviewing,

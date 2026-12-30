@@ -124,7 +124,7 @@ impl Run<'_> {
         if self.mode == Mode::Swarm {
             ts.push(Tool::new(
                 "post",
-                "Post to the swarm. Omit to for broadcast, or specify a member name.",
+                "Send a finding, its impact and the next step to an affected worker or lead. Omit to only for team-wide updates.",
                 json!({"to":string,"message":string}),
                 &["message"],
             ));
