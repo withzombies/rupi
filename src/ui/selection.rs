@@ -4,7 +4,7 @@ use super::*;
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout},
-    style::{Modifier, Style},
+    style::Style,
     widgets::Paragraph,
 };
 use ratatui_textarea::CursorMove as Move;
@@ -40,16 +40,11 @@ impl Selection {
 impl Ui {
     pub(super) fn agent_lines(&self) -> Option<Vec<String>> {
         let m = self.members.values().nth(self.index)?;
-        let mut lines: Vec<_> = m
-            .lines
-            .iter()
-            .filter(|l| self.thinking || !l.style.add_modifier.contains(Modifier::ITALIC))
-            .map(ToString::to_string)
-            .collect();
-        if (!m.thinking || self.thinking) && !m.partial.is_empty() {
-            lines.push(m.partial.clone())
-        }
-        Some(lines)
+        Some(
+            m.visible_lines(self.thinking)
+                .map(|line| line.to_string())
+                .collect(),
+        )
     }
     pub(super) fn select_output(&mut self) {
         let mut lines: Vec<String> = if self.panel == Panel::Agents {
@@ -58,9 +53,9 @@ impl Ui {
             let mut lines: Vec<_> = self.scrollback.lines.iter().cloned().collect();
             lines.extend(self.pending.iter().map(ToString::to_string));
             if let Some(m) = self.members.get("lead")
-                && (!m.thinking || self.thinking)
+                && let Some(line) = m.transcript.preview(self.thinking, usize::MAX)
             {
-                lines.push(m.partial.clone())
+                lines.push(line.to_string())
             }
             lines
         };

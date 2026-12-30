@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::testing::{render, ui};
+use crate::ui::testing::{copied, render, ui};
 
 mod attachments;
 
@@ -86,13 +86,6 @@ fn picker_copy_and_kill_undo_preserve_the_whole_message() {
     }
     u.key(KeyEvent::new(K::Char('j'), Mod::CONTROL));
     assert_eq!(u.edit.lines(), ["restore this", ""]);
-}
-
-fn copied(ui: &mut Ui) -> String {
-    let Content::Text(text) = ui.clipboard.paste().unwrap() else {
-        panic!("expected text")
-    };
-    text
 }
 
 #[test]

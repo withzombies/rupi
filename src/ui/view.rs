@@ -381,18 +381,10 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
                 });
             f.render_widget(Line::from(format!(" {latest}")).fg(MUTED), bottom);
         } else if let Some(m) = lead
-            && (!m.thinking || ui.thinking)
+            && let Some(line) = m
+                .transcript
+                .preview(ui.thinking, usize::from(bottom.width) * 2)
         {
-            let s = &m.partial[m.partial.ceil_char_boundary(
-                m.partial
-                    .len()
-                    .saturating_sub(usize::from(bottom.width) * 2),
-            )..];
-            let line = if m.thinking {
-                format!("  ┊ {s}").fg(MUTED).italic()
-            } else {
-                s.to_string().fg(Color::Reset)
-            };
             f.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), bottom)
         }
     } else {
@@ -754,22 +746,8 @@ pub(super) fn panel(f: &mut Frame, ui: &mut Ui) {
                     Line::from(format!("  {}", m.activity())).fg(MINT).bold(),
                     status,
                 );
-                let mut lines = Vec::new();
-                lines.extend(
-                    m.lines
-                        .iter()
-                        .filter(|l| ui.thinking || !l.style.add_modifier.contains(Modifier::ITALIC))
-                        .cloned(),
-                );
-                if !m.thinking || ui.thinking {
-                    lines.push(Line::from(m.partial.clone()))
-                }
+                let mut lines: Vec<_> = m.visible_lines(ui.thinking).collect();
                 if let Some(shell) = m.shell.as_ref().filter(|s| s.active()) {
-                    lines.extend(
-                        clean(&shell.recent())
-                            .lines()
-                            .map(|s| Line::from(s.to_owned()).fg(MUTED)),
-                    );
                     lines.push(
                         Line::from(format!(
                             "{}s left · /kill {name} · /timeout {name} N",

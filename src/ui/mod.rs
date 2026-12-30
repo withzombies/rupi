@@ -26,6 +26,7 @@ mod task;
 use task::Task;
 #[cfg(test)]
 mod testing;
+mod transcript;
 mod turn;
 use turn::Turn;
 mod view;
@@ -49,14 +50,12 @@ use view::{GOLD, LILAC, MINT, MUTED, Screen};
 use crate::activity::{short, summary};
 #[derive(Default)]
 struct Member {
-    lines: Vec<Line<'static>>,
+    transcript: transcript::Transcript,
     request: Option<tokio::time::Instant>,
     retry: Option<tokio::sync::oneshot::Sender<()>>,
-    partial: String,
     last_tool: String,
     background: bool,
     shell: Option<tools::ShellControl>,
-    thinking: bool,
     state: String,
     done: bool,
     failed: bool,
@@ -231,20 +230,11 @@ impl Ui {
         )
     }
     fn finish_partial(&mut self, who: &str) {
-        let Some(m) = self.members.get_mut(who) else {
-            return;
-        };
-        let s = std::mem::take(&mut m.partial);
-        if !s.is_empty() {
-            let line = if m.thinking {
-                Line::from(format!("  ┊ {s}")).fg(MUTED).italic()
-            } else {
-                Line::from(s)
-            };
-            if who == "lead" && (!m.thinking || self.thinking) {
-                self.pending.push(line.clone())
-            }
-            m.lines.push(line);
+        if let Some(m) = self.members.get_mut(who)
+            && let Some(line) = m.transcript.finish(self.thinking)
+            && who == "lead"
+        {
+            self.pending.push(line);
         }
     }
     fn update(&mut self, who: String, u: Update) {
@@ -276,31 +266,12 @@ impl Ui {
             if lead && !thinking {
                 self.partial_answer.push_str(&s);
             }
-            if self
-                .members
-                .get(&who)
-                .is_some_and(|m| m.thinking != thinking)
-            {
-                self.finish_partial(&who)
-            }
             let m = self.members.entry(who).or_default();
             m.estimate += s.len();
-            m.thinking = thinking;
             m.state = if thinking { "thinking" } else { "replying" }.into();
-            m.partial.push_str(&s);
-            while let Some(pos) = m.partial.find('\n') {
-                let rest = m.partial.split_off(pos + 1);
-                m.partial.pop();
-                let text = std::mem::replace(&mut m.partial, rest);
-                let line = if thinking {
-                    Line::from(format!("  ┊ {text}")).fg(MUTED).italic()
-                } else {
-                    Line::from(text)
-                };
-                if lead && (!thinking || self.thinking) {
-                    self.pending.push(line.clone())
-                }
-                m.lines.push(line);
+            let lines = m.transcript.write(&s, thinking, self.thinking);
+            if lead {
+                self.pending.extend(lines);
             }
             return;
         }
@@ -351,13 +322,14 @@ impl Ui {
                 m.done = false;
                 m.failed = false;
                 m.state = "working".into();
-                m.lines.push(Line::from(task.clone()).fg(MINT));
+                m.transcript.push(Line::from(task.clone()).fg(MINT));
                 self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
             }
             Update::WorkerFailed(reason) => {
                 m.state = "failed".into();
                 m.failed = true;
-                m.lines.push(Line::from(reason.clone()).fg(Color::LightRed));
+                m.transcript
+                    .push(Line::from(reason.clone()).fg(Color::LightRed));
                 self.last_error = reason.clone();
                 self.note(
                     format!("  ! {who} failed · {}", short(&reason, 144)),
@@ -397,8 +369,8 @@ impl Ui {
                 if lead {
                     self.pending.push(line.clone())
                 }
-                m.lines.push(line);
-                m.lines.extend(
+                m.transcript.push(line);
+                m.transcript.extend(
                     activity::details(&call)
                         .into_iter()
                         .map(|s| Line::from(s).fg(MUTED)),
@@ -433,7 +405,7 @@ impl Ui {
                         .fg(color),
                     )
                 }
-                m.lines.extend(
+                m.transcript.extend(
                     activity::excerpt(&result.content)
                         .into_iter()
                         .map(|s| Line::from(s).fg(color)),
@@ -469,7 +441,7 @@ impl Ui {
                     .fg(LILAC),
                 );
                 self.board.push(p);
-                m.lines.push(line);
+                m.transcript.push(line);
             }
             Update::Usage(tokens, bytes) => {
                 m.request = None;

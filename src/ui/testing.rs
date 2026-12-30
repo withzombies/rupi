@@ -378,3 +378,10 @@ async fn dropping_the_terminal_cancels_the_current_model_request() -> Result<()>
     pending.cancelled().await;
     Ok(())
 }
+
+pub(super) fn copied(ui: &mut Ui) -> String {
+    let clipboard::Content::Text(text) = ui.clipboard.paste().unwrap() else {
+        panic!("expected text")
+    };
+    text
+}

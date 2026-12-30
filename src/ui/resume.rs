@@ -108,7 +108,7 @@ impl Ui {
             let m = self.members.entry(p.from.clone()).or_default();
             m.done = true;
             m.state = "saved posts".into();
-            m.lines.push(Line::from(clean(&p.message)));
+            m.transcript.push(Line::from(clean(&p.message)));
         }
     }
 

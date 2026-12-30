@@ -247,6 +247,12 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
         screen.contains("linking") && screen.contains("left"),
         "{screen}"
     );
+    ui.open(Panel::Agents);
+    testing::key(&mut ui, K::Char('x'), Mod::CONTROL);
+    let copied = testing::copied(&mut ui);
+    assert!(copied.lines().any(|line| line == "linking"), "{copied}");
+    assert!(!copied.contains("/timeout"));
+    testing::key(&mut ui, K::Esc, Mod::NONE);
     ui.live_submit("/kill");
     assert!(ui.hint.contains("name"));
     assert_eq!(ui.shells().count(), 2);
