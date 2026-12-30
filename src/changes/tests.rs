@@ -69,14 +69,14 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
     std::fs::write(dir.join("same-size"), "old")?;
     std::fs::write(dir.join("later-hidden"), "hidden secret")?;
     std::fs::write(dir.join(".gitignore"), "*.skip\n")?;
-    let before = ShellSnapshot::capture(dir);
+    let before = ShellSnapshot::metadata(dir, None);
     std::fs::write(dir.join("file\nwith\tescape"), [0, 1, 2])?;
     std::fs::write(dir.join(".gitignore"), "*.skip\nlater-hidden\n")?;
     std::fs::write(dir.join("ignored.skip"), "secret")?;
     std::fs::write(dir.join("tmp"), "new")?;
     std::fs::rename(dir.join("tmp"), dir.join("same-size"))?;
     std::os::unix::fs::symlink(dir.join("ignored.skip"), dir.join("link"))?;
-    let after = ShellSnapshot::capture(dir);
+    let after = ShellSnapshot::metadata(dir, None);
     let recap = before.recap(&after).unwrap();
     assert_eq!(recap.lines().count(), 1);
     assert!(
@@ -88,7 +88,7 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
     for hidden in ["later-hidden", "ignored.skip", "link", "secret"] {
         assert!(!recap.contains(hidden), "{recap}");
     }
-    assert!(after.recap(&ShellSnapshot::capture(dir)).is_none());
+    assert!(after.recap(&ShellSnapshot::metadata(dir, None)).is_none());
     Ok(())
 }
 
@@ -96,16 +96,16 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
 fn shell_recap_bounds_long_paths_and_counts_omissions() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
-    let before = ShellSnapshot::capture(dir);
+    let before = ShellSnapshot::metadata(dir, None);
     for i in 0..20 {
         std::fs::write(dir.join(format!("p-{i:02}-{}", "日".repeat(72))), "data")?;
     }
-    let after = ShellSnapshot::capture(dir);
+    let after = ShellSnapshot::metadata(dir, None);
     let recap = before.recap(&after).unwrap();
     assert!(recap.len() < 900 && recap.contains("+14 more"), "{recap}");
     assert!(recap.contains("Added p-00") && !recap.contains("Added p-06"));
     std::fs::remove_dir_all(dir)?;
-    assert!(after.recap(&ShellSnapshot::capture(dir)).is_none());
+    assert!(after.recap(&ShellSnapshot::metadata(dir, None)).is_none());
     Ok(())
 }
 
@@ -113,9 +113,11 @@ fn shell_recap_bounds_long_paths_and_counts_omissions() -> anyhow::Result<()> {
 fn a_walk_cut_short_does_not_invent_changes_for_unvisited_paths() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("already-there"), "content")?;
-    let before = ShellSnapshot::capture(root.path());
-    let partial = ShellSnapshot::scan(root.path(), Some(Instant::now()), |_, _, _| unreachable!());
-    assert!(partial.partial());
+    let before = ShellSnapshot::metadata(root.path(), None);
+    let partial = ShellSnapshot::metadata(root.path(), Some(Instant::now()));
+    assert!(!before.partial());
+    assert_eq!(before.files.len(), 1);
+    assert!(partial.partial() && partial.files.is_empty());
     assert!(before.recap(&partial).is_none());
     assert!(partial.recap(&before).is_none());
     Ok(())

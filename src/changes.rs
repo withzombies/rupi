@@ -174,9 +174,13 @@ pub(crate) type ShellSnapshot = Tree<Stamp>;
 
 impl ShellSnapshot {
     pub fn capture(root: &Path) -> Self {
-        use std::os::unix::fs::MetadataExt;
         let until = Instant::now() + Duration::from_millis(50);
-        Self::scan(root, Some(until), |_, _, m| {
+        Self::metadata(root, Some(until))
+    }
+
+    fn metadata(root: &Path, deadline: Option<Instant>) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self::scan(root, deadline, |_, _, m| {
             Some(Stamp {
                 file: (m.dev(), m.ino()),
                 size: m.len(),
