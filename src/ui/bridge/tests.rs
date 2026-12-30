@@ -77,3 +77,18 @@ fn approval_is_a_reviewable_diff() {
     assert!(text.contains("lib.rs") && !text.contains("/work"));
     assert!(text.contains("Edit file?") && text.contains("-b\n+c") && text.contains("+1 −1"));
 }
+
+#[test]
+fn bash_permission_shows_the_effective_deadline_including_no_timeout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    for (args, label) in [
+        (json!({"command":"ctest"}), "no timeout"),
+        (json!({"command":"ctest","timeout":3600}), "3600s limit"),
+    ] {
+        let preview = ws.preview("bash", &args)?;
+        let text = describe("bash", &preview, ws.root());
+        assert!(text.contains(label), "{text}");
+    }
+    Ok(())
+}

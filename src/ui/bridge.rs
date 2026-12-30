@@ -122,8 +122,13 @@ fn describe(name: &str, preview: &tools::Preview, root: &std::path::Path) -> Str
             command,
             timeout,
         } => format!(
-            "Run Bash {}?  ·  {timeout}s limit\n{}\n\n$ {}",
+            "Run Bash {}?  ·  {}\n{}\n\n$ {}",
             if *sandboxed { "in sandbox" } else { "on host" },
+            if *timeout == 0 {
+                "no timeout".into()
+            } else {
+                format!("{timeout}s limit")
+            },
             clean(&cwd.display().to_string()),
             clean(command)
         ),

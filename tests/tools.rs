@@ -363,7 +363,7 @@ c++ test.cpp -o test
 }
 
 #[tokio::test]
-async fn bash_timeouts_are_visible_bounded_and_shared_by_workers() {
+async fn bash_deadlines_are_opt_in_and_explicit_caps_are_shared_by_workers() {
     use rupi::tools::Preview;
     let dir = tempfile::tempdir().unwrap();
     let lead = Workspace::new(dir.path()).unwrap();
@@ -372,23 +372,26 @@ async fn bash_timeouts_are_visible_bounded_and_shared_by_workers() {
         Preview::Shell { timeout, .. } => timeout,
         _ => unreachable!(),
     };
-    assert_eq!(seconds(json!({"command":"make"})), 120);
-    assert_eq!(seconds(json!({"command":"make","timeout":99999})), 600);
+    assert_eq!(seconds(json!({"command":"make"})), 0);
+    assert_eq!(seconds(json!({"command":"ctest","timeout":null})), 0);
+    assert_eq!(seconds(json!({"command":"ctest","timeout":3600})), 3600);
+    assert_eq!(seconds(json!({"command":"make","timeout":99999})), 86_400);
     assert_eq!(seconds(json!({"command":"make","timeout":1.2})), 2);
-    assert_eq!(seconds(json!({"command":"make","timeout":0})), 120);
+    assert_eq!(seconds(json!({"command":"make","timeout":0})), 0);
     assert!(
         worker
             .preview("bash", &json!({"command":"make","timeout":-1}))
             .is_err()
     );
     lead.set_bash_timeout(Some(3)).unwrap();
+    assert_eq!(seconds(json!({"command":"make","timeout":0})), 3);
     assert_eq!(seconds(json!({"command":"make","timeout":30})), 3);
     assert_eq!(seconds(json!({"command":"make","timeout":1})), 1);
     assert!(lead.set_bash_timeout(Some(86401)).is_err());
     assert!(lead.set_bash_timeout(Some(0)).is_err());
     assert_eq!(seconds(json!({"command":"make"})), 3);
     lead.set_bash_timeout(None).unwrap();
-    assert_eq!(worker.bash_limits(), (120, 600));
+    assert_eq!(worker.bash_limits(), (0, 86_400));
 }
 
 #[tokio::test]

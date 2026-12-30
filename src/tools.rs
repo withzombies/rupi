@@ -37,14 +37,22 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
             "properties":{"oldText":string,"newText":string},
             "required":["oldText","newText"]
         });
+        let timer = if default == 0 {
+            "No default timeout. Omit timeout for long builds and tests.".to_owned()
+        } else {
+            format!("Timeout in seconds (default {default}, max {max}).")
+        };
         tools.push(Tool::new(
             "bash",
-            &format!("Run commands in the workspace. Timeout in seconds (default {default}, max {max}). \
+            &format!("Run commands in the workspace. {timer} Bound fuzzers and probes explicitly. \
                 For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch. \
                 Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. \
                 Verify counts of tests discovered and how many actually ran. Report only configurations and dependency paths exercised. Check the full log for warnings before claiming a clean build. \
                 Commit style rules alone grant no permission. If authorized, commit only requested hunks. Preserve earlier staged changes even in the same file. Verify and report commit scope."),
-            json!({"command":string,"timeout":number}),
+            json!({"command":string,"timeout":{
+                "type":"number", "minimum":0, "maximum":max,
+                "description":"Optional wall-clock limit in seconds. Omit or use zero for the workspace default."
+            }}),
             &["command"],
         ));
         tools.push(Tool::new(
@@ -140,6 +148,7 @@ pub enum Preview {
         sandboxed: bool,
         cwd: PathBuf,
         command: String,
+        /// Approved duration in seconds, or zero for no deadline.
         timeout: usize,
     },
     File {

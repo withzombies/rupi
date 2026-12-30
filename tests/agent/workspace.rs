@@ -313,3 +313,35 @@ async fn only_valid_search_requests_reach_the_configured_provider() -> Result<()
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn bash_describes_the_effective_timer_and_tells_workers_to_omit_it_for_long_tests()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    for limit in [None, Some(42)] {
+        a.workspace.set_bash_timeout(limit)?;
+        a.model = respond(move |r| {
+            let bash = r.tools.iter().find(|t| t.name == "bash").unwrap();
+            let description = bash.description.to_lowercase();
+            let timer = &bash.schema["properties"]["timeout"];
+            assert_eq!(timer["maximum"], limit.unwrap_or(86_400));
+            match limit {
+                None => {
+                    assert!(description.contains("no default timeout"), "{description}");
+                    assert!(description.contains("omit timeout") && description.contains("tests"));
+                }
+                Some(42) => {
+                    assert!(
+                        description.contains("42") && !description.contains("no default timeout")
+                    );
+                }
+                _ => unreachable!(),
+            }
+            Ok(say("checked"))
+        });
+        a.run(&mut Session::default(), "check", Mode::Chat).await?;
+    }
+    Ok(())
+}

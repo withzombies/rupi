@@ -123,3 +123,59 @@ async fn command_exit_collects_buffered_output_without_waiting_for_other_writers
     );
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unlimited_shell_can_outlive_a_day_and_still_accept_a_live_deadline() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut ws = Workspace::new(root.path())?;
+    ws.set_shell_sandbox(false);
+    let (control, run) = ws.prepare_bash("sleep 30")?;
+    tokio::pin!(run);
+    for _ in 0..2 {
+        tokio::select! {
+            biased;
+            result = &mut run => panic!("long test ended with {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        tokio::time::advance(Duration::from_secs(86_401)).await;
+    }
+    assert!(control.active());
+    assert_eq!(
+        control.remaining(),
+        Duration::MAX,
+        "a default deadline expired"
+    );
+    control.set_remaining(7)?;
+    assert_eq!(control.remaining_seconds(), 7);
+    tokio::time::advance(Duration::from_secs(8)).await;
+    let result = run.await.unwrap_err();
+    assert!(result.to_string().contains("timed out"), "{result}");
+    assert!(!control.active());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_test_can_complete_successfully_after_the_old_ceiling() -> Result<()> {
+    use tokio::time::{sleep, timeout};
+    let root = tempfile::tempdir()?;
+    let mut ws = Workspace::new(root.path())?;
+    ws.set_shell_sandbox(false);
+    let (handle, run) =
+        ws.prepare_bash("printf ready; while [ ! -e release ]; do sleep 0.01; done; printf done")?;
+    let task = tokio::spawn(run);
+    timeout(Duration::from_secs(4), async {
+        while handle.recent() != "ready" {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    std::fs::write(root.path().join("release"), "")?;
+    let output = timeout(Duration::from_secs(4), task).await???;
+    assert_eq!(output, "readydone");
+    assert_eq!(handle.remaining(), Duration::ZERO);
+    Ok(())
+}

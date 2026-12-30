@@ -85,7 +85,7 @@ struct Cli {
     /// Ask interactively by default, read-only in print mode
     #[arg(long)]
     access: Option<Access>,
-    /// Set default and maximum bash duration, in seconds (normally 120 and 600)
+    /// Set default and maximum Bash duration in seconds (normally no timeout)
     #[arg(long, value_name="SECONDS",value_parser=clap::value_parser!(u64).range(1..=86400))]
     bash_timeout: Option<u64>,
     /// Grant another writable directory inside the sandbox (repeatable)
@@ -332,11 +332,10 @@ async fn run(mut cli: Cli, outcomes: OutcomeLog) -> Result<()> {
     if cli.sandbox_check {
         let ws = cli.workspace()?;
         println!(
-            "Sandbox · {} · {} · bash {}s default / {}s max",
+            "Sandbox · {} · {} · bash {}",
             std::env::consts::OS,
             ws.network_scope(),
-            ws.bash_limits().0,
-            ws.bash_limits().1
+            ws.bash_timeout_label()
         );
         // Use a fresh HOME for everything including the compiler probes.
         let script = r#"set -e

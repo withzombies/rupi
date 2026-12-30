@@ -10,10 +10,14 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, sync::watch, time::Instant};
 
-pub(super) const DEFAULT_LIMITS: (u64, u64) = (120, 600);
+const MAX_SECONDS: u64 = 86_400;
+pub(super) const DEFAULT_LIMITS: (u64, u64) = (0, MAX_SECONDS);
 
 fn validate(seconds: u64) -> Result<()> {
-    ensure!((1..=86400).contains(&seconds), "expected 1–86400 seconds");
+    ensure!(
+        (1..=MAX_SECONDS).contains(&seconds),
+        "expected 1–{MAX_SECONDS} seconds"
+    );
     Ok(())
 }
 
@@ -55,7 +59,7 @@ impl Workspace {
     }
 
     /// Set the default and maximum duration in seconds for future commands,
-    /// including in existing clones. None restores 120s default and 600s max.
+    /// including in existing clones. None removes the default deadline.
     pub fn set_bash_timeout(&self, seconds: Option<u64>) -> Result<()> {
         if let Some(value) = seconds {
             validate(value)?;
@@ -65,11 +69,20 @@ impl Workspace {
         Ok(())
     }
 
-    /// (default, maximum) seconds a model can request.
+    /// (default, maximum) seconds. A zero default runs without a deadline.
+    /// The maximum applies only to an explicitly requested timer.
     pub fn bash_limits(&self) -> (u64, u64) {
         match self.timeout.load(Ordering::Relaxed) {
             0 => DEFAULT_LIMITS,
             n => (n, n),
+        }
+    }
+
+    /// Describe the policy applied to newly launched commands.
+    pub fn bash_timeout_label(&self) -> String {
+        match self.bash_limits() {
+            (0, _) => "no timeout".into(),
+            (default, max) => format!("{default}s default · {max}s max"),
         }
     }
 
@@ -116,26 +129,51 @@ impl Workspace {
     }
 }
 
+/// Cancellation is terminal. An untimed command still accepts live changes.
+#[derive(Clone, Copy)]
+enum Timer {
+    Unlimited,
+    Until(Instant),
+    Cancelled,
+}
+
+impl Timer {
+    async fn stopped(self) -> &'static str {
+        match self {
+            Self::Unlimited => std::future::pending().await,
+            Self::Cancelled => "stopped by user",
+            Self::Until(until) => {
+                tokio::time::sleep_until(until).await;
+                "timed out"
+            }
+        }
+    }
+}
+
 /// Live handle for one running command. A handle never keeps a process alive.
 /// Dropping the agent's run future also stops the command's process group.
 #[derive(Clone)]
 pub struct ShellControl {
     started: Instant,
-    deadline: watch::Sender<Option<Instant>>,
+    deadline: watch::Sender<Timer>,
     output: Arc<Mutex<Output>>,
 }
 /// The owner keeps the receiver from submission through process teardown.
 /// This lets callers adjust or cancel even before the first poll.
 pub(super) struct Supervision {
     pub control: ShellControl,
-    changes: watch::Receiver<Option<Instant>>,
+    changes: watch::Receiver<Timer>,
 }
 impl Supervision {
     pub fn new(seconds: usize) -> Result<Self> {
-        validate(seconds as u64)?;
         let started = Instant::now();
-        let (deadline, changes) =
-            watch::channel(Some(started + Duration::from_secs(seconds as u64)));
+        let timer = if seconds == 0 {
+            Timer::Unlimited
+        } else {
+            validate(seconds as u64)?;
+            Timer::Until(started + Duration::from_secs(seconds as u64))
+        };
+        let (deadline, changes) = watch::channel(timer);
         let control = ShellControl {
             started,
             deadline,
@@ -150,7 +188,7 @@ impl ShellControl {
         self.output.lock().unwrap().capture = log;
     }
     pub fn active(&self) -> bool {
-        !self.deadline.is_closed() && self.deadline.borrow().is_some()
+        !self.deadline.is_closed() && !matches!(*self.deadline.borrow(), Timer::Cancelled)
     }
     /// Resolve when the command is no longer being supervised, including if
     /// the enclosing turn was dropped. Useful for progress reporters.
@@ -160,19 +198,33 @@ impl ShellControl {
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
-    pub fn remaining(&self) -> Duration {
+    /// Time until this command stops, or None while it has no deadline.
+    pub fn time_left(&self) -> Option<Duration> {
         if self.deadline.is_closed() {
-            return Duration::ZERO;
+            return Some(Duration::ZERO);
         }
-        self.deadline
-            .borrow()
-            .map(|d| d.saturating_duration_since(Instant::now()))
-            .unwrap_or_default()
+        match *self.deadline.borrow() {
+            Timer::Unlimited => None,
+            Timer::Until(until) => Some(until.saturating_duration_since(Instant::now())),
+            Timer::Cancelled => Some(Duration::ZERO),
+        }
     }
-    /// Whole seconds for countdowns. A positive fraction still has time left.
+    /// Sort upcoming deadlines first. Untimed commands return Duration::MAX.
+    pub fn remaining(&self) -> Duration {
+        self.time_left().unwrap_or(Duration::MAX)
+    }
+    /// Round partial seconds up. Untimed commands return u64::MAX.
     pub fn remaining_seconds(&self) -> u64 {
         let left = self.remaining();
-        left.as_secs() + u64::from(left.subsec_nanos() != 0)
+        left.as_secs()
+            .saturating_add(u64::from(left.subsec_nanos() != 0))
+    }
+    /// Human-readable live timer shared by job reports, the TUI and print mode.
+    pub fn countdown(&self) -> String {
+        match self.remaining_seconds() {
+            u64::MAX => "no timeout".into(),
+            seconds => format!("{seconds}s left"),
+        }
     }
     /// Last 2048 bytes of combined stdout/stderr, possibly starting mid-line.
     /// Treat as untrusted text and strip control characters before display.
@@ -183,19 +235,24 @@ impl ShellControl {
     pub fn set_remaining(&self, seconds: u64) -> Result<()> {
         validate(seconds)?;
         ensure!(
-            self.change(Some(Instant::now() + Duration::from_secs(seconds))),
+            self.change(Timer::Until(Instant::now() + Duration::from_secs(seconds))),
             "command has already stopped"
         );
         Ok(())
     }
+    /// Remove the timer from this command without stopping it.
+    pub fn clear_timeout(&self) -> Result<()> {
+        ensure!(self.change(Timer::Unlimited), "command has already stopped");
+        Ok(())
+    }
     /// Stop this command only. The agent receives the partial output.
     pub fn cancel(&self) -> bool {
-        self.change(None)
+        self.change(Timer::Cancelled)
     }
-    fn change(&self, next: Option<Instant>) -> bool {
+    fn change(&self, next: Timer) -> bool {
         !self.deadline.is_closed()
             && self.deadline.send_if_modified(|current| {
-                if current.is_none() {
+                if matches!(current, Timer::Cancelled) {
                     return false;
                 }
                 *current = next;
@@ -266,8 +323,11 @@ impl Supervision {
             control,
             mut changes,
         } = self;
-        let until = (*changes.borrow()).context("stopped by user before launch")?;
-        ensure!(until > Instant::now(), "timed out before launch");
+        match *changes.borrow() {
+            Timer::Cancelled => bail!("stopped by user before launch"),
+            Timer::Until(until) if until <= Instant::now() => bail!("timed out before launch"),
+            _ => (),
+        }
         let mut child = launcher
             .process_group(0)
             .kill_on_drop(true)
@@ -301,13 +361,11 @@ impl Supervision {
             };
             tokio::pin!(complete);
             loop {
-                let Some(until) = *changes.borrow_and_update() else {
-                    break Err("stopped by user");
-                };
+                let timer = *changes.borrow_and_update();
                 tokio::select! {
                     biased;
                     _ = changes.changed() => continue,
-                    _ = tokio::time::sleep_until(until) => break Err("timed out"),
+                    reason = timer.stopped() => break Err(reason),
                     status = &mut complete => break Ok(status?),
                 }
             }

@@ -161,7 +161,7 @@ async fn shell_progress_follows_live_deadline_changes_and_stops_on_drop() -> Res
     assert_eq!(
         lines,
         [
-            "  · lead bash 10s · 110s left  ",
+            "  · lead bash 10s · no timeout  ",
             "  · lead bash 20s · 13s left  "
         ]
     );

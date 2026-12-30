@@ -67,9 +67,9 @@ impl Job {
         } else if self.control.active() {
             let c = &self.control;
             let mut text = format!(
-                "running · {}s elapsed · {}s left",
+                "running · {}s elapsed · {}",
                 c.elapsed().as_secs(),
-                c.remaining_seconds()
+                c.countdown()
             );
             if full {
                 text.push('\n');

@@ -124,7 +124,7 @@ impl Ui {
         }
         match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
             [] => (),
-            ["default"] => self.settings.workspace.set_bash_timeout(None)?,
+            ["default" | "off"] => self.settings.workspace.set_bash_timeout(None)?,
             [s] => self.settings.workspace.set_bash_timeout(Some(
                 s.parse()
                     .context("Use /timeout SECONDS or /timeout NAME SECONDS")?,
@@ -135,16 +135,24 @@ impl Ui {
                 } else {
                     self.shell_for(name)?.1.clone()
                 };
-                let seconds = s.parse().context("Use /timeout NAME SECONDS")?;
-                shell.set_remaining(seconds)?;
-                return Ok(format!("{name} · {seconds}s left"));
+                if *s == "off" {
+                    shell.clear_timeout()?;
+                } else {
+                    shell.set_remaining(
+                        s.parse()
+                            .context("Use /timeout NAME SECONDS or /timeout NAME off")?,
+                    )?;
+                }
+                return Ok(format!("{name} · {}", shell.countdown()));
             }
-            _ => bail!("Use /timeout [NAME] SECONDS or /timeout default"),
+            _ => bail!("Use /timeout [NAME] SECONDS|off or /timeout default"),
         }
-        let (default, max) = self.settings.workspace.bash_limits();
-        let mut info = format!("New commands · {default}s default · {max}s max");
+        let mut info = format!(
+            "New commands · {}",
+            self.settings.workspace.bash_timeout_label()
+        );
         for (name, shell) in self.shells() {
-            info.push_str(&format!(" · {name} {}s left", shell.remaining_seconds()));
+            info.push_str(&format!(" · {name} {}", shell.countdown()));
         }
         Ok(info)
     }

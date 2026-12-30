@@ -110,9 +110,9 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
         Activity::Shell(name, shell) => {
             text.push(
                 format!(
-                    "bash {}s · {}s left ",
+                    "bash {}s · {} ",
                     shell.elapsed().as_secs(),
-                    shell.remaining_seconds()
+                    shell.countdown()
                 )
                 .bold(),
             );

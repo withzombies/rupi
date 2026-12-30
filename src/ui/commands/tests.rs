@@ -286,7 +286,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
     );
     assert_eq!(ui.shells().count(), 0);
     ui.live_submit("/timeout default");
-    assert_eq!(ui.settings.workspace.bash_limits(), (120, 600));
+    assert_eq!(ui.settings.workspace.bash_limits(), (0, 86_400));
     ui.cancel();
 }
 
@@ -511,5 +511,62 @@ async fn failed_command_arguments_remain_editable_without_replacing_another_draf
     ui.edit = editor("unfinished work");
     assert!(!ui.submit("/resume missing"));
     assert_eq!(ui.edit.lines(), ["unfinished work"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_worker_timer_is_optional_visible_and_removable_without_cancelling() -> Result<()> {
+    let (_root, mut ui, _script) = testing::project()?;
+    testing::mark_busy(&mut ui, Mode::Goal);
+    let (control, _run) = ui.settings.workspace.prepare_bash("never launched")?;
+    ui.update("final-review".into(), Update::Shell(control.clone()));
+    let frame = testing::render(&mut ui, 84, 6);
+    assert!(
+        frame.contains("no timeout") && frame.contains("final-review"),
+        "{frame}"
+    );
+    ui.live_submit("/timeout");
+    assert!(ui.hint.contains("New commands · no timeout"), "{}", ui.hint);
+    assert!(ui.hint.contains("final-review no timeout"));
+    ui.live_submit("/timeout final-review 3600");
+    assert!(control.remaining_seconds() > 3500);
+    ui.open(Panel::Agents);
+    let timed = testing::render(&mut ui, 120, 20);
+    assert!(
+        timed.contains("s left") && timed.contains("/kill final-review"),
+        "{timed}"
+    );
+    ui.live_submit("/timeout final-review off");
+    let unbounded = testing::render(&mut ui, 120, 20);
+    assert!(
+        unbounded.contains("no timeout") && !unbounded.contains("s left"),
+        "{unbounded}"
+    );
+    assert!(control.active());
+    ui.live_submit("/kill final-review");
+    assert!(!control.active());
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_timer_changes_are_independent_of_the_default_for_future_shells() -> Result<()> {
+    let (_root, mut ui, _) = testing::project()?;
+    ui.submit("/bg echo queued");
+    assert!(ui.session.jobs.status("#1")?.contains("no timeout"));
+    ui.submit("/timeout 15");
+    assert!(ui.session.jobs.status("#1")?.contains("no timeout"));
+    ui.submit("/bg echo next");
+    assert!(ui.session.jobs.status("#2")?.contains("15s left"));
+    ui.submit("/timeout #1 7200");
+    assert!(ui.session.jobs.status("#1")?.contains("7200s left"));
+    ui.submit("/timeout #1 off");
+    assert!(ui.session.jobs.status("#1")?.contains("no timeout"));
+    ui.submit("/timeout default");
+    assert!(ui.hint.contains("no timeout"));
+    assert!(ui.session.jobs.status("#2")?.contains("15s left"));
+    for id in ["#1", "#2"] {
+        ui.session.jobs.stop(id)?;
+    }
     Ok(())
 }

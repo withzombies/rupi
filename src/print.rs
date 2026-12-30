@@ -148,9 +148,9 @@ async fn watch_shell(who: String, shell: tools::ShellControl, mut emit: impl FnM
         if shell.active() {
             let latest = activity::latest(&shell.recent(), 120).unwrap_or_default();
             emit(format!(
-                "  · {who} bash {}s · {}s left  {latest}",
+                "  · {who} bash {}s · {}  {latest}",
                 shell.elapsed().as_secs(),
-                shell.remaining_seconds()
+                shell.countdown()
             ));
         }
     }

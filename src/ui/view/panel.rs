@@ -300,8 +300,8 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
                 if let Some(shell) = m.shell() {
                     lines.push(
                         Line::from(format!(
-                            "{}s left · /kill {name} · /timeout {name} N",
-                            shell.remaining_seconds()
+                            "{} · /kill {name} · /timeout {name} N",
+                            shell.countdown()
                         ))
                         .fg(GOLD),
                     );
