@@ -47,11 +47,13 @@ impl Agent {
             role,
             format!("Workspace: {}", self.workspace.root().display()),
         ];
-        if self.workspace.roots().len() > 1 {
-            lines.push(format!(
-                "Extra directories: {:?}",
-                &self.workspace.roots()[1..]
-            ));
+        for path in &self.workspace.roots()[1..] {
+            let access = if self.workspace.is_read_only(path) {
+                "read-only"
+            } else {
+                "writable"
+            };
+            lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
             lines.push("Inspect with read, grep, find and ls. Start early. Always create files with write and change them with edit.".into());
@@ -59,7 +61,7 @@ impl Agent {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("bash") {
-            lines.push("Use bash for builds and checks (offline). For temporary tests use write with $TMPDIR/name and run them there.".into());
+            lines.push(format!("Use bash for builds and checks ({}). Create temporary tests with write at $TMPDIR/name and run them there.",self.workspace.network_scope()));
         }
         if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());

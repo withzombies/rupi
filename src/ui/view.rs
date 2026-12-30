@@ -446,7 +446,10 @@ const HELP: &[(&str, &str)] = &[
         "/auto /yolo",
         "Approve file edits / also allow sandboxed Bash",
     ),
-    ("/sandbox", "Show grants · add PATH or reset extra grants"),
+    (
+        "/sandbox",
+        "Show grants · add, read, toolchain, loopback, reset",
+    ),
     ("/model /models", "Pick an HTTP model / refresh discovery"),
     (
         "/limits /tokens N",
@@ -512,7 +515,7 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
         ),
         Panel::Board => ("Swarm board", "PgUp PgDn scroll   Tab tasks"),
         Panel::Todos => ("Tasks", "PgUp PgDn scroll   Tab agents"),
-        Panel::Sandbox => ("Sandbox", "/sandbox add PATH    /sandbox reset"),
+        Panel::Sandbox => ("Sandbox", " /sandbox reset · q back"),
         Panel::Sessions => ("Sessions", "j/k select   Enter resume   q back"),
         Panel::History => ("History", "Ctrl-R next   ↑ ↓ select   Enter restore"),
         Panel::Models => ("Models", "↑ ↓ select   Enter switch and clear conversation"),
@@ -672,20 +675,36 @@ fn panel(f: &mut Frame, ui: &mut Ui) {
             )
         }
         Panel::Sandbox => {
-            let mut lines = vec!["  Workspace and writable grants".fg(MINT).bold().into()];
-            lines.extend(
-                ui.settings
-                    .workspace
-                    .roots()
-                    .iter()
-                    .map(|p| Line::from(format!("  {}", clean(&p.display().to_string())))),
-            );
-            lines.push(
-                Line::from(
-                    "  Sandbox stays active in YOLO. Bash has no network and a temporary HOME.",
-                )
-                .fg(MUTED),
-            );
+            let ws = &ui.settings.workspace;
+            let mut lines = vec![
+                Line::from(format!("  Bash · {} · temporary HOME", ws.network_scope()))
+                    .fg(MINT)
+                    .bold(),
+            ];
+            for path in ws.roots() {
+                let kind = if ws.toolchains().contains(path) {
+                    "toolchain (read only)"
+                } else if ws.is_read_only(path) {
+                    "read only"
+                } else {
+                    "writable"
+                };
+                lines.push(Line::from(format!(
+                    "  {kind} · {}",
+                    clean(&path.display().to_string())
+                )));
+            }
+            lines.push(Line::from("  The sandbox stays active in YOLO.").fg(MUTED));
+            lines.push(Line::from("  /sandbox add DIR · read DIR · toolchain DIR").fg(MUTED));
+            if cfg!(target_os = "macos") {
+                lines.push(
+                    Line::from(
+                        "  /sandbox loopback on|off grants access to host localhost services.",
+                    )
+                    .fg(GOLD),
+                );
+            }
+            lines.push(Line::from("  /sandbox reset removes extra grants.").fg(MUTED));
             detail(f, body, lines, &mut ui.scroll)
         }
         Panel::Agents => {

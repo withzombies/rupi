@@ -75,6 +75,18 @@ struct Cli {
     /// Grant another writable directory inside the sandbox (repeatable)
     #[arg(long)]
     add_dir: Vec<PathBuf>,
+    /// Grant another read-only directory (repeatable)
+    #[arg(long, value_name = "DIR")]
+    read_dir: Vec<PathBuf>,
+    /// Trust a read-only SDK tree and put its bin on the shell PATH (repeatable)
+    #[arg(long, value_name = "DIR")]
+    toolchain: Vec<PathBuf>,
+    /// Allow host loopback services on macOS. Linux stays in a private namespace
+    #[arg(long)]
+    allow_loopback: bool,
+    /// Check the local shell and compilers without contacting a model
+    #[arg(long, conflicts_with_all=["models","sessions","show_session","resume","latest","print","prompt","mode"])]
+    sandbox_check: bool,
     /// Confirm image support if the server omits capability metadata
     #[arg(long)]
     vision: bool,
@@ -134,6 +146,21 @@ impl Cli {
         } else {
             Mode::Chat
         }
+    }
+    fn workspace(&self) -> Result<Workspace> {
+        let mut workspace = Workspace::new(env::current_dir()?)?;
+        workspace.set_bash_timeout(self.bash_timeout)?;
+        workspace.allow_loopback(self.allow_loopback);
+        for path in &self.add_dir {
+            workspace.grant(path)?
+        }
+        for path in &self.read_dir {
+            workspace.grant_read(path)?
+        }
+        for path in &self.toolchain {
+            workspace.grant_toolchain(path)?
+        }
+        Ok(workspace)
     }
     fn config(&self) -> Result<Config> {
         let mut c = if !self.endpoint.is_empty() {
@@ -313,6 +340,40 @@ async fn main() -> Result<()> {
         cli.max_steps > 0 && cli.workers > 0,
         "worker and step limits must be positive"
     );
+    if cli.sandbox_check {
+        let ws = cli.workspace()?;
+        println!(
+            "Sandbox · {} · {} · bash {}s default / {}s max",
+            std::env::consts::OS,
+            ws.network_scope(),
+            ws.bash_limits().0,
+            ws.bash_limits().1
+        );
+        // Use a fresh HOME for everything including the compiler probes.
+        let script = r#"set -e
+cd "$HOME"
+echo "bash $BASH_VERSION · scratch writable"
+for tool in git cmake c++ python3 node rustc cargo; do
+    printf '%-10s' "$tool"
+    command -v "$tool" || echo 'unavailable'
+done
+if command -v git >/dev/null; then git --version; fi
+if command -v c++ >/dev/null; then
+    printf '#include <iostream>\nint main() { std::cout << "C++ compile and run OK" << std::endl; }\n' > check.cpp
+    c++ check.cpp -o check
+    ./check
+fi
+if command -v rustc >/dev/null; then
+    printf 'fn main() { println!("Rust compile and run OK"); }\n' > check.rs
+    rustc check.rs -o rust-check
+    ./rust-check
+fi"#;
+        let output = ws
+            .execute("bash", &serde_json::json!({"command":script}))
+            .await?;
+        print!("{}", clean(&output));
+        return Ok(());
+    }
     let interactive =
         cli.print.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
     let resume = cli.resume.as_deref().or(cli.latest.then_some("latest"));
@@ -467,13 +528,8 @@ async fn main() -> Result<()> {
         io::stdin().read_to_string(&mut first)?;
         ensure!(!first.trim().is_empty(), "missing prompt")
     }
-    let mut workspace = Workspace::new(env::current_dir()?)?;
-    workspace.set_bash_timeout(cli.bash_timeout)?;
-    for path in &cli.add_dir {
-        workspace.grant(path)?
-    }
     let settings = Settings {
-        workspace,
+        workspace: cli.workspace()?,
         access,
         workers: cli.workers,
         max_steps: cli.max_steps,

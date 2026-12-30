@@ -1,5 +1,6 @@
 //! Shell policies are independent of the permission prompt. Never fall back
 //! to a bare shell when the platform launcher fails.
+use crate::tools::Workspace;
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -20,35 +21,37 @@ fi
     format!("exec 2>&1\n{SETUP}{command}")
 }
 
-pub(crate) fn shell(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
-    for path in grants {
+pub(crate) fn shell(workspace: &Workspace, scratch: &Path) -> Result<Command> {
+    for path in workspace.roots() {
         ensure!(
             path.canonicalize()? == *path && path.parent().is_some(),
             "workspace root moved or too broad"
         );
     }
-    let mut cmd = platform(grants, scratch)?;
+    let mut cmd = platform(workspace, scratch)?;
+    let defaults =
+        std::env::split_paths("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+    let tool_bins = workspace.toolchains().iter().map(|p| p.join("bin"));
     cmd.env_clear()
-        .env(
-            "PATH",
-            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-        )
+        .env("PATH", std::env::join_paths(tool_bins.chain(defaults))?)
         .env("LANG", "en_US.UTF-8")
         .env("TMPDIR", scratch)
         .env("HOME", scratch)
-        .current_dir(&grants[0])
+        .current_dir(workspace.root())
         .args(["--noprofile", "--norc", "-c"]);
     Ok(cmd)
 }
 
 #[cfg(target_os = "macos")]
-fn platform(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
+fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
     // Paths are parameters, never interpolated into the Seatbelt language.
     let mut profile = String::from(
         r#"(version 1)
 (deny default)
 (allow process-exec process-fork file-map-executable)
-(allow signal (target self))
+; Let test runners stop children of this invocation. Each shell has
+; its own sandbox, even for two commands in the same workspace.
+(allow signal (target self) (target same-sandbox))
 (allow sysctl-read)
 (allow file-read-metadata)
 (allow file-read* (literal "/"))
@@ -67,8 +70,18 @@ fn platform(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
 (allow file-write* (literal "/dev/null"))
 "#,
     );
+    if workspace.loopback() {
+        profile.push_str(
+            r#"
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+"#,
+        );
+    }
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    for (i, path) in grants
+    for (i, path) in workspace
+        .roots()
         .iter()
         .map(PathBuf::as_path)
         .chain([scratch])
@@ -77,16 +90,19 @@ fn platform(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
         let mut arg = std::ffi::OsString::from(format!("ROOT{i}="));
         arg.push(path);
         cmd.arg("-D").arg(arg);
-        profile.push_str(&format!(
-            "(allow file-read* file-write* (subpath (param \"ROOT{i}\")))\n"
-        ));
+        let access = if workspace.is_read_only(path) {
+            "file-read*"
+        } else {
+            "file-read* file-write*"
+        };
+        profile.push_str(&format!("(allow {access} (subpath (param \"ROOT{i}\")))\n"));
     }
     cmd.arg("-p").arg(profile).arg("/bin/bash");
     Ok(cmd)
 }
 
 #[cfg(target_os = "linux")]
-fn platform(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
+fn platform(workspace: &Workspace, scratch: &Path) -> Result<Command> {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.args([
         "--die-with-parent",
@@ -112,13 +128,25 @@ fn platform(grants: &[PathBuf], scratch: &Path) -> Result<Command> {
     ] {
         cmd.args(["--ro-bind-try", path, path]);
     }
-    for path in grants.iter().map(PathBuf::as_path).chain([scratch]) {
-        cmd.arg("--bind").arg(path).arg(path);
+    for path in workspace
+        .roots()
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([scratch])
+    {
+        let bind = if workspace.is_read_only(path) {
+            "--ro-bind"
+        } else {
+            "--bind"
+        };
+        cmd.arg(bind).arg(path).arg(path);
     }
-    cmd.arg("--chdir").arg(&grants[0]).args(["--", "/bin/bash"]);
+    cmd.arg("--chdir")
+        .arg(workspace.root())
+        .args(["--", "/bin/bash"]);
     Ok(cmd)
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn platform(_: &[PathBuf], _: &Path) -> Result<Command> {
+fn platform(_: &Workspace, _: &Path) -> Result<Command> {
     anyhow::bail!("no supported shell sandbox on this platform")
 }

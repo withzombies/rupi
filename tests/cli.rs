@@ -34,3 +34,24 @@ fn session_arguments_reject_conflicts_before_discovery() {
         );
     }
 }
+
+#[test]
+fn sandbox_check_does_not_require_inference_or_load_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(tmp.path())
+        .args(["--base-url", "not-a-url", "--sandbox-check"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        report.contains("Sandbox") && report.contains("bash") && report.contains("git"),
+        "{report}"
+    );
+    assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
+}

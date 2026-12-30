@@ -107,6 +107,9 @@ pub enum Preview {
 pub struct Workspace {
     roots: Vec<PathBuf>,
     dirs: Vec<Arc<Dir>>,
+    read_only: Vec<PathBuf>,
+    toolchains: Vec<PathBuf>,
+    loopback: bool,
     scratch: Option<Arc<tempfile::TempDir>>,
     timeout: Arc<AtomicU64>,
     mutations: Arc<std::sync::Mutex<()>>,
@@ -116,6 +119,9 @@ impl Workspace {
         let mut ws = Self {
             roots: vec![],
             dirs: vec![],
+            read_only: vec![],
+            toolchains: vec![],
+            loopback: false,
             scratch: None,
             timeout: Default::default(),
             mutations: Default::default(),
@@ -125,17 +131,80 @@ impl Workspace {
     }
     /// Explicitly grant a directory to file tools and future sandboxed shells.
     pub fn grant(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        self.grant_dir(path.as_ref(), false)
+    }
+    /// Grant read access for project dependencies without making them writable.
+    pub fn grant_read(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        self.grant_dir(path.as_ref(), true)
+    }
+    /// Explicitly trust a read-only SDK tree and put its bin directory on PATH.
+    pub fn grant_toolchain(&mut self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().canonicalize()?;
+        let bin = path.join("bin");
+        ensure!(
+            bin.is_dir() && bin.canonicalize()?.starts_with(&path),
+            "expected a toolchain containing bin/"
+        );
+        std::env::join_paths([&bin])?;
+        self.grant_read(&path)?;
+        if !self.toolchains.contains(&path) {
+            self.toolchains.push(path);
+        }
+        Ok(())
+    }
+    fn grant_dir(&mut self, path: &Path, read_only: bool) -> Result<()> {
+        let path = path.canonicalize()?;
         ensure!(
             path.parent().is_some() && path.is_dir(),
             "expected a directory other than /"
         );
+        // A writable parent would undo a read-only grant on macOS, and
+        // overlapping bind mounts have order-dependent semantics on Linux.
+        for root in &self.roots {
+            if path.starts_with(root) || root.starts_with(&path) {
+                ensure!(
+                    self.is_read_only(root) == read_only,
+                    "writable and read-only directory grants cannot overlap"
+                );
+            }
+        }
         if !self.roots.contains(&path) {
             let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+            if read_only {
+                self.read_only.push(path.clone());
+            }
             self.roots.push(path);
             self.dirs.push(Arc::new(dir));
         }
         Ok(())
+    }
+    pub fn is_read_only(&self, path: &Path) -> bool {
+        self.read_only.iter().any(|dir| path.starts_with(dir))
+    }
+    fn require_writable(&self, path: &Path) -> Result<()> {
+        ensure!(!self.is_read_only(path), "read-only directory grant");
+        Ok(())
+    }
+    pub fn toolchains(&self) -> &[PathBuf] {
+        &self.toolchains
+    }
+    /// On macOS, grant future shells access to host loopback services.
+    /// Linux always uses a private network namespace per command.
+    pub fn allow_loopback(&mut self, enabled: bool) {
+        self.loopback = enabled;
+    }
+    pub fn loopback(&self) -> bool {
+        self.loopback
+    }
+    /// Network scope for commands only. The inference client runs separately.
+    pub fn network_scope(&self) -> &'static str {
+        if cfg!(target_os = "linux") {
+            "private loopback within one command"
+        } else if self.loopback {
+            "host loopback only"
+        } else {
+            "offline"
+        }
     }
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
@@ -192,6 +261,9 @@ impl Workspace {
     pub fn reset_grants(&mut self) {
         self.roots.truncate(1);
         self.dirs.truncate(1);
+        self.read_only.clear();
+        self.toolchains.clear();
+        self.loopback = false;
         self.scratch = None
     }
     fn locate(&self, path: &Path) -> Result<(&Dir, PathBuf)> {
@@ -259,6 +331,7 @@ impl Workspace {
             });
         }
         let path = self.resolve(field(a, "path")?)?;
+        self.require_writable(&path)?;
         let (dir, rel) = self.locate(&path)?;
         let before = match dir.metadata(&rel) {
             Ok(_) => Some(read_text(dir, &rel)?),
@@ -314,6 +387,9 @@ impl Workspace {
                 field(a, "path")?
             },
         )?;
+        if matches!(name, "write" | "edit") {
+            self.require_writable(&path)?;
+        }
         if let Some(checked) = preview {
             ensure!(
                 self.preview(name, a)? == checked,

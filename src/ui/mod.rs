@@ -699,15 +699,26 @@ impl Ui {
             "/todo" => self.open(Panel::Todos),
             "/history" => self.open(Panel::History),
             "/sandbox" => {
-                if arg == "reset" {
-                    self.settings.workspace.reset_grants()
-                } else if let Some(path) = arg.strip_prefix("add ") {
-                    if let Err(e) = self.settings.workspace.grant(path.trim()) {
-                        self.note(format!("Grant failed: {e}"), GOLD);
-                        return false;
+                let ws = &mut self.settings.workspace;
+                let update = match arg {
+                    "" => Ok(()),
+                    "reset" => {
+                        ws.reset_grants();
+                        Ok(())
                     }
-                } else if !arg.is_empty() {
-                    self.note("Use /sandbox add PATH or /sandbox reset", GOLD);
+                    "loopback on" | "loopback off" => {
+                        ws.allow_loopback(arg == "loopback on");
+                        Ok(())
+                    }
+                    _ if arg.starts_with("add ") => ws.grant(arg[4..].trim()),
+                    _ if arg.starts_with("read ") => ws.grant_read(arg[5..].trim()),
+                    _ if arg.starts_with("toolchain ") => ws.grant_toolchain(arg[10..].trim()),
+                    _ => Err(anyhow::anyhow!(
+                        "Use /sandbox add|read|toolchain DIR, loopback on|off, or reset"
+                    )),
+                };
+                if let Err(e) = update {
+                    self.note(format!("Sandbox · {e}"), GOLD);
                     return false;
                 }
                 self.open(Panel::Sandbox)

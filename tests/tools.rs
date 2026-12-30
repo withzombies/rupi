@@ -277,3 +277,100 @@ async fn timed_out_build_keeps_diagnostics_and_stops_its_process_group() {
         panic!("child {pid} still running");
     }
 }
+
+#[tokio::test]
+async fn read_grants_and_toolchains_are_revocable_without_write_access() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("project");
+    let sdk = parent.path().join("sdk");
+    let docs = parent.path().join("docs");
+    for path in [&project, &sdk.join("bin"), &docs] {
+        fs::create_dir_all(path).unwrap()
+    }
+    fs::write(docs.join("README"), "doc").unwrap();
+    fs::write(sdk.join("bin/hello"), "echo tool").unwrap();
+    let project = project.canonicalize().unwrap();
+    let sdk = sdk.canonicalize().unwrap();
+    let docs = docs.canonicalize().unwrap();
+    let file = json!({"path":docs.join("README"),"content":"changed"});
+    let mut ws = Workspace::new(&project).unwrap();
+    assert!(
+        ws.grant_read(parent.path()).is_err(),
+        "ambiguous mixed grants"
+    );
+    assert!(ws.grant_toolchain(&docs).is_err(), "missing bin");
+    ws.grant_read(&docs).unwrap();
+    ws.grant_toolchain(&sdk).unwrap();
+    assert!(ws.grant(&docs).is_err());
+    assert!(ws.grant(sdk.join("bin")).is_err());
+    assert_eq!(ws.execute("read", &file).await.unwrap(), "doc");
+    assert!(ws.preview("write", &file).is_err());
+    assert!(ws.execute("write", &file).await.is_err());
+    let script = json!({"command":format!(r#"set -e
+source hello
+cat "{}/README"
+"#,docs.display())});
+    assert_eq!(ws.execute("bash", &script).await.unwrap(), "tool\ndoc");
+    for path in [docs.join("README"), sdk.join("bin/hello")] {
+        let cmd = json!({"command":format!("echo changed > '{}'",path.display())});
+        assert!(ws.execute("bash", &cmd).await.is_err());
+    }
+    ws.reset_grants();
+    assert!(ws.execute("read", &file).await.is_err());
+    assert!(ws.execute("bash", &script).await.is_err());
+    assert_eq!(fs::read_to_string(docs.join("README")).unwrap(), "doc");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn local_server_tests_are_opt_in_and_resettable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(dir.path()).unwrap();
+    let command = json!({"command":r#"python3 -IS - <<'PY'
+import socket
+s=socket.socket()
+s.settimeout(2)
+s.bind(('127.0.0.1',0))
+s.listen(1)
+c=socket.create_connection(s.getsockname(),2)
+conn,_=s.accept()
+conn.sendall(b'hello')
+print(c.recv(5).decode())
+PY"#,"timeout":12});
+    assert!(ws.execute("bash", &command).await.is_err());
+    ws.allow_loopback(true);
+    assert_eq!(ws.execute("bash", &command).await.unwrap().trim(), "hello");
+    ws.reset_grants();
+    assert!(!ws.loopback());
+    assert!(ws.execute("bash", &command).await.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn sandboxed_test_runner_can_reap_its_own_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(dir.path()).unwrap();
+    ws.allow_loopback(true);
+    let script = r#"python3 -IS - <<'PY'
+import signal, subprocess
+proc = subprocess.Popen(["sleep","10"])
+proc.terminate()
+assert proc.wait(timeout=3) == -signal.SIGTERM
+print("reaped")
+PY"#;
+    let result = ws
+        .execute("bash", &json!({"command":script,"timeout":8}))
+        .await
+        .unwrap();
+    assert_eq!(result.trim(), "reaped");
+    // Signal 0 checks permission without sending a signal to the test harness.
+    let probe = format!("kill -0 {}", std::process::id());
+    let blocked = ws
+        .execute("bash", &json!({"command":probe}))
+        .await
+        .unwrap_err();
+    assert!(
+        blocked.to_string().to_lowercase().contains("not permitted"),
+        "{blocked}"
+    );
+}

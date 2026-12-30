@@ -121,7 +121,7 @@ pub(super) async fn run(
     started: impl FnOnce(ShellControl),
 ) -> Result<String> {
     let scratch = tempfile::tempdir()?;
-    let mut launcher = crate::sandbox::shell(&workspace.roots, &scratch.path().canonicalize()?)?;
+    let mut launcher = crate::sandbox::shell(workspace, &scratch.path().canonicalize()?)?;
     if workspace.scratch.is_some() {
         launcher.env("TMPDIR", workspace.roots.last().unwrap());
     }
