@@ -52,7 +52,9 @@ Press **b** while working or enter `/board`. Narrow terminals show one section a
 
 `--workers` limits active workers. The lead is separate. An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
-`--max-steps` defaults to 48 per agent. The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **a** to see which tool it last used.
+`--max-steps` defaults to 48 per agent. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
+
+The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Press **a** to see which tool it last used.
 
 The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
 

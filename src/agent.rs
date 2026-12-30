@@ -367,6 +367,12 @@ impl Agent {
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
             for step in 0..self.max_steps {
                 let remaining = self.max_steps - step;
+                // An empty or truncated reply can use up the inspection step.
+                // Always leave room to join a team before submitting it.
+                ensure!(
+                    !launching || remaining >= 2,
+                    "Too few steps left to launch workers and collect reports. Increase --max-steps."
+                );
                 let integrating = run.mode == Mode::Swarm
                     && run.lead()
                     && !launching
@@ -431,7 +437,7 @@ impl Agent {
                 }
                 // Existing projects get one inspection, then delegation. The
                 // lead regains its own coding tools as soon as the team starts.
-                let inspect = inspecting;
+                let inspect = inspecting && remaining >= 3;
                 if !run.lead() && remaining == 1 {
                     // Return useful evidence to the lead even when a worker
                     // has used its entire implementation budget.

@@ -1259,6 +1259,51 @@ async fn lead_can_work_at_capacity_and_an_empty_worker_reply_is_recovered() {
     assert_eq!(s, "done");
 }
 
+#[tokio::test]
+async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
+    struct ShortRun;
+    #[async_trait::async_trait]
+    impl Model for ShortRun {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                return Ok(say("worker finished"));
+            }
+            if r.tools.is_empty() {
+                assert!(format!("{:?}", r.messages).contains("worker finished"));
+                return Ok(say("integrated"));
+            }
+            if !format!("{:?}", r.messages).contains("response was empty") {
+                return Ok(Reply::default());
+            }
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "subagent");
+            Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"inspect"}]}),
+            ))
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("README.md"), "existing project").unwrap();
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.model = Arc::new(ShortRun);
+    for steps in [1, 2] {
+        a.max_steps = steps;
+        let mut s = Session::default();
+        let err = a.run(&mut s, "try", Mode::Swarm).await.unwrap_err();
+        assert!(err.to_string().contains("launch"), "{err}");
+        assert!(s.posts.is_empty());
+    }
+    a.max_steps = 3;
+    assert_eq!(
+        a.run(&mut Session::default(), "try", Mode::Swarm)
+            .await
+            .unwrap(),
+        "integrated"
+    );
+}
+
 struct ExistingProject {
     truncate_first: bool,
 }
