@@ -55,7 +55,11 @@ Choose one mode at a time. Add a task after a mode for a single turn. Enter just
 | Persistent | A separate review recommends one concrete next action or stops. Rupi carries out recommendations within your existing permissions. Repeated advice ends the loop. |
 | Swarm | The lead launches named workers in the background, coordinates interfaces, does its own work and integrates the results. |
 
-Modes control how rupi works. Permissions control what every agent can do. For example, use `/plan Find the bug`, then `/auto` and `/persistent Implement the plan and add a regression test`. Auto allows file changes. Choose `/ask` or `/yolo` if rupi should also run tests.
+When an interactive plan finishes, **Plan ready** appears beneath the answer. Press **Enter** on **Implement now** to start work immediately in Chat mode. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and asks again. **Esc** dismisses the prompt without starting a turn.
+
+**F2** switches between the decision and your draft. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.
+
+Implementation keeps your tool permissions. Ask confirms each edit and command, Auto allows edits only, and Yolo allows both. If you chose Read, use **F2**, send `/ask`, then return with **F2** to approve. Print mode stays noninteractive.
 
 At a repository root with a local `.git` directory, even read-only and plan agents can use `git_status` and `git_diff`. The latter compares tracked files against the index, or the index against HEAD with `staged: true`. Both use libgit2, skip submodules and cap the returned text at 50 KiB. These readers also work in a Rupi-managed worktree and under explicit repository scope.
 

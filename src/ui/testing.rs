@@ -16,6 +16,13 @@ impl clipboard::Clipboard for MemoryClipboard {
     }
 }
 
+pub(super) fn key(ui: &mut Ui, code: K, modifiers: Mod) {
+    assert!(
+        ui.input(event::Event::Key(KeyEvent::new(code, modifiers)))
+            .is_none()
+    );
+}
+
 pub(super) fn ui() -> Ui {
     let settings = Settings {
         workspace: Workspace::new(".").unwrap(),
@@ -77,6 +84,8 @@ fn scripted_ui() -> (Ui, Script) {
 pub(super) struct Inference {
     pub agent: String,
     pub users: Vec<String>,
+    pub answers: Vec<String>,
+    pub tools: Vec<String>,
     pub images: usize,
     pub results: Vec<ToolResult>,
     reply: oneshot::Sender<Result<Reply>>,
@@ -142,6 +151,15 @@ impl Model for Scripted {
         self.0
             .send(Inference {
                 agent: request.agent.to_owned(),
+                tools: request.tools.iter().map(|tool| tool.name.clone()).collect(),
+                answers: request
+                    .messages
+                    .iter()
+                    .filter_map(|message| match message {
+                        Message::Assistant(reply) => Some(reply.text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
                 users,
                 images,
                 results,

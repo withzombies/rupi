@@ -1,4 +1,5 @@
 use super::*;
+use testing::key;
 
 #[tokio::test]
 async fn recover_only_unconsumed_steers() {
@@ -71,10 +72,6 @@ async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
     );
     Ok(())
 }
-fn key(ui: &mut Ui, code: K, modifiers: Mod) {
-    assert!(ui.key(KeyEvent::new(code, modifiers)).is_none());
-}
-
 #[tokio::test]
 async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Result<()> {
     let (_root, mut ui, mut model) = testing::project()?;

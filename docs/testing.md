@@ -10,6 +10,7 @@ Run these filters from the repository root. They use no live model or provider c
 
 | Question | Focused command | Where to add a case |
 | --- | --- | --- |
+| Does implementation wait for explicit approval? | `cargo test --locked --bin rupi ui::plan` | [Plan decisions](../src/ui/plan.rs) and [end-to-end turns](../src/ui/plan/tests.rs) |
 | Does a correction pause the right turns? | `cargo test --locked --bin rupi queue::schedule` | [Scheduling](../src/ui/queue/schedule.rs) |
 | What does the agent actually see after Enter and Tab? | `cargo test --locked --bin rupi enter_and_tab_run` | [Keyboard and journal](../src/ui/queue/tests.rs) |
 | Can a malformed answer consume the final step? | `cargo test --locked --lib agent::recovery` | [Recovery](../src/agent/recovery.rs) |

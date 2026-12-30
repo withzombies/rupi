@@ -12,6 +12,7 @@ mod inline;
 mod input;
 mod model;
 mod paste;
+mod plan;
 mod queue;
 mod resume;
 mod selection;
@@ -122,6 +123,7 @@ struct Ui {
     commands: commands::Commands,
     changes: String,
     review_patch: Option<String>,
+    plan: plan::PlanPrompt,
     last_prompt: String,
     images: Vec<Image>,
     import: Option<compose::Import>,
@@ -184,6 +186,7 @@ impl Ui {
             commands: Default::default(),
             changes: String::new(),
             review_patch: None,
+            plan: Default::default(),
             last_prompt: String::new(),
             images: vec![],
             import: None,
@@ -586,7 +589,9 @@ impl Ui {
                     _ => (),
                 }
                 self.pending.push(Line::default());
+                let planned = std::mem::take(&mut self.plan) == plan::PlanPrompt::Preparing;
                 match next {
+                    queue::Next::Suggest if planned => self.offer_plan(),
                     queue::Next::Wait => (),
                     queue::Next::Suggest => self.suggest(),
                     queue::Next::Run => self.start_queued(),
@@ -597,6 +602,7 @@ impl Ui {
     fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.abort();
+            self.plan = Default::default();
             self.queue.recover();
             self.log_interruption();
             self.commands.control = None;
@@ -711,6 +717,7 @@ impl Ui {
         }
         let root = self.settings.workspace.root().to_owned();
         let review = self.review_patch.take();
+        self.plan = plan::PlanPrompt::starting(mode, review.is_some());
         let capture = mode != Mode::Plan;
         if capture {
             self.changes.clear();
@@ -754,6 +761,7 @@ impl Ui {
         }
         self.changes.clear();
         self.review_patch = None;
+        self.plan = Default::default();
         self.last_prompt.clear();
         self.queue = Default::default();
         self.user_shell = None;
@@ -1083,7 +1091,7 @@ impl Ui {
     }
     fn key(&mut self, mut k: KeyEvent) -> Option<String> {
         self.hint.clear();
-        if k.modifiers == Mod::CONTROL {
+        if k.modifiers == Mod::CONTROL && !self.plan.focused() {
             match k.code {
                 K::Char('j') if self.panel == Panel::None && self.commands.live().is_empty() => {
                     self.can_restore = false;
@@ -1130,7 +1138,7 @@ impl Ui {
             }
             return None;
         }
-        if self.clipboard_key(k) {
+        if self.clipboard_key(k) || self.plan_key(k) {
             return None;
         }
         let ctrl = k.modifiers.contains(Mod::CONTROL);

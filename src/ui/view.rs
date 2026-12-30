@@ -247,6 +247,9 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
         y: head.y + 1,
         ..f.area()
     };
+    if ui.plan.focused() {
+        return plan::draw(f, ui, menu);
+    }
     if commands::picker(f, ui, menu) {
         return;
     }
@@ -413,6 +416,8 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui) {
     f.render_widget(
         if !ui.hint.is_empty() {
             Line::from(ui.hint.clone()).fg(GOLD)
+        } else if matches!(ui.plan, plan::PlanPrompt::Deferred(_)) && !ui.shell_draft() {
+            Line::from(" Plan ready · F2 review").fg(GOLD)
         } else if ui.shell_draft() {
             let scope = if ui.settings.workspace.shell_sandbox() {
                 "sandbox"
@@ -644,7 +649,10 @@ const HELP: &[(&str, &str)] = &[
     ("Alt-A / Alt-B", "Browse agents / swarm messages"),
     ("Alt-T / Alt-M", "Task list / model picker"),
     ("Esc / Ctrl-C", "Back, cancel a run or clear the prompt"),
-    ("/plan", "Inspect only · no execution or writes"),
+    (
+        "/plan",
+        "Inspect only · Enter implement or type feedback when ready",
+    ),
     ("/chat", "Return to ordinary conversation"),
     ("/goal", "Continue through verification or a blocker"),
     (

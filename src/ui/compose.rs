@@ -153,6 +153,10 @@ impl Ui {
                 self.query.push_str(&s);
                 self.index = 0
             }
+            _ if self.plan.focused() => {
+                self.plan = plan::PlanPrompt::Focused(plan::Decision::Revise);
+                self.answer.insert_str(s);
+            }
             Panel::Question if !self.inputs[0].permission => {
                 self.answer.insert_str(s);
             }
@@ -192,8 +196,10 @@ impl Ui {
             return Some((&mut self.commands.live, Literal));
         }
         match self.panel {
+            _ if self.plan.focused() || self.panel == Panel::Question => {
+                Some((&mut self.answer, Literal))
+            }
             Panel::None => Some((&mut self.edit, Composer)),
-            Panel::Question => Some((&mut self.answer, Literal)),
             _ => None,
         }
     }
@@ -255,7 +261,11 @@ impl Ui {
             K::Char('v' | 'V') if ctrl || command => self.paste(),
             K::Char('c' | 'C') if (ctrl || command) && selected => self.copy("selection"),
             K::Char('y') if ctrl && self.panel == Panel::None => {
-                if self.commands.live().is_empty() && self.can_restore && !selected {
+                if !self.plan.focused()
+                    && self.commands.live().is_empty()
+                    && self.can_restore
+                    && !selected
+                {
                     self.can_restore = false;
                     self.edit.undo();
                     Ok(())
