@@ -525,6 +525,31 @@ fn fuzzy_and_live() {
 }
 
 #[tokio::test]
+async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
+    let mut ui = view::tests::ui();
+    let (tx, rx) = mpsc::unbounded_channel();
+    ui.rx = rx;
+    ui.job = Some(tokio::spawn(std::future::pending()));
+    ui.last_answer = "previous".into();
+    // Inference can complete while the terminal is waiting for keyboard
+    // input. The journal will have marked this turn interrupted on stop.
+    tx.send(("lead".into(), Update::Text("late text".into(), false)))
+        .unwrap();
+    tx.send((
+        "lead".into(),
+        Update::Finished(Session::default(), Ok("late answer".into())),
+    ))
+    .unwrap();
+    ui.live_submit("/stop");
+    while let Ok((who, update)) = ui.rx.try_recv() {
+        ui.update(who, update);
+    }
+    assert!(tx.is_closed() && !ui.busy());
+    assert_eq!(ui.last_answer, "previous");
+    assert!(ui.partial_answer.is_empty());
+}
+
+#[tokio::test]
 async fn live_model_controls_keep_the_swarm_and_cap_the_request_size() {
     let mut ui = view::tests::ui();
     let mut endpoint = Endpoint::new(Api::OpenAi, "http://127.0.0.1:1/v1", None).unwrap();

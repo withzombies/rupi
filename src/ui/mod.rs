@@ -516,7 +516,9 @@ impl Ui {
             self.commands.model = None;
             self.commands.swarm = None;
             self.commands.set_live("");
-            self.rx.close();
+            // Closing the channel would still deliver buffered events. A
+            // queued Finished must not replace the interrupted session.
+            self.rx = mpsc::unbounded_channel().1;
             self.inputs.clear();
             self.meter.finish();
             self.finish_partial("lead");
