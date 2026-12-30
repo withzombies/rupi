@@ -360,8 +360,8 @@ impl Supervision {
             }
             shell
         };
-        if workspace.scratch.is_some() {
-            launcher.env("TMPDIR", workspace.roots.last().unwrap());
+        if let Some(root) = workspace.scratch_root() {
+            launcher.env("TMPDIR", root);
         }
         self.supervise(launcher, started).await
     }

@@ -67,7 +67,7 @@ async fn a_probe_and_a_failed_edit_leave_the_first_project_change_pending() -> R
             .iter()
             .filter(|m| matches!(m, Message::User(s) if s.starts_with("[rupi progress check]")))
             .count();
-        assert_eq!(reminders, usize::from(results.len() >= 10));
+        assert_eq!(reminders, usize::from(results.len() == 10));
         Ok(match results.len() {
             0..=3 | 6..=9 => call("ls", json!({})),
             4 => call(
@@ -76,24 +76,36 @@ async fn a_probe_and_a_failed_edit_leave_the_first_project_change_pending() -> R
             ),
             5 => {
                 assert!(!results[4].error);
+                assert!(results[4].content.contains("temporary file"));
                 call(
                     "edit",
                     json!({"path":"missing.cpp","edits":[{"oldText":"a","newText":"b"}]}),
                 )
             }
-            _ => {
+            10 => {
                 assert!(results[5].error);
+                call(
+                    "write",
+                    json!({"path":"tests/probe.cpp","content":"regression"}),
+                )
+            }
+            _ => {
+                assert!(!results[10].error && !results[10].content.contains("temporary"));
                 say("checked")
             }
         })
     });
     a.run(
         &mut Session::default(),
-        "investigate the missing file",
+        "investigate the missing file and save a regression",
         Mode::Chat,
     )
     .await?;
-    assert_eq!(std::fs::read_dir(root.path())?.count(), 0);
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("tests/probe.cpp"))?,
+        "regression"
+    );
     Ok(())
 }
 

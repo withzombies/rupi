@@ -45,6 +45,8 @@ Commands you submit in the [interactive editor](guide.md#run-your-own-commands) 
 
 Commands run in the project root. In sandbox mode, each invocation has a cleared environment, standard system paths and a fresh `HOME`. The lead and each worker also have their own temporary directory that survives across commands in one assignment. Use `write` with the literal path `$TMPDIR/probe.cpp` and refer to it as `"$TMPDIR/probe.cpp"` in Bash. Hard-coded paths in the host's `/tmp` can fail. Move durable output into the workspace.
 
+Successful file writes and edits in this directory say **temporary file for this assignment** in the worker's tool results and activity log. The label also appears if the model copies the absolute path from Bash. Keep regression tests in the project so they survive the assignment.
+
 | Control | Effect |
 | --- | --- |
 | `bash` tool's optional `timeout` | Omit it or pass zero to use the workspace setting. Commands normally have no deadline. Explicit requests are in seconds, rounded up and capped at 86,400 or your lower limit. |

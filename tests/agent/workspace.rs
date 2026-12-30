@@ -16,6 +16,13 @@ impl Model for Scratch {
         };
         if let Some(result) = last {
             assert!(!result.error, "{:?}", result.content);
+            if matches!(result.name.as_str(), "write" | "edit") {
+                let first = result.content.lines().next().unwrap();
+                assert!(
+                    first.contains("temporary") && first.contains("assignment"),
+                    "{first}"
+                );
+            }
         }
         Ok(match step {
             0 => call(
@@ -26,11 +33,16 @@ impl Model for Scratch {
                 "write",
                 json!({"path":"$TMPDIR/test.cpp","content":"int main(){}"}),
             ),
-            2 => call(
-                "edit",
-                json!({"path":"$TMPDIR/test.cpp","edits":[{"oldText":"{}","newText":"{return 0;}"}]}),
-            ),
-            3 => call(
+            2 => call("bash", json!({"command":"printf '%s' \"$TMPDIR\""})),
+            3 => {
+                // Models can copy the absolute path they learned from a shell.
+                let path = format!("{}/test.cpp", last.unwrap().content);
+                call(
+                    "edit",
+                    json!({"path":path,"edits":[{"oldText":"{}","newText":"{return 0;}"}]}),
+                )
+            }
+            4 => call(
                 "bash",
                 json!({"command":"test \"$(cat \"$TMPDIR/probe\")\" = $'hello\\nworld' && grep -q 'return 0' \"$TMPDIR/test.cpp\" && printf '%s' \"$TMPDIR\""}),
             ),

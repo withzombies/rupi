@@ -584,11 +584,17 @@ impl Workspace {
         }
         Ok(())
     }
+    // The assignment-local grant is canonical, including on macOS where
+    // the system temporary directory can be reached through a symlink.
+    fn scratch_root(&self) -> Option<&Path> {
+        self.scratch.as_ref()?;
+        self.roots.last().map(PathBuf::as_path)
+    }
     pub(crate) fn resolve(&self, s: &str) -> Result<PathBuf> {
-        let path = if self.scratch.is_some()
+        let path = if let Some(root) = self.scratch_root()
             && let Ok(rel) = Path::new(s).strip_prefix("$TMPDIR")
         {
-            self.roots.last().unwrap().join(rel)
+            root.join(rel)
         } else {
             self.root().join(s)
         };
@@ -717,6 +723,9 @@ impl Workspace {
             }
             return Ok(out);
         }
+        let temporary = self
+            .scratch_root()
+            .is_some_and(|root| path.starts_with(root));
         let (dir, path) = self.locate(&path)?;
         match name {
             "write" | "edit" => {
@@ -741,7 +750,7 @@ impl Workspace {
                 }
                 temp.as_file_mut().write_all(content.as_bytes())?;
                 temp.replace(path.file_name().context("expected file")?)?;
-                Ok(write_result(&content, changes))
+                Ok(write_result(&content, changes, temporary))
             }
             "ls" => {
                 let mut entries = dir
