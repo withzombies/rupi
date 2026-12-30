@@ -787,14 +787,7 @@ impl Ui {
             .split_once(char::is_whitespace)
             .map(|(c, a)| (c, a.trim()))
             .unwrap_or((s, ""));
-        let (paths, rest) = clipboard::uploads(s);
-        if !paths.is_empty() {
-            let text = if rest.is_empty() {
-                "Describe the attached images."
-            } else {
-                rest
-            };
-            self.attach(paths, s, Some(text.into()), self.mode);
+        if self.import_uploads(draft) {
             return false;
         }
         match cmd {
@@ -1123,7 +1116,7 @@ impl Ui {
         }
         if self.panel == Panel::Import {
             match k.code {
-                K::Enter | K::Char('y') => self.finish_import(true),
+                K::Enter | K::Char('y') if k.modifiers.is_empty() => self.finish_import(true),
                 K::Esc | K::Char('n' | 'q' | 'c') => self.finish_import(false),
                 K::PageDown | K::Down => self.scroll = self.scroll.saturating_add(3),
                 K::PageUp | K::Up => self.scroll = self.scroll.saturating_sub(3),

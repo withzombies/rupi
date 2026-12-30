@@ -49,6 +49,29 @@ impl Ui {
             None => bail!("Vision unknown · /vision on to confirm"),
         }
     }
+    /// A composer paste can fold both the leading file paths and their caption.
+    /// Review the expanded text but keep the exact draft for cancellation.
+    pub(super) fn import_uploads(&mut self, draft: &str) -> bool {
+        let expanded;
+        let text = if draft.contains("[pasted ") {
+            expanded = self.pastes.expand(draft);
+            expanded.as_str()
+        } else {
+            draft
+        };
+        let (paths, rest) = clipboard::uploads(text);
+        if paths.is_empty() {
+            return false;
+        }
+        let caption = if rest.is_empty() {
+            "Describe the attached images."
+        } else {
+            rest
+        };
+        self.attach(paths, draft, Some(caption.into()), self.mode);
+        true
+    }
+
     pub(super) fn attach(
         &mut self,
         paths: Vec<PathBuf>,
@@ -92,7 +115,8 @@ impl Ui {
             Ok(images) => {
                 self.images.extend(images);
                 if let Some(prompt) = import.prompt {
-                    self.start(&prompt, import.mode)
+                    let draft = self.pastes.fold(prompt);
+                    self.start(&draft, import.mode)
                 }
             }
             Err(e) => {
@@ -356,67 +380,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod attachments {
-    use super::*;
-
-    #[tokio::test]
-    async fn text_only_switch_keeps_a_queued_image_out_of_the_journal() -> Result<()> {
-        let mut ui = testing::ui_with_model();
-        ui.submit("/vision on");
-        let logs = tempfile::tempdir()?;
-        ui.journal = Some(sessions::Journal::new(
-            logs.path().into(),
-            ui.settings.workspace.root().into(),
-        ));
-        ui.images.push(Image::new("image/png", b"example")?);
-        ui.edit = editor("inspect this");
-        ui.queue_turn();
-        ui.queue.pause();
-        let mut other = ui.choice.clone().unwrap();
-        other.id = "text".into();
-        other.vision = Some(false);
-        ui.list.models.push(other);
-        ui.choose(1);
-        ui.resume_queued();
-        assert!(!ui.busy(), "sent an image to a text-only model");
-        assert!(ui.queue.paused);
-        assert_eq!(ui.queue.items[0].images.len(), 1);
-        assert!(ui.journal.as_ref().unwrap().list()?.is_empty());
-        ui.choose(0);
-        ui.resume_queued();
-        assert!(ui.busy(), "lost the user's vision confirmation");
-        assert_eq!(ui.last_prompt, "inspect this");
-        ui.cancel();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn text_model_gets_previous_captions_but_only_a_vision_model_gets_the_pixels()
-    -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut ui = testing::ui_with_model();
-        ui.settings.workspace = Workspace::new(dir.path())?;
-        ui.submit("/vision on");
-        let mut text = ui.choice.clone().unwrap();
-        text.id = "text".into();
-        text.vision = Some(false);
-        ui.list.models.push(text);
-        let mut model = testing::script(&mut ui);
-        ui.images.push(Image::new("image/png", b"pixels")?);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            for (id, prompt, images) in
-                [(0, "caption", 1), (1, "follow up", 0), (0, "look again", 1)]
-            {
-                ui.choose(id);
-                ui.submit(prompt);
-                let request = model.next(&mut ui).await;
-                assert_eq!(request.images, images);
-                assert!(request.users[0].starts_with("caption"));
-                request.answer("done");
-                model.finish(&mut ui).await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
-}
+mod attachments;
