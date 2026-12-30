@@ -8,6 +8,74 @@ use std::{
 };
 
 pub(crate) type Snapshot = Tree<String>;
+const RECAP_PATHS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Modified,
+    Deleted,
+    Added,
+}
+
+impl Change {
+    fn label(self, path: &Path) -> String {
+        format!("{self:?} {}", path.to_string_lossy().escape_debug())
+    }
+}
+
+/// Both bounded views should show the same files first. Show existing
+/// edits before additions, then smaller groups of additions before large
+/// ones. A directory name alone cannot tell us whether files are generated.
+struct Changes<'a> {
+    paths: Vec<(&'a Path, Change)>,
+    summary: Option<String>,
+}
+
+impl<'a> Changes<'a> {
+    fn new(mut paths: Vec<(&'a Path, Change)>) -> Self {
+        if paths.len() <= RECAP_PATHS {
+            return Self {
+                paths,
+                summary: None,
+            };
+        }
+        let mut groups = BTreeMap::new();
+        let mut modified = 0;
+        let mut deleted = 0;
+        for &(path, change) in &paths {
+            match change {
+                Change::Modified => modified += 1,
+                Change::Deleted => deleted += 1,
+                Change::Added => *groups.entry(path.iter().next()).or_insert(0usize) += 1,
+            }
+        }
+        paths.sort_by_key(|&(path, change)| match change {
+            Change::Modified => 0,
+            Change::Deleted => 1,
+            Change::Added => 1 + groups[&path.iter().next()],
+        });
+        let added = paths.len() - modified - deleted;
+        let mut summary = format!("{modified} modified, {deleted} deleted, {added} added");
+        if let Some((Some(dir), count)) = groups.into_iter().max_by_key(|(_, n)| *n)
+            && count > RECAP_PATHS
+        {
+            let dir = bounded_label(dir.to_string_lossy().escape_debug().to_string(), 48);
+            summary.push_str(&format!(" ({count} under {dir}/)"));
+        }
+        Self {
+            paths,
+            summary: Some(summary),
+        }
+    }
+}
+
+fn bounded_label(mut label: String, limit: usize) -> String {
+    if label.len() > limit {
+        label.truncate(label.floor_char_boundary(limit - '…'.len_utf8()));
+        label.push('…');
+    }
+    label
+}
 
 #[derive(Default)]
 pub(crate) struct Tree<T> {
@@ -66,26 +134,27 @@ impl<T: PartialEq + Default> Tree<T> {
         snap.root = Some(dir);
         snap
     }
-    fn changed<'a>(&'a self, after: &'a Self) -> impl Iterator<Item = (&'a PathBuf, &'static str)> {
+    fn changed<'a>(&'a self, after: &'a Self) -> Changes<'a> {
         let paths = self
             .files
             .keys()
             .chain(after.files.keys())
             .collect::<BTreeSet<_>>();
-        paths.into_iter().filter_map(|path| {
+        let changed = paths.into_iter().filter_map(|path| {
             let old = self.files.get(path);
             let new = after.files.get(path);
             if old == new {
                 return None;
             }
             let kind = match (old, new) {
-                (None, _) if !self.incomplete => "Added",
-                (_, None) if after.confirmed_missing(path) => "Deleted",
-                (Some(_), Some(_)) => "Modified",
+                (None, _) if !self.incomplete => Change::Added,
+                (_, None) if after.confirmed_missing(path) => Change::Deleted,
+                (Some(_), Some(_)) => Change::Modified,
                 _ => return None,
             };
-            Some((path, kind))
-        })
+            Some((path.as_path(), kind))
+        });
+        Changes::new(changed.collect())
     }
 
     // A new ignore rule or a walk limit can hide an existing file.
@@ -133,11 +202,17 @@ impl Snapshot {
         if self.partial() || after.partial() {
             patch.push_str("Partial snapshot · unreadable, binary or oversized files omitted.\n");
         }
+        let changes = self.changed(&after);
+        if let Some(total) = changes.summary {
+            patch.push_str(&total);
+            patch.push('\n');
+        }
         let header_len = patch.len();
-        for (path, kind) in self.changed(&after) {
+        for (path, kind) in changes.paths {
             let old = self.files.get(path);
             let new = after.files.get(path);
-            patch.push_str(&format!("{kind} {}\n", path.display()));
+            patch.push_str(&kind.label(path));
+            patch.push('\n');
             if !matches!(old, Some(None)) && !matches!(new, Some(None)) {
                 let diff = similar::TextDiff::configure()
                     .timeout(Duration::from_millis(80))
@@ -194,15 +269,11 @@ impl ShellSnapshot {
         if self.root.is_none() || after.root.is_none() {
             return None;
         }
-        let mut paths = self.changed(after);
+        let changes = self.changed(after);
+        let mut paths = changes.paths.into_iter();
         let mut labels = vec![];
-        for (path, kind) in paths.by_ref().take(6) {
-            let mut label = format!("{kind} {}", path.to_string_lossy().escape_debug());
-            if label.len() > 120 {
-                label.truncate(label.floor_char_boundary(117));
-                label.push('…');
-            }
-            labels.push(label);
+        for (path, kind) in paths.by_ref().take(RECAP_PATHS) {
+            labels.push(bounded_label(kind.label(path), 108));
         }
         if labels.is_empty() {
             return None;
@@ -216,8 +287,11 @@ impl ShellSnapshot {
         } else {
             ""
         };
+        let total = changes
+            .summary
+            .map_or_else(String::new, |s| format!("{s} · "));
         Some(format!(
-            "Workspace changes during command · {} · {partial}concurrent edits may be included",
+            "Workspace changes during command · {total}{} · {partial}concurrent edits may be included",
             labels.join(", ")
         ))
     }

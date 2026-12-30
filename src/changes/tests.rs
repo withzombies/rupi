@@ -93,6 +93,44 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
 }
 
 #[test]
+fn a_large_batch_of_new_files_cannot_hide_source_changes() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    std::fs::create_dir(dir.join("src"))?;
+    std::fs::write(dir.join("src/main.rs"), "original\n")?;
+    std::fs::write(dir.join("src/obsolete.rs"), "old\n")?;
+    let before = Snapshot::capture(dir);
+    let shell = ShellSnapshot::metadata(dir, None);
+    std::fs::create_dir(dir.join("build"))?;
+    for i in 0..40 {
+        std::fs::write(
+            dir.join(format!("build/output-{i:02}")),
+            "generated\n".repeat(300),
+        )?;
+    }
+    std::fs::write(dir.join("src/main.rs"), "replacement\n")?;
+    std::fs::remove_file(dir.join("src/obsolete.rs"))?;
+    std::fs::write(dir.join("src/parser.rs"), "new module\n")?;
+    let patch = before.compare(Snapshot::capture(dir));
+    let recap = shell.recap(&ShellSnapshot::metadata(dir, None)).unwrap();
+    for text in [&patch, &recap] {
+        for label in [
+            "Modified src/main.rs",
+            "Deleted src/obsolete.rs",
+            "Added src/parser.rs",
+            "41 added",
+            "40 under build/",
+        ] {
+            assert!(text.contains(label), "missing {label} in {:.320}", text);
+        }
+    }
+    assert!(patch.contains("+replacement") && patch.contains("+new module"));
+    assert!(patch.len() <= 50000 && patch.contains("[diff truncated]"));
+    assert!(recap.len() < 900 && recap.contains("+37 more"));
+    Ok(())
+}
+
+#[test]
 fn shell_recap_bounds_long_paths_and_counts_omissions() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
