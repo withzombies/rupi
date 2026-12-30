@@ -136,7 +136,9 @@ rupi --provider superalloy --swarm --workers 3 --access yolo --allow-loopback \
   --bash-timeout 45 --log -v -p 'Implement and test the missing event backend'
 ```
 
-Interactive sessions are saved by default. `/sessions` browses logs, `/restart` reloads the current or latest conversation, and `/new` starts fresh while keeping old logs. Resume from the same directory with the same provider label, model and server origin. For example, if you used `--base-url http://127.0.0.1:8080/v1`, repeat that flag with `-c`. Interrupted turns retain action summaries. Resume starts a new model request and never reruns previous commands automatically.
+Interactive sessions are saved by default. `/sessions` browses logs, `/restart` reloads the current or latest conversation, and `/new` starts fresh while keeping old logs. Resume from the same directory with the same provider label, model and server origin. For example, if you used `--base-url http://127.0.0.1:8080/v1`, repeat that flag with `-c`.
+
+After an interruption, the terminal restores the unfinished prompt as an editable draft. When actions were logged, the next model request includes the interrupted prompt and a recap of its last 16 recorded changes, commands or errors. Use `--show-session latest` to see the full action list. Resume never replays old tool calls. Check the files before retrying a task with side effects.
 
 Logs are local **plaintext** JSONL under `~/.rupi/sessions` or `--session-dir DIR`. They can contain source, tool results and web queries. Image bytes and separate reasoning blocks are omitted. `--no-log` disables reading and writing logs.
 

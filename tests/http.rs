@@ -551,6 +551,8 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"write","arguments":{"path":"sample","content":"ok"}}}]}}]}).to_string(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"b","function":{"name":"edit","arguments":{"path":"sample","oldText":"ok","newText":"private source"}}}]}}]}).to_string(),
         json!({"error":"server stopped"}).to_string(),
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        json!({"choices":[{"message":{"content":"Review the existing file."}}]}).to_string(),
     ]);
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_rupi"))
@@ -569,7 +571,6 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
         "create sample",
     ]);
     assert!(!out.status.success());
-    h.join().unwrap();
     let file = env.path().join("sample");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "private source");
     std::fs::write(&file, "subsequent user edit").unwrap();
@@ -584,6 +585,24 @@ fn interrupted_turn_keeps_actions_without_replaying_them() {
             && !text.contains("private source"),
         "{text}"
     );
+    let resumed = run(&["--base-url", &url, "--continue", "-p", "What already ran?"]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let requests = h.join().unwrap();
+    let messages = requests.last().unwrap().1["messages"].as_array().unwrap();
+    let serialized = serde_json::to_string(messages).unwrap();
+    assert!(serialized.contains("create sample") && serialized.contains("interrupted"));
+    assert!(serialized.contains("Wrote 2 bytes") && serialized.contains("Wrote 14 bytes"));
+    assert!(!serialized.contains("private source"));
+    assert!(
+        messages
+            .iter()
+            .all(|m| m.get("tool_calls").is_none() && m["role"] != "tool")
+    );
+    assert_eq!(messages.last().unwrap()["content"], "What already ran?");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "subsequent user edit"

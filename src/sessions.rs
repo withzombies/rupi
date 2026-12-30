@@ -89,6 +89,31 @@ pub struct Turn {
     pub answer: Option<String>,
     pub actions: Vec<String>,
 }
+const RECENT_ACTIONS: usize = 16;
+
+/// Keep a failed turn useful to "continue" without fabricating tool calls,
+/// recovering partial responses or treating old actions as new instructions.
+pub fn remember_interruption(state: &mut Session, prompt: &str, actions: &[String]) {
+    if actions.is_empty() {
+        return;
+    }
+    let recent = &actions[actions.len().saturating_sub(RECENT_ACTIONS)..];
+    state.messages.push(Message::User(prompt.to_owned()));
+    state.messages.push(Message::Assistant(rupi::Reply {
+        text: format!(
+            "[Turn interrupted. Recent recorded actions follow. Check the current files before continuing.]\n{}",
+            recent.join("\n")
+        ),
+        ..Default::default()
+    }));
+}
+
+fn remember_unfinished(state: &mut Session, turns: &[Turn]) {
+    if let Some(turn) = turns.last().filter(|turn| turn.answer.is_none()) {
+        remember_interruption(state, &turn.prompt, &turn.actions);
+    }
+}
+
 pub struct Saved {
     pub target: Target,
     pub state: Session,
@@ -104,8 +129,9 @@ struct Progress {
     file: File,
     workspace: PathBuf,
     calls: HashMap<String, String>,
+    recent: Vec<String>,
     written: u64,
-    failed: bool,
+    closed: bool,
 }
 /// Observers can journal effects immediately without holding the session lock
 /// past cancellation or writing into the following turn.
@@ -120,7 +146,7 @@ impl Recorder {
             return Ok(());
         };
         let mut log = log.lock().unwrap();
-        if log.failed {
+        if log.closed {
             return Ok(());
         }
         match event {
@@ -142,13 +168,16 @@ impl Recorder {
                         // short action journal used to resume interrupted turns.
                         crate::clean(r.content.lines().next().unwrap_or_default())
                     };
-                    let record = Record::Action {
-                        summary: format!("{who} · {action} · {outcome}"),
-                    };
+                    let summary = format!("{who} · {action} · {outcome}");
+                    if log.recent.len() == RECENT_ACTIONS {
+                        log.recent.remove(0);
+                    }
+                    log.recent.push(summary.clone());
+                    let record = Record::Action { summary };
                     match append(&mut log.file, &record) {
                         Ok(len) => log.written = len,
                         Err(err) => {
-                            log.failed = true;
+                            log.closed = true;
                             return Err(err);
                         }
                     }
@@ -310,12 +339,15 @@ impl Journal {
             }
             complete += line.len() as u64;
             match serde_json::from_slice(&line).context("corrupt session record")? {
-                Record::Prompt { prompt, images, .. } => turns.push(Turn {
-                    prompt,
-                    images,
-                    answer: None,
-                    actions: vec![],
-                }),
+                Record::Prompt { prompt, images, .. } => {
+                    remember_unfinished(&mut state, &turns);
+                    turns.push(Turn {
+                        prompt,
+                        images,
+                        answer: None,
+                        actions: vec![],
+                    });
+                }
                 Record::Action { summary } => turns
                     .last_mut()
                     .context("missing session prompt")?
@@ -346,6 +378,7 @@ impl Journal {
             line.clear();
         }
         ensure!(!turns.is_empty(), "no prompts in session");
+        remember_unfinished(&mut state, &turns);
         Ok(Saved {
             target: header.target,
             state,
@@ -434,22 +467,26 @@ impl Journal {
                 file,
                 workspace: self.workspace.clone(),
                 calls: HashMap::new(),
+                recent: Vec::new(),
                 written: len,
-                failed: false,
+                closed: false,
             })),
             start: state.messages.len(),
             swarm: mode == Mode::Swarm,
         });
         Ok(())
     }
-    pub fn interrupt(&mut self) {
+    pub fn interrupt(&mut self) -> Vec<String> {
         if let Some(pending) = self.pending.take()
             && let Some(cursor) = &mut self.cursor
         {
-            let progress = pending.log.lock().unwrap();
+            let mut progress = pending.log.lock().unwrap();
+            progress.closed = true;
             cursor.len = progress.written;
             cursor.complete = progress.written;
+            return std::mem::take(&mut progress.recent);
         }
+        vec![]
     }
     pub fn finish(&mut self, state: &Session, answer: &str) -> Result<()> {
         let Some(pending) = self.pending.take() else {
@@ -457,9 +494,10 @@ impl Journal {
         };
         let mut progress = pending.log.lock().unwrap();
         ensure!(
-            !progress.failed,
+            !progress.closed,
             "session checkpoint failed · /restart to recover"
         );
+        progress.closed = true;
         let len = append(
             &mut progress.file,
             &Record::Complete {
@@ -489,6 +527,51 @@ mod tests {
             origin: "http://127.0.0.1:8000".into(),
         }
     }
+    #[test]
+    fn interrupted_swarm_has_the_same_bounded_history_live_and_after_another_turn() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut log = store(temp.path());
+        let mut state = Session::default();
+        log.begin(&target(), "make files", Mode::Swarm, 0, &state)?;
+        let recorder = log.recorder();
+        for n in 0..=RECENT_ACTIONS {
+            let call = Call {
+                id: n.to_string(),
+                name: "write".into(),
+                args: serde_json::json!({"path":format!("file-{n}.txt"),"content":"private"}),
+            };
+            recorder.observe("worker", &Event::Tool(&call))?;
+            recorder.observe(
+                "worker",
+                &Event::Result(&ToolResult::from_call(&call, Ok("Wrote 7 bytes".into()))),
+            )?;
+        }
+        remember_interruption(&mut state, "make files", &log.interrupt());
+        let [Message::User(_), Message::Assistant(note)] = &state.messages[..] else {
+            panic!()
+        };
+        assert_eq!(note.text.matches("worker").count(), RECENT_ACTIONS);
+        assert!(!note.text.contains("file-0.txt") && !note.text.contains("private"));
+        assert_eq!(
+            serde_json::to_value(&state.messages)?,
+            serde_json::to_value(log.load("latest")?.state.messages)?
+        );
+        log.begin(&target(), "continue", Mode::Chat, 0, &state)?;
+        state.messages.push(Message::User("continue".into()));
+        state.messages.push(Message::Assistant(Reply {
+            text: "done".into(),
+            ..Default::default()
+        }));
+        log.finish(&state, "done")?;
+        let saved = log.load("latest")?;
+        assert_eq!(saved.turns[0].actions.len(), RECENT_ACTIONS + 1);
+        assert_eq!(
+            serde_json::to_value(state.messages)?,
+            serde_json::to_value(saved.state.messages)?
+        );
+        Ok(())
+    }
+
     #[test]
     fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
         let temp = tempfile::tempdir()?;

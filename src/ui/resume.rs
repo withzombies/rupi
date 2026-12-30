@@ -103,6 +103,11 @@ impl Ui {
         Ok(())
     }
 
+    pub(super) fn log_interruption(&mut self) {
+        if let Some(log) = &mut self.journal {
+            sessions::remember_interruption(&mut self.session, &self.last_prompt, &log.interrupt());
+        }
+    }
     pub(super) fn log_finish(&mut self, result: &Result<String>) {
         if let Some(log) = &mut self.journal {
             match result {
@@ -114,7 +119,7 @@ impl Ui {
                         )
                     }
                 }
-                Err(_) => log.interrupt(),
+                Err(_) => self.log_interruption(),
             }
         }
     }

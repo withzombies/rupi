@@ -472,9 +472,7 @@ impl Ui {
     fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.abort();
-            if let Some(log) = &mut self.journal {
-                log.interrupt();
-            }
+            self.log_interruption();
             self.commands.control = None;
             self.commands.model = None;
             self.commands.swarm = None;
