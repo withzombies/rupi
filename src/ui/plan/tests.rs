@@ -191,11 +191,46 @@ async fn a_held_enter_and_empty_feedback_cannot_approve_a_plan() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_short_terminal_keeps_the_decision_and_revision_editor_visible() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("/plan inspect");
+    model.complete(&mut ui, "write a report").await;
+    for height in 1..=6 {
+        let frame = render(&mut ui, 36, height);
+        assert!(
+            frame.contains("Plan ready") && frame.contains("Enter"),
+            "{height}: {frame}"
+        );
+    }
+    key(&mut ui, K::Char('x'), Mod::NONE);
+    for height in 1..=6 {
+        let frame = render(&mut ui, 36, height);
+        assert!(
+            frame.contains("Enter revise") && frame.contains('x'),
+            "{height}: {frame}"
+        );
+        assert!(!frame.contains("Enter run"));
+    }
+    key(&mut ui, K::Enter, Mod::NONE);
+    assert_eq!(ui.mode(), Mode::Plan);
+    model.complete(&mut ui, "revised").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn read_only_keeps_the_plan_available_without_granting_write_access() -> Result<()> {
     let (_root, mut ui, mut model) = project()?;
     ui.submit("/read");
     ui.submit("/plan inspect");
     model.complete(&mut ui, "save the report").await;
+    for (width, height) in [(32, 2), (36, 6), (72, 6)] {
+        let frame = render(&mut ui, width, height);
+        assert!(frame.contains("F2") && frame.contains("/ask"), "{frame}");
+        assert!(
+            !frame.contains("Enter implement") && !frame.contains("Enter run"),
+            "{frame}"
+        );
+    }
     key(&mut ui, K::Enter, Mod::NONE);
     assert!(!ui.busy() && ui.settings.access == Access::Read);
     assert!(render(&mut ui, 72, 6).contains("/ask"));

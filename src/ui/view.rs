@@ -233,6 +233,10 @@ fn status(ui: &Ui, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 pub(super) fn footer(f: &mut Frame, ui: &Ui) {
+    // Give a short terminal's last rows to the decision and its editor.
+    if ui.plan.focused() && f.area().height <= 4 {
+        return plan::draw(f, ui, f.area());
+    }
     let [head, body, keys] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(f.area());
     f.render_widget(status(ui, head.width), head);
     let narrow = head.width < 64 || f.area().height < 6;

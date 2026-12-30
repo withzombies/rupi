@@ -125,20 +125,50 @@ impl Ui {
 }
 
 pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
+    let selected = ui.plan == PlanPrompt::Focused(Implement);
+    let read_only = ui.settings.access == Access::Read;
+    let action = match (selected, read_only) {
+        (false, _) => "Enter revise",
+        (true, true) => "F2 then /ask",
+        (true, false) if area.width < 51 => "Enter run",
+        (true, false) => "Enter implement",
+    };
+    if area.height < 4 {
+        if !selected && area.height == 1 {
+            let [label, edit] = Layout::horizontal([Length(16), Min(0)]).areas(area);
+            f.render_widget(" Enter revise › ".fg(MINT), label);
+            f.render_widget(&ui.answer, edit);
+            return;
+        }
+        let [title, body] = Layout::vertical([Length(1), Min(0)]).areas(area);
+        f.render_widget(format!(" Plan ready · {action}").fg(MINT).bold(), title);
+        if selected {
+            let hint = if ui.hint.is_empty() {
+                " Type to revise · Esc dismiss"
+            } else {
+                &ui.hint
+            };
+            f.render_widget(hint.fg(GOLD), body);
+        } else {
+            f.render_widget(&ui.answer, body);
+        }
+        return;
+    }
     let [title, approve, revise, keys] =
         Layout::vertical([Length(1), Length(1), Min(1), Length(1)]).areas(area);
     f.render_widget(" Plan ready · Implement this plan?".fg(MINT).bold(), title);
-    let selected = ui.plan == PlanPrompt::Focused(Implement);
     let access = match ui.settings.access {
         Access::Ask => "ask before edits and commands",
         Access::Write => "auto edits",
         Access::All => "yolo",
         Access::Read => "read-only · switch with /ask first",
     };
-    let label = format!(
-        " {} Implement now · {access}",
-        if selected { "›" } else { " " }
-    );
+    let prefix = if selected { "›" } else { " " };
+    let label = if read_only {
+        format!(" {prefix} {access}")
+    } else {
+        format!(" {prefix} Implement now · {access}")
+    };
     f.render_widget(
         if selected {
             label.fg(MINT).bold()
@@ -162,17 +192,15 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
         f.render_widget(&ui.answer, edit);
     }
     let hint = if !ui.hint.is_empty() {
-        ui.hint.as_str()
+        ui.hint.clone()
+    } else if !selected {
+        format!(" {action} · Esc dismiss")
     } else if area.width < 51 {
-        if selected {
-            " Enter run · Type changes · Esc"
-        } else {
-            " Enter revise · Esc skip"
-        }
-    } else if selected {
-        " Enter implement · Type to revise · Esc dismiss · F2 draft"
+        format!(" {action} · Type to revise · Esc")
+    } else if read_only {
+        format!(" {action} · Type to revise · Esc dismiss")
     } else {
-        " Enter revise · Esc dismiss"
+        format!(" {action} · Type to revise · Esc dismiss · F2 draft")
     };
     f.render_widget(hint.fg(GOLD), keys);
 }
