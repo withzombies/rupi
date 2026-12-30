@@ -150,6 +150,8 @@ cargo run --locked --no-default-features --example research -- 'What needs repli
 
 Use `sdk::Driver::step` for one inference, `step_with` for a per-call budget or tool request, and `restore` to load a transcript. Inspect calls before dispatching through `ToolSet`. Enable `features = ["coding"]` for [the coding agent](examples/plan.rs), sandboxed workspace and swarm loop without terminal dependencies.
 
+For research with [Exa](https://exa.ai/docs/reference/search), `search::Exa::search_hits` returns ranked sources with URLs, titles, publication dates and full highlights. The `Search` trait returns a compact model-facing excerpt with space reserved for each source.
+
 The coding tools use Pi-style `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` parameters. `edit` accepts `{path, edits: [{oldText, newText}]}` and the older single-replacement form. Matches must be unique and non-overlapping. Coordination tools appear by mode.
 
 ## Testing

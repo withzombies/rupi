@@ -214,6 +214,7 @@ pub trait Observer: Send + Sync {
 }
 impl Observer for () {}
 pub(crate) const MAX: usize = 50 * 1024;
+#[cfg(feature = "coding")]
 pub(crate) fn clip(mut s: String) -> String {
     if s.len() > MAX {
         s.truncate(s.floor_char_boundary(MAX));

@@ -148,6 +148,38 @@ async fn exa_limits_query_and_preserves_sources() {
     assert_eq!(req[0].1["numResults"], 10);
     assert!(exa.search("  ", 2).await.is_err());
 }
+#[tokio::test]
+async fn research_clients_receive_typed_sources_and_model_keeps_later_citations() {
+    use rupi::search::{Exa, Search};
+    let reply = json!({"results":[
+        {"title":"First","url":"https://example.org/first","publishedDate":"2026-01-02",
+         "highlights":["α".repeat(30000)],"text":"unrequested full text"},
+        {"url":"https://example.org/second","title":null},
+        {"url":"https://example.org/extra"}
+    ]})
+    .to_string();
+    let (base, server) = server(vec![reply.clone(), reply]);
+    let client = Exa::new("example-key".into(), &base).unwrap();
+    let hits = client.search_hits("evidence", 2).await.unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].title.as_deref(), Some("First"));
+    assert_eq!(hits[0].published_date.as_deref(), Some("2026-01-02"));
+    assert_eq!(hits[0].highlights[0].chars().count(), 30000);
+    assert_eq!(hits[1].url, "https://example.org/second");
+    assert!(hits[1].highlights.is_empty() && hits[1].published_date.is_none());
+    let text = client.search("evidence", 2).await.unwrap();
+    assert!(text.len() <= 50 * 1024);
+    assert!(!text.contains("unrequested") && !text.contains("/extra"));
+    let citations: Vec<Value> = text
+        .lines()
+        .skip(1)
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(citations.len(), 2);
+    assert_eq!(citations[1]["url"], hits[1].url);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].1, requests[1].1);
+}
 #[test]
 fn cli_ignores_disk_and_env_and_checks_model_before_inference() {
     let d = tempfile::tempdir().unwrap();
