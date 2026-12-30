@@ -130,9 +130,9 @@ You can use `/limits`, `/tokens` and `/effort` while the team works, including a
 
 Rupi estimates text input from the main agent’s messages, instructions and tools at roughly four bytes per token. The footer shows usage against the advertised input budget after reserving output in a shared window. At 80% it suggests `/compact`. The estimate excludes image tokens and can differ from the provider’s tokenizer. Use `/context` for details.
 
-Between turns, `/compact` replaces the live transcript with local excerpts of requests, answers, worker reports and tool results. This can omit details and images. It costs no model call and leaves waiting prompts alone. `/compact undo` restores the original history plus later turns. The journal retains the full text, so restarting loads the unabridged conversation.
+Between turns, `/compact` replaces the live transcript with local excerpts of requests, answers, worker reports and tool results. It budgets for automatic follow-ups separately so they cannot crowd out user requests. Repeated compactions draw on the full conversation. Excerpts can omit details and images. It costs no model call and leaves waiting prompts alone. `/compact undo` restores the original history plus later turns. The journal retains the full text, so restarting loads the unabridged conversation.
 
-When a provider explicitly rejects an oversized input, Rupi retries inference once with a shorter local summary. It keeps the task and project instructions, and excerpts of recent requests, failures, worker reports and results. It does not rerun previously dispatched tools. The full history stays in the session. If the remaining input still exceeds the window, try shorter instructions or a larger model window.
+When a provider explicitly rejects an oversized input, Rupi retries inference once with a shorter local summary. It keeps the task and project instructions, plus excerpts of the last three corrections delivered during the turn, recent failures, worker reports and results. It does not rerun previously dispatched tools. The full history stays in the session. If the remaining input still exceeds the window, try shorter instructions or a larger model window.
 
 ### Web search
 

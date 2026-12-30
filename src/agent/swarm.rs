@@ -103,10 +103,11 @@ fn excerpt(text: &mut String) -> usize {
         return 0;
     }
     let before = text.len();
+    let (head, tail) = crate::context::edges(text, 2048);
     let preview = json!({
         "result_bytes":before,
-        "report_preview_start": &text[..text.floor_char_boundary(1024)],
-        "report_preview_end": &text[text.ceil_char_boundary(before - 1024)..],
+        "report_preview_start": head,
+        "report_preview_end": tail,
     })
     .to_string();
     if preview.len() < before {

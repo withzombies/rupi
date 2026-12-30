@@ -11,18 +11,19 @@ pub(super) fn estimate(messages: &[Message]) -> u64 {
 pub(super) struct Context {
     pub tokens: u64,
     pub overhead: u64,
-    original: Option<Vec<Message>>,
+    original: Vec<Message>,
+    summary_len: usize,
 }
 
-fn excerpt(s: &str, limit: usize) -> String {
-    if s.len() <= limit {
-        return s.into();
+impl Context {
+    // On a second compaction, add only the turns since the previous one.
+    // Never fold a generated summary back into the source transcript.
+    fn replace_summary(&mut self, live: &mut Vec<Message>, summary: Vec<Message>) {
+        let previous = std::mem::replace(live, summary);
+        self.original
+            .extend(previous.into_iter().skip(self.summary_len));
+        self.summary_len = live.len();
     }
-    format!(
-        "{} … {}",
-        &s[..s.floor_char_boundary(limit / 2)],
-        &s[s.ceil_char_boundary(s.len() - limit / 2)..]
-    )
 }
 
 impl Ui {
@@ -54,9 +55,10 @@ impl Ui {
     }
     pub(super) fn compact(&mut self, arg: &str) {
         if arg == "undo" {
-            if let Some(mut original) = self.context.original.take() {
-                original.extend(self.session.messages.drain(2..));
-                self.session.messages = original;
+            if self.context.summary_len != 0 {
+                self.context
+                    .replace_summary(&mut self.session.messages, Vec::new());
+                self.session.messages = std::mem::take(&mut self.context.original);
                 self.recount();
                 self.note("Full history restored", MINT);
             } else {
@@ -76,78 +78,18 @@ impl Ui {
                 .saturating_mul(2)
                 .clamp(256, 8192) as usize
         });
-        let mut requests = vec![];
-        let mut actions = vec![];
-        let mut answers = vec![];
-        for message in &self.session.messages {
-            match message {
-                Message::User(s) => requests.push(excerpt(s, 640)),
-                Message::UserImages { text, .. } => {
-                    requests.push(format!("{} [images omitted]", excerpt(text, 640)))
-                }
-                Message::Assistant(r) if !r.text.is_empty() => answers.push(excerpt(&r.text, 640)),
-                Message::Results(results) => {
-                    for r in results {
-                        actions.push(format!(
-                            "{} {} · {}",
-                            r.name,
-                            if r.error { "failed" } else { "result" },
-                            excerpt(&r.content, 640)
-                        ));
-                    }
-                }
-                _ => (),
-            }
-        }
-        let posts = self
-            .session
-            .posts
+        let history = self
+            .context
+            .original
             .iter()
-            .rev()
-            .take(3)
-            .rev()
-            .map(|p| format!("{} · {}", p.from, excerpt(&p.message, 480)))
-            .collect::<Vec<_>>();
-        let sections = [
-            ("Requests and context", requests),
-            ("Tool results", actions),
-            ("Answers", answers),
-            ("Worker reports", posts),
-        ];
-        let share = cap
-            / sections
-                .iter()
-                .filter(|(_, v)| !v.is_empty())
-                .count()
-                .max(1);
-        let mut digest = String::new();
-        for (label, entries) in sections {
-            if !entries.is_empty() {
-                digest.push_str(&format!(
-                    "{label}\n{}\n",
-                    excerpt(&entries.join("\n"), share)
-                ));
-            }
-        }
-        let summary = vec![
-            Message::User("Review the previous conversation summary.".into()),
-            Message::Assistant(Reply {
-                text: format!(
-                    "[History excerpts only. Actions already attempted. Verify current state.]\n{digest}"
-                ),
-                ..Default::default()
-            }),
-        ];
+            .chain(self.session.messages.iter().skip(self.context.summary_len));
+        let summary = rupi::compact_history(history, &self.session.posts, cap);
         if estimate(&summary) >= estimate(&self.session.messages) {
             self.note("History already short · nothing changed", MUTED);
             return;
         }
-        let mut previous = std::mem::replace(&mut self.session.messages, summary);
-        if let Some(original) = &mut self.context.original {
-            original.extend(previous.drain(2..));
-        } else {
-            self.context.original = Some(previous);
-        }
+        self.context
+            .replace_summary(&mut self.session.messages, summary);
         self.recount();
         self.note(
             format!("Compacted locally · /compact undo · {}", self.usage_label()),
@@ -159,6 +101,54 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_keeps_user_guidance_separate_from_automatic_followups_and_swarm_reports() {
+        let mut ui = testing::ui_with_model();
+        ui.choice.as_mut().unwrap().input_limit = Some(512);
+        ui.session
+            .messages
+            .push(Message::User("original task ".repeat(2000)));
+        ui.session
+            .messages
+            .push(Message::User("leave the files unchanged".into()));
+        for n in 0..10 {
+            ui.session.messages.push(Message::User(format!(
+                "[Swarm posts] qa: report {n} {}",
+                "status ".repeat(300)
+            )));
+            ui.session.messages.push(Message::User(format!(
+                "[Automatic follow-up for original task] run check {n}"
+            )));
+        }
+        ui.compact("");
+        assert_eq!(ui.session.messages.len(), 2);
+        let Message::Assistant(summary) = &ui.session.messages[1] else {
+            panic!()
+        };
+        assert!(summary.text.contains("leave the files unchanged"));
+        assert!(summary.text.contains("qa: report"));
+        ui.session.messages.push(Message::Assistant(Reply {
+            text: "the next response".repeat(2500),
+            ..Default::default()
+        }));
+        ui.compact("");
+        let Message::Assistant(summary) = &ui.session.messages[1] else {
+            panic!()
+        };
+        assert!(summary.text.contains("leave the files unchanged"));
+        assert!(summary.text.contains("the next response"));
+        assert!(
+            !summary
+                .text
+                .contains("Review the previous conversation summary.")
+        );
+        ui.compact("undo");
+        assert_eq!(ui.session.messages.len(), 23);
+        assert!(
+            matches!(&ui.session.messages[1], Message::User(s) if s == "leave the files unchanged")
+        );
+    }
+
     #[test]
     fn compact_preserves_results_and_queued_input() {
         let mut ui = testing::ui_with_model();

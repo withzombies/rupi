@@ -1,15 +1,10 @@
 //! Rebuild only the rejected request. Keep the journal and tool ledger intact.
 use super::*;
 
+use crate::context::{self, ENTRY_BYTES, Notice};
+
 fn excerpt(text: &str) -> String {
-    if text.len() <= 640 {
-        return text.into();
-    }
-    format!(
-        "{} … {}",
-        &text[..text.floor_char_boundary(300)],
-        &text[text.ceil_char_boundary(text.len() - 320)..]
-    )
+    context::excerpt(text, ENTRY_BYTES)
 }
 
 /// A user-role message can also be a tool notice, a worker post or an
@@ -42,6 +37,7 @@ impl TurnInput {
         };
         let mut failure = None;
         let mut worker = None;
+        let mut automatic = None;
         let mut answer = None;
         let mut last = None;
         for (i, m) in history.iter().enumerate() {
@@ -53,16 +49,17 @@ impl TurnInput {
                     if self.steering.binary_search(&i).is_ok() {
                         continue;
                     }
-                    if s.starts_with("[Swarm posts") {
-                        worker = Some(excerpt(s));
-                    } else if s.starts_with("[Background Bash")
-                        || s.starts_with("[User command")
-                        || s.starts_with("[Turn diff")
-                    {
-                        if s.contains("failed") || s.contains("exit status") {
-                            failure = Some(excerpt(s));
+                    match context::notice(s) {
+                        Some(Notice::Automatic) if i > task_index => automatic = Some(excerpt(s)),
+                        Some(Notice::Worker) => worker = Some(excerpt(s)),
+                        Some(Notice::Tool) => {
+                            let entry = excerpt(s);
+                            if s.contains("failed") || s.contains("exit status") {
+                                failure = Some(entry.clone());
+                            }
+                            last = Some(entry);
                         }
-                        last = Some(excerpt(s));
+                        _ => (),
                     }
                 }
                 Message::Assistant(r) if !r.text.is_empty() => answer = Some(excerpt(&r.text)),
@@ -89,6 +86,7 @@ impl TurnInput {
             ("Latest failure", failure),
             ("Worker report", worker),
             ("Latest result", last),
+            ("Automated context", automatic),
         ] {
             if let Some(s) = text
                 && !summary.contains(&s)
@@ -147,7 +145,7 @@ fn keeps_independent_evidence() {
 #[test]
 fn overflow_keeps_current_request_and_attachment() {
     let mut history = vec![
-        Message::User("commit everything".into()),
+        Message::User("[Automatic follow-up for old task] commit everything".into()),
         Message::user(
             "rules\n\n[Current task]\ninspect the stop button",
             vec![Image::new("image/png", b"image").unwrap()],
@@ -162,6 +160,11 @@ fn overflow_keeps_current_request_and_attachment() {
         "[Automatic follow-up for task] do another thing".into(),
     ));
     let reduced = input.reduce(&history);
-    assert!(matches!(&reduced[0], Message::UserImages {text, images}
-        if images.len() == 1 && text.contains("Latest request: stop") && text.contains("qa: checked")));
+    let Message::UserImages { text, images } = &reduced[0] else {
+        panic!()
+    };
+    assert_eq!(images.len(), 1);
+    assert!(text.contains("qa: checked"));
+    assert!(text.contains("Automated context: [Automatic follow-up for task] do another thing"));
+    assert!(text.ends_with("Latest request: stop"));
 }

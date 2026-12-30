@@ -1195,20 +1195,11 @@ impl Agent {
                     .await
                     .unwrap_or_else(|e| self.worker_failure(who, e, &progress));
                 self.observer.event(who, Event::Done);
-                let report = format!("[{who}] {result}");
-                let room = budget.saturating_sub(1);
-                if report.len() <= room {
-                    report
-                } else {
-                    let marker = "\n[report shortened]\n";
-                    let keep = room.saturating_sub(marker.len()) / 2;
-                    format!(
-                        "{}{}{}",
-                        &report[..report.floor_char_boundary(keep)],
-                        marker,
-                        &report[report.ceil_char_boundary(report.len() - keep)..]
-                    )
-                }
+                crate::context::with_marker(
+                    &format!("[{who}] {result}"),
+                    budget.saturating_sub(1),
+                    "\n[report shortened]\n",
+                )
             })
             .buffered(self.workers)
             .collect::<Vec<_>>()

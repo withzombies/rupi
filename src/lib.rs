@@ -1,6 +1,10 @@
 //! Composable local-first coding agent.
 #[cfg(feature = "coding")]
 mod agent;
+#[cfg(feature = "coding")]
+mod context;
+#[cfg(feature = "coding")]
+pub use context::compact_history;
 pub mod discovery;
 pub mod http;
 pub mod sdk;

@@ -13,6 +13,7 @@ Run these filters from the repository root. They use no live model or provider c
 | Does a correction pause the right turns? | `cargo test --locked --bin rupi queue::schedule` | [Scheduling](../src/ui/queue/schedule.rs) |
 | What does the agent actually see after Enter and Tab? | `cargo test --locked --bin rupi enter_and_tab_run` | [Keyboard and journal](../src/ui/queue/tests.rs) |
 | Can a malformed answer consume the final step? | `cargo test --locked --lib agent::recovery` | [Recovery](../src/agent/recovery.rs) |
+| Can compaction be undone after another turn? | `cargo test --locked --bin rupi ui::context` | [Excerpts](../src/context.rs) and [terminal history](../src/ui/context.rs) |
 | What survives a rejected context? | `cargo test --locked overflow` | [Reduced context](../src/agent/overflow.rs) and [HTTP replay](../tests/http/recovery.rs) |
 | Should a provider request retry? | `cargo test --locked --lib http::retry` | [Backoff and hints](../src/http/retry.rs) |
 | Can a worker write after a denial? | `cargo test --locked --test agent approvals` | [Approvals](../tests/agent/approvals.rs) |
