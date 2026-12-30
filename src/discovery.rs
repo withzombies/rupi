@@ -16,14 +16,54 @@ pub struct Choice {
     pub loaded: bool,
     pub endpoint: Endpoint,
     pub context: Option<u64>,
+    pub input_limit: Option<u64>,
+    pub output_limit: Option<u32>,
 }
 impl Choice {
     /// Ollama advertises modalities separately from the model catalog.
     pub async fn check_vision(&mut self) -> Option<bool> {
-        if self.vision.is_none() && self.provider == "ollama" {
-            self.vision = self.endpoint.ollama_vision(&self.id).await.ok().flatten();
+        if (self.vision.is_none() || self.context.is_none())
+            && self.provider == "ollama"
+            && let Ok((vision, context)) = self.endpoint.ollama_details(&self.id).await
+        {
+            self.vision = self.vision.or(vision);
+            self.context = self.context.or(context);
+            self.cap_output();
         }
         self.vision
+    }
+    /// A context window and a generation limit describe different things.
+    /// Leave room for input in a shared window. Never infer an output
+    /// ceiling from a limit that applies only to input tokens.
+    pub fn cap_output(&mut self) {
+        let mut n = self.endpoint.max_tokens;
+        if let Some(limit) = self.output_limit {
+            n = n.min(limit);
+        }
+        if let Some(context) = self.context {
+            n = n.min((context / 2).clamp(1, u32::MAX as u64) as u32);
+        }
+        self.endpoint.max_tokens = n;
+    }
+    pub fn limits(&self) -> String {
+        let mut limits = vec![];
+        if let Some(n) = self.context {
+            limits.push(format!("{n} ctx"));
+        }
+        if let Some(n) = self.input_limit {
+            limits.push(format!("{n} input"));
+        }
+        if limits.is_empty() {
+            limits.push("ctx unknown".into());
+        }
+        limits.push(format!(
+            "output {}",
+            self.output_limit
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into())
+        ));
+        limits.push(format!("request {}", self.endpoint.max_tokens));
+        limits.join(" · ")
     }
     pub fn label(&self) -> String {
         format!("{}/{}", self.provider, self.id)
@@ -87,22 +127,26 @@ impl Config {
                         }
                         let mut endpoint = ep.clone();
                         endpoint.effort = endpoint.effort.or(entry.effort);
-                        if let Some(limit) = entry.output_limit {
-                            endpoint.max_tokens = endpoint.max_tokens.min(limit)
+                        // The Superalloy NemoChonk profile needs room for reasoning
+                        // and a complete edit. A caller's explicit limit wins.
+                        if entry.effort.is_some()
+                            && !endpoint.explicit_max
+                            && endpoint.max_tokens == 8192
+                        {
+                            endpoint.max_tokens = 32768;
                         }
-                        if let Some(context) = entry.context {
-                            endpoint.max_tokens = endpoint
-                                .max_tokens
-                                .min((context / 2).max(1).min(u32::MAX as u64) as u32)
-                        }
-                        all.models.push(Choice {
+                        let mut choice = Choice {
                             vision: entry.vision,
                             provider: name.clone(),
                             id: entry.id,
                             loaded: entry.loaded,
                             endpoint,
                             context: entry.context,
-                        })
+                            output_limit: entry.output_limit,
+                            input_limit: entry.input_limit,
+                        };
+                        choice.cap_output();
+                        all.models.push(choice)
                     }
                 }
                 Err(e) => all.errors.push(format!("{name}: {e:#}")),

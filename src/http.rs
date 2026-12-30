@@ -48,6 +48,7 @@ pub struct Endpoint {
     base: String,
     key: Option<String>,
     pub max_tokens: u32,
+    pub(crate) explicit_max: bool,
     pub effort: Option<Effort>,
     pub stream: bool,
 }
@@ -93,6 +94,7 @@ pub(crate) struct Entry {
     pub loaded: bool,
     pub context: Option<u64>,
     pub output_limit: Option<u32>,
+    pub input_limit: Option<u64>,
     pub effort: Option<Effort>,
 }
 fn positive(v: &Value) -> Option<u64> {
@@ -105,6 +107,11 @@ impl Endpoint {
             .expect("validated base URL")
             .origin()
             .ascii_serialization()
+    }
+    /// Pin the output budget through discovery, including a deliberate 8192.
+    pub fn set_max_tokens(&mut self, n: u32) {
+        self.max_tokens = n.max(1);
+        self.explicit_max = true;
     }
     pub fn set_api(&mut self, api: Api) {
         self.api = api
@@ -136,6 +143,7 @@ impl Endpoint {
             base,
             key,
             max_tokens: 8192,
+            explicit_max: false,
             effort: None,
             stream: true,
         })
@@ -185,17 +193,33 @@ impl Endpoint {
                 let Some(id) = m["id"].as_str().or_else(|| m["name"].as_str()) else {
                     continue;
                 };
-                let context = [
-                    "context_length",
-                    "max_context_length",
-                    "max_input_tokens",
-                    "context_window",
-                    "max_model_len",
-                ]
-                .iter()
-                .find_map(|k| positive(&m[k]));
-                let output_limit =
-                    positive(&m["max_output_tokens"]).and_then(|n| n.try_into().ok());
+                let metadata =
+                    |paths: &[&str]| paths.iter().find_map(|p| m.pointer(p).and_then(positive));
+                let context = metadata(&[
+                    "/context_length",
+                    "/max_context_length",
+                    "/context_window",
+                    "/max_model_len",
+                    "/superalloy/max_model_len",
+                    "/limits/context_window",
+                    "/top_provider/context_length",
+                ]);
+                let input_limit = metadata(&["/max_input_tokens", "/limits/max_input_tokens"]);
+                let output_limit = metadata(&[
+                    "/max_output_tokens",
+                    "/max_completion_tokens",
+                    "/top_provider/max_completion_tokens",
+                    "/superalloy/max_output_tokens",
+                    "/limits/max_output_tokens",
+                ])
+                .or_else(|| {
+                    if self.api == Api::Anthropic {
+                        positive(&m["max_tokens"])
+                    } else {
+                        None
+                    }
+                })
+                .and_then(|n| n.try_into().ok());
                 let effort = (self.api == Api::OpenAi
                     && (m["owned_by"] == "superalloy" || m["superalloy"].is_object())
                     && id.to_ascii_lowercase().contains("nemochonk"))
@@ -207,6 +231,7 @@ impl Endpoint {
                     loaded: m["loaded"] == true || m["status"] == "loaded",
                     context,
                     output_limit,
+                    input_limit,
                 });
             }
             if self.api != Api::Anthropic || page["has_more"] != true {
@@ -237,7 +262,7 @@ impl Endpoint {
         }
         Ok(entries)
     }
-    pub(crate) async fn ollama_vision(&self, id: &str) -> Result<Option<bool>> {
+    pub(crate) async fn ollama_details(&self, id: &str) -> Result<(Option<bool>, Option<u64>)> {
         let url = format!("{}/api/show", self.base.trim_end_matches("/v1"));
         let response = self
             .auth(self.client.post(url))
@@ -245,7 +270,12 @@ impl Endpoint {
             .json(&json!({"model":id}))
             .send()
             .await?;
-        Ok(vision(&checked(response).await?.json::<Value>().await?))
+        let info = checked(response).await?.json::<Value>().await?;
+        let arch = info["model_info"]["general.architecture"]
+            .as_str()
+            .unwrap_or_default();
+        let context = positive(&info["model_info"][format!("{arch}.context_length")]);
+        Ok((vision(&info), context))
     }
     pub fn model(&self, id: impl Into<String>) -> HttpModel {
         HttpModel {
@@ -383,8 +413,23 @@ struct PartialCall {
     name: String,
     args: String,
 }
+/// An incomplete generation is never a dispatchable tool exchange.
+#[derive(Debug)]
+pub struct OutputLimit(pub u32);
+impl std::fmt::Display for OutputLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Response reached the {}-token request limit · incomplete calls discarded. Use /effort low, /tokens or --max-tokens.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for OutputLimit {}
+
 #[derive(Default)]
 struct Output {
+    max_tokens: u32,
     reply: Reply,
     calls: BTreeMap<u64, PartialCall>,
     finished: bool,
@@ -442,15 +487,10 @@ impl Output {
                     }
                 }
                 if let Some(reason) = choice["finish_reason"].as_str() {
-                    ensure!(
-                        !matches!(reason, "length" | "content_filter"),
-                        "generation stopped: {reason}{}",
-                        if reason == "length" {
-                            " · lower reasoning effort or increase --max-tokens"
-                        } else {
-                            ""
-                        }
-                    );
+                    if matches!(reason, "length" | "max_tokens") {
+                        return Err(OutputLimit(self.max_tokens).into());
+                    }
+                    ensure!(reason != "content_filter", "generation stopped: {reason}");
                     self.finished = true;
                 }
             }
@@ -478,10 +518,9 @@ impl Output {
                         }
                     }
                 }
-                ensure!(
-                    v["stop_reason"] != "max_tokens" && v["delta"]["stop_reason"] != "max_tokens",
-                    "generation reached max_tokens"
-                );
+                if v["stop_reason"] == "max_tokens" || v["delta"]["stop_reason"] == "max_tokens" {
+                    return Err(OutputLimit(self.max_tokens).into());
+                }
             }
         }
         Ok(())
@@ -546,7 +585,10 @@ impl Model for HttpModel {
             .post(format!("{}/{path}", ep.base))
             .json(&self.body(&r));
         let res = checked(ep.auth(req).send().await?).await?;
-        let mut output = Output::default();
+        let mut output = Output {
+            max_tokens: ep.max_tokens,
+            ..Default::default()
+        };
         if res
             .headers()
             .get("content-type")

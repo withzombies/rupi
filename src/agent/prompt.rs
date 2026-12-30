@@ -1,16 +1,46 @@
-//! Keep policy in Rust. The model only needs its job and the tools available now.
+//! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
 impl Agent {
-    pub(super) fn prompt(&self, run: &Run<'_>, tools: &[Tool]) -> String {
+    pub(super) fn prompt(
+        &self,
+        run: &Run<'_>,
+        tools: &[Tool],
+        launching: bool,
+        access: Access,
+    ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
-        let mut lines = vec![];
-        if run.lead() {
-            lines.push("You are rupi, a coding agent. Do the task. When asked to build or fix something, inspect relevant code, implement it, verify and report briefly.".to_owned());
+        let role = if launching {
+            let abilities = match access {
+                Access::Read => "inspect and report (read-only)",
+                Access::Write => "inspect, write and edit files",
+                Access::Ask | Access::All => "inspect, implement and run checks",
+            };
+            let count = match self.workers {
+                1 => "one".to_string(),
+                2 => "two".to_string(),
+                n => format!("2–{n}"),
+            };
+            format!(
+                "You are rupi, the swarm lead. Start with one subagent call assigning {count} named workers. They can {abilities}. Give each an independent deliverable, separate files and enough context. You will coordinate, integrate and verify."
+            )
+        } else if !run.lead() {
+            format!(
+                "You are {}, a rupi worker. Complete your assignment. Report changes, evidence and blockers briefly.",
+                run.who
+            )
+        } else if run.mode == Mode::Swarm {
+            format!(
+                "You are rupi, the swarm lead. Coordinate first. Unblock workers via post. Await reports with board(wait=30). Reuse idle names via subagent ({} concurrent workers max). Own separate work, integrate and verify.",
+                self.workers
+            )
         } else {
-            lines.push(format!("You are {}, a rupi worker. Complete your assignment. Report changes, evidence and blockers to the lead.",run.who));
-        }
-        lines.push(format!("Workspace: {}", self.workspace.root().display()));
+            "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()
+        };
+        let mut lines = vec![
+            role,
+            format!("Workspace: {}", self.workspace.root().display()),
+        ];
         if self.workspace.roots().len() > 1 {
             lines.push(format!(
                 "Extra directories: {:?}",
@@ -18,18 +48,24 @@ impl Agent {
             ));
         }
         if has("write") {
-            lines.push("Use read, grep, find and ls to inspect. Use edit for focused changes and write for new files. Start as soon as you have enough context.".into());
-        } else {
+            lines.push("Inspect with read, grep, find and ls. Start early. Always create files with write and change them with edit.".into());
+        } else if has("read") {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("bash") {
-            lines.push("Run checks with bash (offline, temporary HOME).".into());
+            lines.push("Use bash for builds and checks (offline). For temporary tests use write with $TMPDIR/name and run them there.".into());
         }
-        if run.lead() {
-            lines.push(format!("Track complex work with update_plan. Delegate independent tasks with subagent (up to {} workers).",self.workers));
+        if has("update_plan") {
+            lines.push("Track complex work with update_plan.".into());
+            if run.mode != Mode::Swarm {
+                lines.push(format!(
+                    "Delegate independent tasks with subagent (up to {} workers).",
+                    self.workers
+                ));
+            }
         }
         if has("ask_user") {
-            lines.push("Use ask_user only for blocking decisions.".into());
+            lines.push("Use ask_user for blocking decisions.".into());
         }
         if has("web_search") {
             lines.push("Use web_search for external sources.".into());
@@ -37,8 +73,7 @@ impl Agent {
         match run.mode {
             Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
-            Mode::Swarm if run.lead() => lines.push("Launch workers on separate files. Stay active. Coordinate via post, await reports with board, reuse idle names for follow-ups and verify integration.".into()),
-            Mode::Swarm => lines.push("Use post to tell affected peers about interfaces, blockers and failed approaches early. Broadcast shared findings only. Check board for updates.".into()),
+            Mode::Swarm if !run.lead() => lines.push("Use post for brief warnings, interface decisions and blockers. Address affected peers directly. Check board for updates.".into()),
             _ => (),
         }
         if !run.roster.is_empty() {

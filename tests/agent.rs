@@ -284,7 +284,7 @@ impl Model for LiveLead {
             "lead" => match calls {
                 0 => call(
                     "subagent",
-                    json!({"tasks":[{"name":"first","task":"wait for guidance"}]}),
+                    json!({"tasks":[{"name":"first","task":"wait for guidance"},{"name":"qa","task":"review the plan"}]}),
                 ),
                 1 => {
                     assert!(history.contains("Started"));
@@ -302,6 +302,7 @@ impl Model for LiveLead {
             "first" if history.contains("proceed") => say("received guidance"),
             "first" => call("board", json!({"wait":15})),
             "second" => say("second report"),
+            "qa" => say("ready"),
             _ => panic!(),
         })
     }
@@ -364,6 +365,7 @@ async fn changing_access_unblocks_active_swarm_approval() {
     let observer = Arc::new(Waiting(tokio::sync::Notify::new()));
     a.model = observer.clone();
     a.observer = observer.clone();
+    a.workers = 1;
     a.access = Access::Ask;
     let control = a.access_channel();
     let mut session = Session::default();
@@ -441,11 +443,11 @@ impl Model for CheckPrompt {
         ] {
             assert_eq!(has(name), sys.contains(name), "{name}: {sys}");
         }
-        if r.agent == "lead" && has("post") && r.messages.len() == 1 {
-            assert!(sys.contains("board") && sys.contains("post"));
+        if r.agent == "lead" && r.tools.len() == 1 && has("subagent") {
+            assert!(sys.contains("swarm") && sys.contains("subagent"));
             return Ok(call(
                 "subagent",
-                json!({"tasks":[{"name":"dev","task":"check"}]}),
+                json!({"tasks":[{"name":"dev","task":"check"},{"name":"qa","task":"test"}]}),
             ));
         }
         if r.agent != "lead" {
@@ -582,6 +584,7 @@ async fn user_can_steer_a_worker_and_sender_expires_with_the_swarm() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = agent(&dir);
     let steer = Arc::new(Steer::default());
+    a.workers = 1;
     a.model = steer.clone();
     a.observer = steer.clone();
     let mut s = Session::default();
@@ -760,4 +763,157 @@ async fn malformed_batch_is_rejected_before_any_tool_runs() {
     assert!(err.to_string().contains("duplicate"), "{err}");
     assert!(s.messages.is_empty());
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+struct Scratch;
+#[async_trait::async_trait]
+impl Model for Scratch {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        assert!(r.system.contains("$TMPDIR"));
+        let step = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count();
+        let last = match r.messages.last() {
+            Some(Message::Results(v)) => Some(&v[0]),
+            _ => None,
+        };
+        if step == 1 {
+            let result = last.unwrap();
+            assert!(
+                result.error
+                    && result.content.contains("write")
+                    && result.content.contains("$TMPDIR"),
+                "{:?}",
+                result.content
+            );
+        } else if let Some(result) = last {
+            assert!(!result.error, "{:?}", result.content);
+        }
+        Ok(match step {
+            0 => call(
+                "bash",
+                json!({"command":"touch shell-ran; cat >/tmp/kq_signal_test.cpp <<'EOF'\nint main(){}\nEOF\nc++ /tmp/kq_signal_test.cpp"}),
+            ),
+            1 => call(
+                "write",
+                json!({"path":"$TMPDIR/test.cpp","content":"int main(){}"}),
+            ),
+            2 => call(
+                "edit",
+                json!({"path":"$TMPDIR/test.cpp","edits":[{"oldText":"{}","newText":"{return 0;}"}]}),
+            ),
+            3 => call(
+                "bash",
+                json!({"command":"test -f \"$TMPDIR/test.cpp\" && printf '%s' \"$TMPDIR\""}),
+            ),
+            _ => say(&last.unwrap().content),
+        })
+    }
+}
+#[tokio::test]
+async fn steer_shell_writes_to_private_temporary_files_even_in_yolo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Scratch);
+    a.access = Access::All;
+    let path = a
+        .run(&mut Session::default(), "test a compiler probe", Mode::Chat)
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&path).is_absolute());
+    assert!(
+        !std::path::Path::new(&path).exists(),
+        "scratch outlived its assignment"
+    );
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+struct Manager(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl Model for Manager {
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        let has = |name| r.tools.iter().any(|t| t.name == name);
+        let step = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Assistant(_)))
+            .count();
+        let history = format!("{:?}", r.messages);
+        if r.agent != "lead" {
+            assert!(has("write") && has("bash"));
+            if r.agent == "impl" {
+                self.0.notified().await;
+            }
+            return Ok(say("ready"));
+        }
+        if step < 3 {
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "subagent");
+            assert_eq!(r.tools[0].schema["properties"]["tasks"]["minItems"], 2);
+            return Ok(match step {
+                0 => call("write", json!({"path":"premature","content":"no"})),
+                1 => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"solo","task":"do everything"}]}),
+                ),
+                _ => call(
+                    "subagent",
+                    json!({"tasks":[{"name":"impl","task":"implement"},{"name":"qa","task":"test"}]}),
+                ),
+            });
+        }
+        if step == 3 {
+            assert!(has("board") && has("post") && has("subagent"));
+            assert!(has("bash") && has("write") && has("read") && has("web_search"));
+            assert!(r.system.contains("Coordinate") && r.system.contains("web_search"));
+            assert!(history.contains("Started impl, qa"));
+            return Ok(call("write", json!({"path":"lead","content":"own work"})));
+        }
+        if step == 4 {
+            assert!(history.contains("Wrote 8 bytes"));
+            self.0.notify_one();
+            return Ok(call("board", json!({"wait":1})));
+        }
+        if !history.contains("impl → lead: Report:") || !history.contains("qa → lead: Report:")
+        {
+            return Ok(call("board", json!({"wait":1})));
+        }
+        assert!(has("bash") && has("write") && has("read"));
+        Ok(if history.contains("Wrote 3 bytes") {
+            say("integrated")
+        } else {
+            call("write", json!({"path":"result","content":"yes"}))
+        })
+    }
+}
+#[tokio::test]
+async fn swarm_delegates_first_coordinates_while_busy_and_integrates_after_reports() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = agent(&d);
+    a.model = Arc::new(Manager(Default::default()));
+    a.search = Some(Arc::new(
+        search::Exa::new("fake".into(), "http://127.0.0.1:1").unwrap(),
+    ));
+    a.access = Access::All;
+    let mut session = Session::default();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        a.run(&mut session, "build", Mode::Swarm),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, "integrated");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("result")).unwrap(),
+        "yes"
+    );
+    assert!(!d.path().join("premature").exists());
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("lead")).unwrap(),
+        "own work"
+    );
+    assert_eq!(session.posts.len(), 2);
 }

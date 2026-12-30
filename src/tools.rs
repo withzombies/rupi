@@ -29,7 +29,7 @@ pub fn definitions(writable: bool) -> Vec<Tool> {
         });
         tools.push(Tool::new(
             "bash",
-            "Execute a shell command in the workspace. Timeout in seconds (default 120).",
+            "Run commands, builds and checks in the workspace. Create files with write and change them with edit. Timeout in seconds (default 120).",
             json!({"command":string,"timeout":number}),
             &["command"],
         ));
@@ -44,7 +44,7 @@ pub fn definitions(writable: bool) -> Vec<Tool> {
         ));
         tools.push(Tool::new(
             "write",
-            "Create or overwrite a file, creating parent directories.",
+            "Create or overwrite a file, creating parent directories. Use $TMPDIR/name for temporary files shared with bash during this assignment.",
             json!({"path":path,"content":string}),
             &["path", "content"],
         ));
@@ -103,6 +103,7 @@ pub enum Preview {
 pub struct Workspace {
     roots: Vec<PathBuf>,
     dirs: Vec<Arc<Dir>>,
+    scratch: Option<Arc<tempfile::TempDir>>,
     mutations: Arc<std::sync::Mutex<()>>,
 }
 impl Workspace {
@@ -110,6 +111,7 @@ impl Workspace {
         let mut ws = Self {
             roots: vec![],
             dirs: vec![],
+            scratch: None,
             mutations: Default::default(),
         };
         ws.grant(root)?;
@@ -137,7 +139,8 @@ impl Workspace {
     }
     pub fn reset_grants(&mut self) {
         self.roots.truncate(1);
-        self.dirs.truncate(1)
+        self.dirs.truncate(1);
+        self.scratch = None
     }
     fn locate(&self, path: &Path) -> Result<(&Dir, PathBuf)> {
         for (root, dir) in self.roots.iter().zip(&self.dirs) {
@@ -154,8 +157,24 @@ impl Workspace {
         }
         bail!("outside granted directories")
     }
+    // Only assignment-local clones get this grant. Keep HOME per command.
+    // File tools never expand environment variables or resolve the host /tmp.
+    pub(crate) fn prepare_scratch(&mut self) -> Result<()> {
+        if self.scratch.is_none() {
+            let dir = tempfile::Builder::new().prefix("rupi-").tempdir()?;
+            self.grant(dir.path())?;
+            self.scratch = Some(Arc::new(dir));
+        }
+        Ok(())
+    }
     pub(crate) fn resolve(&self, s: &str) -> Result<PathBuf> {
-        let path = self.root().join(s);
+        let path = if self.scratch.is_some()
+            && let Ok(rel) = Path::new(s).strip_prefix("$TMPDIR")
+        {
+            self.roots.last().unwrap().join(rel)
+        } else {
+            self.root().join(s)
+        };
         ensure!(
             !path.components().any(|p| p == Component::ParentDir),
             "parent traversal is not allowed"
@@ -216,7 +235,14 @@ impl Workspace {
         preview: Option<Preview>,
     ) -> Result<String> {
         if name == "bash" {
-            return shell(&self.roots, args).await;
+            return shell(
+                &self.roots,
+                self.scratch
+                    .as_ref()
+                    .map(|_| self.roots.last().unwrap().as_path()),
+                args,
+            )
+            .await;
         }
         let (w, n, a) = (self.clone(), name.to_owned(), args.clone());
         tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await?
@@ -482,10 +508,14 @@ impl Drop for ProcessGroup {
         let _ = nix::sys::signal::killpg(self.0, nix::sys::signal::Signal::SIGKILL);
     }
 }
-async fn shell(roots: &[PathBuf], a: &Value) -> Result<String> {
+async fn shell(roots: &[PathBuf], tmp: Option<&Path>, a: &Value) -> Result<String> {
     let timeout = count(a, "timeout", 120)?.clamp(1, 86400);
     let scratch = tempfile::tempdir()?;
-    let mut child = crate::sandbox::shell(roots, &scratch.path().canonicalize()?)?
+    let mut launcher = crate::sandbox::shell(roots, &scratch.path().canonicalize()?)?;
+    if let Some(tmp) = tmp {
+        launcher.env("TMPDIR", tmp);
+    }
+    let mut child = launcher
         .arg(crate::sandbox::script(field(a, "command")?))
         .process_group(0)
         .kill_on_drop(true)

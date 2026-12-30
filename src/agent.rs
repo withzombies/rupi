@@ -1,4 +1,5 @@
 mod prompt;
+mod shell;
 mod swarm;
 use crate::{
     tools::{Workspace, clip, field},
@@ -15,6 +16,7 @@ use std::{
     time::Duration,
 };
 pub use swarm::SwarmInput;
+const LAUNCH: &str = "Launch the team first. Call subagent once with independent named tasks.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -206,7 +208,12 @@ impl Agent {
             .as_ref()
             .map_or(self.access, |rx| *rx.borrow())
     }
-    async fn authorize(&self, run: &Run<'_>, call: &Call) -> Result<Option<tools::Preview>> {
+    async fn authorize(
+        &self,
+        run: &Run<'_>,
+        call: &Call,
+        files: &Workspace,
+    ) -> Result<Option<tools::Preview>> {
         ensure!(run.mode != Mode::Plan, "plan is read only");
         let mut changes = self.live_access.clone();
         loop {
@@ -217,7 +224,7 @@ impl Agent {
                 Access::All => return Ok(None),
                 Access::Write if call.name != "bash" => return Ok(None),
                 Access::Ask => {
-                    let preview = self.workspace.preview(&call.name, &call.args)?;
+                    let preview = files.preview(&call.name, &call.args)?;
                     let decision = self.observer.approve_preview(run.who, call, &preview);
                     let approved = if let Some(rx) = &mut changes {
                         tokio::select! {
@@ -292,15 +299,18 @@ impl Agent {
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let who = run.who;
+            let mut files = self.workspace.clone();
             let mut recommendations = HashSet::new();
             let objective = match history.last() {
                 Some(Message::User(s) | Message::UserImages { text: s, .. }) => s.clone(),
                 _ => String::new(),
             };
-            let mut delegated = false;
+            let mut launching = run.mode == Mode::Swarm && run.lead();
+            let mut uncoordinated = 0;
             let mut inspections = 0;
             let mut reminded = false;
-            for _ in 0..self.max_steps {
+            let mut retried_length = false;
+            for step in 0..self.max_steps {
                 if run.mode == Mode::Swarm {
                     let (end, posts) = run.board.read(who, run.cursor);
                     run.cursor = end;
@@ -333,10 +343,37 @@ impl Agent {
                     &["query"],
                 ));
                 }
-                let system = self.prompt(&run, &tools);
-                let reply =
-                    sdk::infer(&*self.model, &*self.observer, who, &system, history, &tools)
-                        .await?;
+                // Delegate first. Once the team starts, the lead retains its own
+                // file, shell and search tools while the pool runs concurrently.
+                if launching {
+                    tools.retain(|tool| tool.name == "subagent");
+                    let tasks = &mut tools[0].schema["properties"]["tasks"];
+                    tasks["minItems"] = json!(self.workers.min(2));
+                    tasks["maxItems"] = json!(self.workers);
+                }
+                let system = self.prompt(&run, &tools, launching, access);
+                let reply = match sdk::infer(
+                    &*self.model,
+                    &*self.observer,
+                    who,
+                    &system,
+                    history,
+                    &tools,
+                )
+                .await
+                {
+                    Err(e)
+                        if e.is::<http::OutputLimit>()
+                            && !retried_length
+                            && step + 1 < self.max_steps =>
+                    {
+                        retried_length = true;
+                        self.observer.event(who,Event::Next("Output limit reached. Discarding incomplete calls and retrying once with a smaller step."));
+                        history.push(Message::User("[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.".into()));
+                        continue;
+                    }
+                    other => other?,
+                };
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
                     ensure!(!reply.text.trim().is_empty(), "empty response from model");
@@ -362,10 +399,8 @@ impl Agent {
                             continue;
                         }
                     }
-                    if run.lead() && run.mode == Mode::Swarm && !delegated {
-                        history.push(Message::User(
-                            "Launch the swarm using subagent with multiple named tasks.".into(),
-                        ));
+                    if launching {
+                        history.push(Message::User(LAUNCH.into()));
                         continue;
                     }
                     if run.lead() && run.mode == Mode::Persistent {
@@ -409,14 +444,27 @@ impl Agent {
                 for call in &reply.calls {
                     self.observer.event(who, Event::Tool(call));
                     let outcome = if !tools.iter().any(|t| t.name == call.name) {
-                        Err(anyhow::anyhow!("tool unavailable in this mode"))
+                        Err(anyhow::anyhow!(if launching {
+                            LAUNCH
+                        } else {
+                            "tool unavailable in this mode"
+                        }))
+                    } else if launching
+                        && call.args["tasks"]
+                            .as_array()
+                            .is_some_and(|jobs| jobs.len() < self.workers.min(2))
+                    {
+                        Err(anyhow::anyhow!(
+                            "Launch at least {} workers together in one subagent call. Split implementation and tests or investigation and review.",
+                            self.workers.min(2)
+                        ))
                     } else if call.name == "finish_goal" {
                         goal(&call.args, reply.calls.len()).inspect(|s| finish = Some(s.clone()))
                     } else {
-                        self.invoke(&mut run, call).await
+                        self.invoke(&mut run, call, &mut files).await
                     };
                     if call.name == "subagent" && outcome.is_ok() {
-                        delegated = true
+                        launching = false
                     }
                     let mut result = ToolResult::from_call(call, outcome);
                     result.content = clip(result.content);
@@ -427,6 +475,20 @@ impl Agent {
                     results.push(result);
                 }
                 history.push(Message::Results(results));
+                if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {
+                    if reply
+                        .calls
+                        .iter()
+                        .any(|c| matches!(c.name.as_str(), "board" | "post" | "subagent"))
+                    {
+                        uncoordinated = 0;
+                    } else {
+                        uncoordinated += 1;
+                        if uncoordinated == 4 {
+                            history.push(Message::User(format!("[Swarm] {} Check progress and unblock workers before continuing your work.",run.board.pool.status())));
+                        }
+                    }
+                }
                 if !reminded && tools.iter().any(|t| t.name == "edit") {
                     for call in &reply.calls {
                         match call.name.as_str() {
@@ -485,7 +547,12 @@ impl Agent {
         ensure!(reply.calls.len() == 1, "review must call recommend or stop");
         Ok(reply.calls.into_iter().next().unwrap())
     }
-    async fn invoke(&self, run: &mut Run<'_>, call: &Call) -> Result<String> {
+    async fn invoke(
+        &self,
+        run: &mut Run<'_>,
+        call: &Call,
+        files: &mut Workspace,
+    ) -> Result<String> {
         let a = &call.args;
         match call.name.as_str() {
             "update_plan" => {
@@ -561,8 +628,18 @@ impl Agent {
                 Ok(format!("{}\n{posts}", run.board.pool.status()))
             }
             name => {
+                if name == "bash" {
+                    shell::check(field(a, "command")?)?;
+                }
+                if name == "bash"
+                    || a["path"]
+                        .as_str()
+                        .is_some_and(|p| std::path::Path::new(p).starts_with("$TMPDIR"))
+                {
+                    files.prepare_scratch()?;
+                }
                 let preview = if matches!(name, "bash" | "write" | "edit") {
-                    self.authorize(run, call).await?
+                    self.authorize(run, call, files).await?
                 } else {
                     None
                 };
@@ -571,7 +648,7 @@ impl Agent {
                     && (!run.lead() || run.board.pool.active())
                     && let Some(owners) = run.owners
                 {
-                    let path = self.workspace.resolve(field(a, "path")?)?;
+                    let path = files.resolve(field(a, "path")?)?;
                     let mut owners = owners.lock().unwrap();
                     let owner = owners.entry(path).or_insert_with(|| run.who.to_owned());
                     ensure!(
@@ -579,7 +656,7 @@ impl Agent {
                         "file owned by {owner} in this batch; coordinate with the lead"
                     );
                 }
-                self.workspace.execute_checked(name, a, preview).await
+                files.execute_checked(name, a, preview).await
             }
         }
     }
