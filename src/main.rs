@@ -12,6 +12,8 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+mod outcomes;
+use outcomes::Outcomes;
 mod sessions;
 mod ui;
 #[derive(Parser)]
@@ -291,60 +293,6 @@ fn show(list: &Catalog) {
         eprintln!("{}", clean(e))
     }
 }
-#[derive(Default)]
-struct Outcomes {
-    failed: std::collections::BTreeSet<(String, String)>,
-    calls: std::collections::HashMap<(String, String), Call>,
-    unresolved: std::collections::BTreeMap<String, (String, Call)>,
-    sequence: u64,
-    blocked: bool,
-    interrupted: bool,
-    answer: Option<String>,
-}
-impl Outcomes {
-    fn record(&mut self, who: &str, result: &ToolResult) -> (String, Vec<String>) {
-        self.sequence += 1;
-        let id = format!("check-{}", self.sequence);
-        let mut resolves = vec![];
-        if let Some(mut call) = self.calls.remove(&(who.to_owned(), result.id.clone())) {
-            if call.name == "bash"
-                && let Some(args) = call.args.as_object_mut()
-            {
-                args.remove("timeout");
-            }
-            if result.error {
-                self.failed.insert((who.into(), id.clone()));
-                self.unresolved.insert(id.clone(), (who.into(), call));
-            } else {
-                self.unresolved.retain(|prior, (owner, old)| {
-                    let matched = owner == who && old.name == call.name && old.args == call.args;
-                    if matched {
-                        self.failed.remove(&(owner.clone(), prior.clone()));
-                        resolves.push(prior.clone());
-                    }
-                    !matched
-                });
-            }
-        }
-        if !result.error && result.name == "finish_goal" && who == "lead" {
-            self.blocked = result.content.starts_with("blocked:");
-        }
-        (id, resolves)
-    }
-    fn status(&self, error: bool, strict: bool) -> (&'static str, u8) {
-        if self.interrupted {
-            ("interrupted", 130)
-        } else if error {
-            ("failed", 1)
-        } else if self.blocked {
-            ("blocked", 2)
-        } else if strict && !self.failed.is_empty() {
-            ("failed", 1)
-        } else {
-            ("completed", 0)
-        }
-    }
-}
 type OutcomeLog = Arc<std::sync::Mutex<Outcomes>>;
 struct Print {
     json: bool,
@@ -405,11 +353,7 @@ impl Observer for Print {
         if let Event::Tool(call) = &event
             && self.json
         {
-            self.outcomes
-                .lock()
-                .unwrap()
-                .calls
-                .insert((who.into(), call.id.clone()), (*call).clone());
+            self.outcomes.lock().unwrap().start(who, call);
         }
         if let Event::Result(r) = &event {
             let (check_id, resolves) = self.outcomes.lock().unwrap().record(who, r);
@@ -511,7 +455,7 @@ async fn main() -> std::process::ExitCode {
     if json {
         println!(
             "{}",
-            serde_json::json!({"type":"final","status":status,"answer":log.answer,"error":result.err().map(|e|format!("{e:#}")),"unresolved_tools":log.failed})
+            serde_json::json!({"type":"final","status":status,"answer":log.answer,"error":result.err().map(|e|format!("{e:#}")),"unresolved_tools":log.unresolved()})
         );
     } else if let Err(e) = result {
         eprintln!("Error: {e:#}");
@@ -785,11 +729,7 @@ fi"#;
     if cli.json {
         for (id, status, report) in session.jobs.outcomes() {
             if status != "completed" {
-                outcomes
-                    .lock()
-                    .unwrap()
-                    .failed
-                    .insert(("background".into(), id.clone()));
+                outcomes.lock().unwrap().fail_background(&id);
             }
             println!(
                 "{}",
@@ -882,13 +822,4 @@ async fn verbose_ticks_keep_one_request_and_forward_its_stream() -> Result<()> {
         ["thinking", "write 24", "done"]
     );
     Ok(())
-}
-
-#[test]
-fn interruption_wins_over_tool_failures() {
-    let log = Outcomes {
-        interrupted: true,
-        ..Default::default()
-    };
-    assert_eq!(log.status(true, true), ("interrupted", 130));
 }
