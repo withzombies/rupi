@@ -1101,15 +1101,9 @@ impl Agent {
                         "Skipped before execution due to user steering. Reconsider the pending request."
                     );
                 }
-                if name == "bash" && a["background"] == true {
-                    let timeout = match preview {
-                        Some(tools::Preview::Shell { timeout, .. }) => timeout,
-                        _ => files.bash_timeout(a)?,
-                    };
-                    let id = run
-                        .board
-                        .jobs
-                        .start(files.clone(), field(a, "command")?, timeout)?;
+                if call.is_background_shell() {
+                    let (command, timeout) = files.bash_request(a, preview.as_ref())?;
+                    let id = run.board.jobs.start(files.clone(), command, timeout)?;
                     return Ok(format!(
                         "Started background shell {id}. Completion will be reported. Use shell_status with id {id} for output or to wait."
                     ));

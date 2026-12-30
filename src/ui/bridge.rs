@@ -99,7 +99,7 @@ impl Observer for Bridge {
     async fn approve_preview(&self, who: &str, c: &Call, preview: &tools::Preview) -> bool {
         self.input(
             who,
-            if c.name == "bash" && c.args["background"] == true {
+            if c.is_background_shell() {
                 format!(
                     "Background command · continues after this turn\n{}",
                     describe(&c.name, preview, &self.1)

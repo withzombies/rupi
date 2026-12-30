@@ -584,11 +584,12 @@ impl Workspace {
     }
     pub fn preview(&self, name: &str, a: &Value) -> Result<Preview> {
         if name == "bash" {
+            let (command, timeout) = self.bash_request(a, None)?;
             return Ok(Preview::Shell {
                 sandboxed: self.shell_sandbox,
                 cwd: self.root().into(),
-                command: field(a, "command")?.into(),
-                timeout: self.bash_timeout(a)?,
+                command: command.into(),
+                timeout,
             });
         }
         let path = self.resolve(field(a, "path")?)?;
@@ -622,12 +623,9 @@ impl Workspace {
         started: impl FnOnce(ShellControl),
     ) -> Result<String> {
         if name == "bash" {
-            let timeout = match preview {
-                Some(Preview::Shell { timeout, .. }) => timeout,
-                _ => self.bash_timeout(args)?,
-            };
+            let (command, timeout) = self.bash_request(args, preview.as_ref())?;
             return shell::Supervision::new(timeout)?
-                .run(self, field(args, "command")?, started)
+                .run(self, command, started)
                 .await;
         }
         let (w, n, a) = (self.clone(), name.to_owned(), args.clone());

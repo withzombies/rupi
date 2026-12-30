@@ -54,7 +54,7 @@ impl Progress {
             let command = call.args["command"].as_str()?;
             let status = if result.error {
                 "error"
-            } else if call.args["background"] == true {
+            } else if call.is_background_shell() {
                 "started in background"
             } else {
                 "succeeded"

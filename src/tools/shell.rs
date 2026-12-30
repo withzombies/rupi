@@ -1,6 +1,6 @@
 //! A shell belongs to a single tool call. Only its observer can change a live
 //! deadline. Each worker shares the workspace policy for future commands.
-use super::{MAX, Workspace};
+use super::{MAX, Preview, Workspace, field};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -15,6 +15,13 @@ pub(super) const DEFAULT_LIMITS: (u64, u64) = (120, 600);
 fn validate(seconds: u64) -> Result<()> {
     ensure!((1..=86400).contains(&seconds), "expected 1–86400 seconds");
     Ok(())
+}
+
+impl crate::Call {
+    /// A successful result from this call acknowledges a launch, not an exit.
+    pub fn is_background_shell(&self) -> bool {
+        self.name == "bash" && self.args["background"] == true
+    }
 }
 
 impl Workspace {
@@ -65,7 +72,31 @@ impl Workspace {
             n => (n, n),
         }
     }
-    pub(crate) fn bash_timeout(&self, args: &Value) -> Result<usize> {
+
+    // Both launch paths must honor the same command, workspace and deadline
+    // the user saw. Only future approvals pick up a new default timeout.
+    pub(crate) fn bash_request<'a>(
+        &self,
+        args: &'a Value,
+        approved: Option<&Preview>,
+    ) -> Result<(&'a str, usize)> {
+        let command = field(args, "command")?;
+        if let Some(approved) = approved {
+            let Preview::Shell {
+                sandboxed,
+                cwd,
+                command: seen,
+                timeout,
+            } = approved
+            else {
+                bail!("expected a shell approval")
+            };
+            ensure!(
+                seen == command && cwd == self.root() && *sandboxed == self.shell_sandbox(),
+                "shell command or workspace changed during approval"
+            );
+            return Ok((command, *timeout));
+        }
         let (default, max) = self.bash_limits();
         let n = match args.get("timeout") {
             None | Some(Value::Null) => default,
@@ -81,7 +112,7 @@ impl Workspace {
                 }
             }
         };
-        Ok(n.min(max) as usize)
+        Ok((command, n.min(max) as usize))
     }
 }
 
@@ -429,4 +460,40 @@ async fn changing_a_deadline_counts_from_now_and_cancel_is_final() {
     assert!(!control.cancel());
     assert_eq!(control.remaining(), Duration::ZERO);
     assert!(control.set_remaining(10).is_err());
+}
+
+#[tokio::test]
+async fn only_the_previewed_command_can_run_with_the_approved_deadline() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut ws = Workspace::new(dir.path())?;
+    ws.set_shell_sandbox(false);
+    ws.set_bash_timeout(Some(50))?;
+    let args = serde_json::json!({"command": "printf approved"});
+    let preview = ws.preview("bash", &args)?;
+    ws.set_bash_timeout(Some(2))?;
+    let result = ws
+        .execute_checked("bash", &args, Some(preview), |control| {
+            assert!(control.remaining_seconds() > 40);
+        })
+        .await?;
+    assert_eq!(result, "approved");
+    let preview = ws.preview("bash", &args)?;
+    let result = ws
+        .execute_checked(
+            "bash",
+            &serde_json::json!({"command": "touch changed"}),
+            Some(preview),
+            |_| {},
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!dir.path().join("changed").exists());
+    let preview = ws.preview("bash", &args)?;
+    ws.set_shell_sandbox(true);
+    assert!(
+        ws.execute_checked("bash", &args, Some(preview), |_| {})
+            .await
+            .is_err()
+    );
+    Ok(())
 }

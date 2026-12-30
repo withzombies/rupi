@@ -432,7 +432,7 @@ impl Ui {
             Update::Tool(call) => {
                 m.state = summary(&call, self.settings.workspace.root());
                 m.last_tool = m.state.clone();
-                m.background = call.name == "bash" && call.args["background"] == true;
+                m.background = call.is_background_shell();
                 let line = Line::from(vec![
                     "  → ".fg(MUTED),
                     clean(if call.name == "update_plan" {
