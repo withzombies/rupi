@@ -35,7 +35,7 @@ async fn interrupt_keeps_delivered_corrections_as_context_and_only_requeues_the_
         ui.tick().await;
         if restart {
             let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
-            ui.restore(saved);
+            ui.restore(saved, "");
             assert_eq!(ui.edit.lines(), ["keep all files unchanged"]);
             ui.edit = editor("");
         }
@@ -88,7 +88,7 @@ async fn failed_inference_saves_only_its_own_delivered_input() -> Result<()> {
     let saved = ui.journal.as_ref().unwrap().load("latest").unwrap();
     assert_eq!(saved.turns[0].steering, ["first correction"]);
     assert_eq!(saved.turns[1].steering, [long.as_str()]);
-    ui.restore(saved);
+    ui.restore(saved, "");
     assert_eq!(ui.pastes.expand(&ui.edit.lines().join("\n")), long);
     ui.edit = editor("");
     ui.submit("continue");
@@ -123,7 +123,7 @@ async fn replay_shows_delivered_steering_once_even_when_it_looks_like_an_interna
     let saved = ui.journal.as_ref().unwrap().load("latest")?;
     assert_eq!(saved.turns[0].steering, [first, second]);
     ui.pending.clear();
-    ui.restore(saved);
+    ui.restore(saved, "");
     for input in [first, second] {
         assert_eq!(
             ui.pending
@@ -271,6 +271,58 @@ async fn a_busy_session_stays_selected_so_enter_can_retry_once_the_writer_exits(
             .any(|s| s.to_string().contains("file.txt"))
     );
     assert!(!ui.busy());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interruption_before_any_action_recovers_only_the_draft() -> Result<()> {
+    for current in [Mode::Goal, Mode::Chat] {
+        let (_root, mut ui, mut model) = testing::project()?;
+        ui.default_mode = current;
+        ui.submit("/goal inspect the parser");
+        let _pending = model.next(&mut ui).await;
+        ui.cancel();
+        ui.pending.clear();
+        ui.submit("/restart");
+        let shown = testing::shown(&ui);
+        assert!(shown.contains("only in the draft"), "{shown}");
+        assert!(
+            shown.contains("continue") && !shown.contains("/goal continue"),
+            "{shown}"
+        );
+        assert_eq!(
+            shown.contains("Prefix the draft with /goal"),
+            current != Mode::Goal
+        );
+        assert_eq!(ui.edit.lines(), ["inspect the parser"]);
+        assert!(ui.session.messages.is_empty() && !ui.busy());
+        ui.edit = editor("");
+        ui.submit("continue");
+        let request = model.next(&mut ui).await;
+        assert_eq!(request.users, ["continue"]);
+        ui.cancel();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplying_a_new_prompt_does_not_claim_the_old_prompt_was_restored() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("original");
+    let _pending = model.next(&mut ui).await;
+    ui.cancel();
+    let saved = ui.journal.as_ref().unwrap().load_for_resume("latest")?;
+    ui.pending.clear();
+    ui.restore(saved, "new request");
+    assert!(ui.edit.is_empty());
+    let shown = testing::shown(&ui);
+    assert!(
+        shown.contains("isn't in model history") && !shown.contains("draft"),
+        "{shown}"
+    );
+    ui.submit("new request");
+    assert_eq!(model.next(&mut ui).await.users, ["new request"]);
+    ui.cancel();
     Ok(())
 }
 

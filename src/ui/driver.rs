@@ -90,10 +90,7 @@ pub(crate) async fn run(
     );
     ui.journal = journal;
     if let Some(saved) = saved {
-        ui.restore(saved);
-        if !first.is_empty() {
-            ui.edit = editor("");
-        }
+        ui.restore(saved, &first);
     }
     ui.images = images;
     ui.commands.suggest = suggest;

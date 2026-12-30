@@ -35,11 +35,36 @@ impl Ui {
         {
             self.use_model(model);
         }
-        self.restore(saved);
+        self.restore(saved, "");
         Ok(())
     }
 
-    pub(super) fn restore(&mut self, mut saved: Saved) {
+    fn restore_interruption(&mut self, turn: &sessions::Turn, recovered: usize) {
+        let latest = turn.steering.last().unwrap_or(&turn.prompt);
+        let draft = self.pastes.fold(clean(latest));
+        self.edit = Turn::new(draft, turn.mode).editable(self.default_mode);
+
+        let mut hint = if recovered == 0 {
+            "The unfinished request is only in the draft · send it in full. Typing ‘continue’ won't include it."
+        } else {
+            "Unfinished prompt restored as a draft · check for prior edits before retrying"
+        }.to_owned();
+        let current = self.default_mode;
+        if turn.mode != current {
+            let name = sessions::mode_name(turn.mode);
+            let how = if turn.mode == Mode::Plan {
+                "The restored draft stays in /plan".to_owned()
+            } else if recovered == 0 {
+                format!("Prefix the draft with /{name} to resume in {:?}", turn.mode)
+            } else {
+                format!("Use /{name} continue to resume in {:?}", turn.mode)
+            };
+            hint.push_str(&format!("\nPlain messages use {current:?} · {how}"));
+        }
+        self.note(hint, GOLD);
+    }
+
+    pub(super) fn restore(&mut self, mut saved: Saved, first: &str) {
         self.clear();
         self.open(Panel::None);
         self.history = History::default();
@@ -59,10 +84,6 @@ impl Ui {
             if let Some(answer) = &t.answer {
                 self.last_answer = clean(answer);
                 self.last_prompt = t.prompt.clone();
-            } else if i + 1 == len {
-                let latest = t.steering.last().unwrap_or(&t.prompt);
-                let draft = self.pastes.fold(clean(latest));
-                self.edit = Turn::new(draft, t.mode).editable(self.default_mode);
             }
             if i + 4 >= len {
                 for message in t.prompts() {
@@ -83,7 +104,11 @@ impl Ui {
             );
         }
         if let Some(turn) = saved.turns.last().filter(|t| t.answer.is_none()) {
-            self.note(turn.resume_hint(self.default_mode), GOLD);
+            if first.is_empty() {
+                self.restore_interruption(turn, saved.recovery);
+            } else if saved.recovery == 0 {
+                self.note("New prompt supplied · the interrupted request isn't in model history. Use ↑ to recall it.", GOLD);
+            }
         }
         if saved
             .turns

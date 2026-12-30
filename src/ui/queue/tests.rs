@@ -52,7 +52,7 @@ async fn queue_recovers_paused_without_shell_dispatch() -> Result<()> {
     ui.cancel();
     assert!(ui.submit("/quit"));
     let saved = ui.journal.as_ref().unwrap().load("latest")?;
-    ui.restore(saved);
+    ui.restore(saved, "");
     assert!(ui.queue.paused && !ui.busy() && ui.queue.items.len() == 2);
     ui.submit("/queue resume");
     assert_eq!(ui.last_prompt, "!echo literal");

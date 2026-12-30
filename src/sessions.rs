@@ -159,27 +159,9 @@ impl Turn {
         };
         format!("[{status}] · {:?}", self.mode).into()
     }
-
-    pub fn resume_hint(&self, current: Mode) -> String {
-        let mut hint =
-            "Unfinished prompt restored as a draft · check for prior edits before retrying"
-                .to_owned();
-        if self.mode != current {
-            let name = mode_name(self.mode);
-            let how = if self.mode == Mode::Plan {
-                "The restored draft stays in /plan".to_owned()
-            } else if self.actions.is_empty() && self.steering.is_empty() {
-                format!("Prefix the draft with /{name} to resume in {:?}", self.mode)
-            } else {
-                format!("Use /{name} continue to resume in {:?}", self.mode)
-            };
-            hint.push_str(&format!("\nPlain messages use {current:?} · {how}"));
-        }
-        hint
-    }
 }
 
-fn mode_name(mode: Mode) -> String {
+pub fn mode_name(mode: Mode) -> String {
     mode.to_possible_value().unwrap().get_name().to_owned()
 }
 
