@@ -472,7 +472,7 @@ impl Agent {
         objective: &'a str,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let task_index = history.len() - 1;
+            let mut turn_input = overflow::TurnInput::new(history.len() - 1);
             let who = run.who;
             let mut files = self.workspace.clone();
             let mut recommendations = HashSet::new();
@@ -551,7 +551,9 @@ impl Agent {
                 }
                 if run.lead() {
                     run.board.append_shell_results(history);
-                    run.board.append_messages(history, remaining == 1).await;
+                    run.board
+                        .append_messages(history, &mut turn_input, remaining == 1)
+                        .await;
                 }
                 let access = if run.mode == Mode::Plan {
                     Access::Read
@@ -646,7 +648,7 @@ impl Agent {
                         .is_err_and(|e| e.is::<http::InputOverflow>())
                 {
                     self.observer.event(who,Event::Next("Context full. Retrying inference once with local excerpts. Full transcript retained."));
-                    let brief = overflow::reduce(history, task_index);
+                    let brief = turn_input.reduce(history);
                     result =
                         sdk::infer(&*self.model, &events, who, &system, &brief, &tools, options)
                             .await;
@@ -747,7 +749,7 @@ impl Agent {
                     }
                     if run.lead() && run.mode == Mode::Persistent {
                         let decision =
-                            self.review(history, objective, task_index)
+                            self.review(history, objective, &turn_input)
                                 .await
                                 .map_err(|err| {
                                     // The lead has already finished, and any file changes

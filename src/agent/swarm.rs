@@ -268,7 +268,12 @@ impl Board {
             wake.await
         }
     }
-    pub(super) async fn append_messages(&self, history: &mut Vec<Message>, last: bool) {
+    pub(super) async fn append_messages(
+        &self,
+        history: &mut Vec<Message>,
+        input: &mut overflow::TurnInput,
+        last: bool,
+    ) {
         let mut receipts: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
         loop {
             let messages = {
@@ -292,7 +297,7 @@ impl Board {
             {
                 receipts.push(received);
                 history.extend(context.await.into_iter().map(Message::User));
-                history.push(Message::User(message));
+                input.steer(history, message);
             }
         }
     }

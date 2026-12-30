@@ -235,3 +235,34 @@ async fn input_overflow_retries_only_inference() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn overflow_never_substitutes_an_automatic_goal_reminder_for_user_steering()
+-> anyhow::Result<()> {
+    struct Steer;
+    impl Observer for Steer {
+        fn lead_input(&self, input: LeadInput) {
+            input.send("keep all files unchanged").unwrap();
+            input.send("[rupi] explain the test plan").unwrap();
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let finish = json!({"status":"complete","summary":"reported","evidence":"checked"});
+    let (base, server) = status_server(vec![
+        (200,json!({"choices":[{"message":{"content":"checking"}}]}).to_string()),
+        (400,json!({"error":{"code":"context_length_exceeded"}}).to_string()),
+        (200,json!({"choices":[{"message":{"tool_calls":[{"id":"done","function":{"name":"finish_goal","arguments":finish}}]}}]}).to_string()),
+    ]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let mut agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    agent.observer = Arc::new(Steer);
+    agent
+        .run(&mut Session::default(), "inspect", Mode::Goal)
+        .await?;
+    let requests = server.join().unwrap();
+    let brief = requests[2].1["messages"].to_string();
+    assert!(brief.contains("keep all files unchanged"));
+    assert!(brief.contains("Latest request: [rupi] explain the test plan"));
+    assert!(!brief.contains("Latest request: Continue toward the goal"));
+    Ok(())
+}

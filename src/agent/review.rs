@@ -40,10 +40,10 @@ impl Agent {
         &self,
         history: &[Message],
         objective: &str,
-        task_index: usize,
+        input: &overflow::TurnInput,
     ) -> Result<Decision> {
         let Some(queued) = &self.queued_turn else {
-            return self.review_answer(history, objective, task_index).await;
+            return self.review_answer(history, objective, input).await;
         };
         // A review is decision-only. It can be skipped or dropped without
         // cancelling a tool, replaying work or losing the completed answer.
@@ -51,7 +51,7 @@ impl Agent {
         tokio::select! {
             biased;
             Ok(_) = signal.wait_for(|pending| *pending) => Ok(Decision::Yield),
-            result = self.review_answer(history, objective, task_index) => {
+            result = self.review_answer(history, objective, input) => {
                 // A Tab can arrive while polling a ready model response.
                 if *queued.borrow() { Ok(Decision::Yield) } else { result }
             }
@@ -62,7 +62,7 @@ impl Agent {
         &self,
         history: &[Message],
         objective: &str,
-        task_index: usize,
+        input: &overflow::TurnInput,
     ) -> Result<Decision> {
         let string = json!({"type":"string"});
         let tools = [
@@ -125,7 +125,7 @@ impl Agent {
                     Err(_) => (),
                 },
                 Err(e) if attempt == 0 && e.is::<http::InputOverflow>() => {
-                    messages = super::overflow::reduce(history, task_index);
+                    messages = input.reduce(history);
                 }
                 Err(e)
                     if attempt == 0
