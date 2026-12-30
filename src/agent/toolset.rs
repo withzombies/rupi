@@ -71,6 +71,11 @@ impl Run<'_> {
 
     fn delegation_tool(&self, min: usize, max: usize, access: Access) -> Tool {
         // Workers receive this assignment, not the lead's conversation.
+        let name_hint = if self.mode.is_swarm() {
+            "Short area name. For follow-ups on the same file, reuse the idle worker's name to keep its context."
+        } else {
+            "Short name for this assignment."
+        };
         let task_hint = if access == Access::Read {
             "Give the question, relevant user constraints and evidence to check. Request findings only."
         } else {
@@ -78,13 +83,13 @@ impl Run<'_> {
         };
         let task = json!({
             "type":"object","properties":{
-                "name":{"type":"string","description":"Short stable name for the area of work."},
+                "name":{"type":"string","description":name_hint},
                 "task":{"type":"string","description":task_hint}
             },
             "required":["name","task"]
         });
         let description = if self.mode.is_swarm() {
-            "Start named workers in the background. Returns immediately. Reuse an idle name for follow-up work with its context. Reports arrive on the board."
+            "Start named workers in the background. Group related cases in one file into a single assignment. Returns immediately. Reports arrive on the board."
         } else {
             "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
         };

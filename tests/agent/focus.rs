@@ -164,7 +164,14 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                     "{launch}"
                 );
             }
-            let task = &r.tools[0].schema["properties"]["tasks"]["items"]["properties"]["task"];
+            let fields = &r.tools[0].schema["properties"]["tasks"]["items"]["properties"];
+            let name = fields["name"]["description"].as_str().unwrap();
+            assert!(
+                name.contains("same file") && name.contains("idle") && name.contains("reuse"),
+                "{name}"
+            );
+            assert!(r.tools[0].description.contains("Group related cases"));
+            let task = &fields["task"];
             let hint = task["description"].as_str().unwrap_or_default();
             assert!(
                 hint.contains("constraints") && hint.contains("check"),

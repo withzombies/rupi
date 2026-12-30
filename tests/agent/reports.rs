@@ -1,6 +1,6 @@
 use super::*;
 
-struct IncompleteWorker;
+struct IncompleteWorker(Mode);
 #[async_trait::async_trait]
 impl Model for IncompleteWorker {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
@@ -11,6 +11,13 @@ impl Model for IncompleteWorker {
             .count();
         if r.agent == "lead" {
             if step == 0 {
+                let delegate = r.tools.iter().find(|t| t.name == "subagent").unwrap();
+                let name = &delegate.schema["properties"]["tasks"]["items"]["properties"]["name"];
+                // Direct workers exit on completion. Only a swarm can resume an idle name.
+                assert_eq!(
+                    name["description"].as_str().unwrap().contains("idle"),
+                    self.0.is_swarm()
+                );
                 return Ok(call(
                     "subagent",
                     json!({"tasks":[{"name":"dev","task":"implement"}]}),
@@ -49,7 +56,7 @@ async fn partial_work_reaches_the_lead_even_if_the_worker_ignores_the_report_ste
     for mode in [Mode::Swarm, Mode::Chat] {
         let dir = tempfile::tempdir().unwrap();
         let mut a = agent(&dir);
-        a.model = Arc::new(IncompleteWorker);
+        a.model = Arc::new(IncompleteWorker(mode));
         a.workers = 1;
         a.max_steps = 5;
         a.access = Access::All;
