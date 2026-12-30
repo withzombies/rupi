@@ -62,39 +62,86 @@ pub fn normalize(s: &str) -> String {
     clean(&s.replace("\r\n", "\n").replace('\r', "\n"))
 }
 pub fn code_block(s: &str) -> Option<&str> {
-    let mut start = None;
+    let mut opening = None;
     let mut offset = 0;
     for line in s.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            if let Some(start) = start {
-                return Some(&s[start..offset]);
+        let text = line.trim();
+        if let Some(mark @ ('~' | '`')) = text.chars().next() {
+            let after = text.trim_start_matches(mark);
+            let count = text.len() - after.len();
+            match opening {
+                Some((marker, length, start))
+                    if mark == marker && count >= length && after.is_empty() =>
+                {
+                    return Some(&s[start..offset]);
+                }
+                None if count >= 3 => opening = Some((mark, count, offset + line.len())),
+                _ => {}
             }
-            start = Some(offset + line.len());
         }
         offset += line.len();
     }
     None
 }
-fn rex() -> bool {
-    ["REX_BLOCK", "REX_SESSION"]
-        .iter()
-        .any(|k| env::var_os(k).is_some())
+
+#[derive(Clone, Copy)]
+enum Route {
+    Local,
+    Mirror,
+    Remote,
 }
-fn remote() -> bool {
-    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"]
-        .iter()
-        .any(|k| env::var_os(k).is_some())
+
+impl Route {
+    fn detect(present: impl Fn(&str) -> bool) -> Self {
+        if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"]
+            .into_iter()
+            .any(&present)
+        {
+            Self::Remote
+        } else if ["REX_BLOCK", "REX_SESSION"].into_iter().any(present) {
+            Self::Mirror
+        } else {
+            Self::Local
+        }
+    }
+
+    fn copy(
+        self,
+        text: &str,
+        native: impl FnOnce(&str) -> bool,
+        terminal: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<&'static str> {
+        ensure!(!text.is_empty(), "nothing to copy");
+        if matches!(self, Self::Remote) || !native(text) {
+            terminal(text)?;
+            return Ok("Sent to terminal clipboard");
+        }
+        // A local Rex block can have both a native pasteboard and a
+        // connected mobile client. Make partial success explicit.
+        if matches!(self, Self::Mirror) && terminal(text).is_err() {
+            return Ok("Copied locally · terminal copy failed");
+        }
+        Ok("Copied")
+    }
+
+    fn paste(self, native: impl FnOnce() -> Result<Content>) -> Result<Content> {
+        ensure!(
+            !matches!(self, Self::Remote),
+            "Use the terminal Paste key or composer"
+        );
+        native()
+    }
 }
+
 fn osc52(s: &str) -> String {
     format!("\x1b]52;c;{}\x07", STANDARD.encode(s))
 }
-fn terminal_copy(s: &str) -> Result<()> {
-    ensure!(io::stdout().is_terminal(), "no terminal clipboard");
+fn terminal_copy(s: &str, is_terminal: bool, mut out: impl Write) -> Result<()> {
+    ensure!(is_terminal, "no terminal clipboard");
     ensure!(
         s.len().div_ceil(3) * 4 <= 100_000,
         "too long for terminal copy"
     );
-    let mut out = io::stdout().lock();
     out.write_all(osc52(s).as_bytes())?;
     out.flush()?;
     Ok(())
@@ -103,8 +150,18 @@ pub trait Clipboard {
     fn copy(&mut self, text: &str) -> Result<&'static str>;
     fn paste(&mut self) -> Result<Content>;
 }
-#[derive(Default)]
-pub struct SystemClipboard(Option<arboard::Clipboard>);
+pub struct SystemClipboard {
+    native: Option<arboard::Clipboard>,
+    route: Route,
+}
+impl Default for SystemClipboard {
+    fn default() -> Self {
+        Self {
+            native: None,
+            route: Route::detect(|k| env::var_os(k).is_some()),
+        }
+    }
+}
 #[derive(Clone)]
 pub enum Content {
     Text(String),
@@ -112,41 +169,38 @@ pub enum Content {
 }
 impl SystemClipboard {
     fn local(&mut self) -> Result<&mut arboard::Clipboard> {
-        if self.0.is_none() {
-            self.0 = Some(arboard::Clipboard::new()?)
+        match &mut self.native {
+            Some(c) => Ok(c),
+            slot @ None => Ok(slot.insert(arboard::Clipboard::new()?)),
         }
-        Ok(self.0.as_mut().unwrap())
     }
 }
 impl Clipboard for SystemClipboard {
     fn copy(&mut self, s: &str) -> Result<&'static str> {
-        ensure!(!s.is_empty(), "nothing to copy");
-        // A local Rex block can have both a Mac pasteboard and a connected
-        // mobile client. Send to both. Never touch a remote host's clipboard.
-        let native = !remote() && self.local().is_ok_and(|c| c.set_text(s).is_ok());
-        if !native || rex() {
-            let terminal = terminal_copy(s);
-            if !native {
-                terminal?;
-                return Ok("Sent to terminal clipboard");
-            }
-        }
-        Ok("Copied")
+        self.route.copy(
+            s,
+            |s| self.local().is_ok_and(|c| c.set_text(s).is_ok()),
+            |s| {
+                let stdout = io::stdout();
+                terminal_copy(s, stdout.is_terminal(), stdout.lock())
+            },
+        )
     }
     fn paste(&mut self) -> Result<Content> {
-        ensure!(!remote(), "Use the terminal Paste key or composer");
-        let c = self.local()?;
-        if let Ok(pic) = c.get_image() {
-            let (w, h) = (pic.width.try_into()?, pic.height.try_into()?);
-            return Ok(Content::Picture(attachments::pixels(
-                w,
-                h,
-                pic.bytes.into_owned(),
-            )?));
-        }
-        Ok(Content::Text(
-            c.get_text().context("no text or image on clipboard")?,
-        ))
+        self.route.paste(|| {
+            let c = self.local()?;
+            if let Ok(pic) = c.get_image() {
+                let (w, h) = (pic.width.try_into()?, pic.height.try_into()?);
+                return Ok(Content::Picture(attachments::pixels(
+                    w,
+                    h,
+                    pic.bytes.into_owned(),
+                )?));
+            }
+            Ok(Content::Text(
+                c.get_text().context("no text or image on clipboard")?,
+            ))
+        })
     }
 }
 
