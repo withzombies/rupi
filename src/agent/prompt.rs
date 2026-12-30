@@ -27,14 +27,31 @@ impl ProgressCheck {
         }
     }
 
-    pub fn reminder(&mut self) -> Option<Message> {
-        if self.finished || self.checks < 8 {
+    pub fn reminder(&mut self, run: &Run<'_>) -> Option<Message> {
+        if self.finished || (run.lead() && run.board.decision.pending()) {
+            return None;
+        }
+        // A coordinating lead can spend the whole turn waiting on the board
+        // without doing any of the inspections itself.
+        let findings = run.lead() && run.mode == Mode::PersistentSwarm && run.board.pool.has_idle();
+        if !findings && self.checks < 8 {
             return None;
         }
         self.finished = true;
-        Some(Message::User(
-            "[rupi progress check] Use the evidence you have. If a requested change is still missing, add a failing test or make the smallest useful edit in your assigned files now. If blocked, check the specific missing fact. For review-only work or questions, report findings without editing.".into()
-        ))
+        if run.lead()
+            && run.mode.is_swarm()
+            && run.board.progress.lock().unwrap().has_project_edits()
+        {
+            return None;
+        }
+        let action = if findings {
+            "Use the worker report. If a requested change still lacks an owner, implement it yourself or assign it now. Respect active file owners. Keep regression tests in the project test suite."
+        } else {
+            "Use the evidence you have. If a requested change is still missing, add a failing test or make the smallest useful edit in your assigned files now. If blocked, check the specific missing fact."
+        };
+        Some(Message::User(format!(
+            "[rupi progress check] {action} For review-only work or questions, report findings without editing."
+        )))
     }
 }
 

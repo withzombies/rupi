@@ -552,7 +552,7 @@ impl Agent {
                     && !run.board.has_queued_turn()
                     && matches!(history.last(), Some(Message::Results(_)))
                 {
-                    progress_check.reminder()
+                    progress_check.reminder(&run)
                 } else {
                     None
                 };

@@ -15,6 +15,10 @@ pub(super) struct Progress {
     latest_interruption: String,
 }
 impl Progress {
+    pub(super) fn has_project_edits(&self) -> bool {
+        !self.files.is_empty()
+    }
+
     pub(super) fn interrupted(&mut self, stop: &tools::ShellInterrupted) {
         self.interruptions += 1;
         self.latest_interruption = stop.summary();

@@ -346,6 +346,86 @@ async fn a_review_worker_does_not_replay_an_old_progress_check_on_reassignment()
 }
 
 #[tokio::test]
+async fn a_waiting_lead_uses_worker_findings_once_until_anyone_changes_the_project() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (access, path, expected) in [
+        (Access::Read, None, 0),
+        (Access::Write, None, 1),
+        (Access::Write, Some("$TMPDIR/probe"), 1),
+        (Access::Write, Some("tests/regression"), 0),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut a = agent(&root);
+        a.access = access;
+        a.workers = 1;
+        a.max_steps = 12;
+        let reminders = Arc::new(AtomicUsize::new(0));
+        let seen = reminders.clone();
+        a.model = respond(move |r| {
+            if r.agent == "audit" {
+                if let Some(path) = path
+                    && r.messages.len() == 1
+                {
+                    return Ok(call("write", json!({"path":path,"content":"checked"})));
+                }
+                return Ok(say("inspection complete"));
+            }
+            if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"audit","task":"check the behavior"}]}),
+                ));
+            }
+            let reported = format!("{:?}", r.messages).contains("Report: inspection complete");
+            for message in r.messages {
+                if let Message::User(hint) = message
+                    && hint.starts_with("[rupi progress check]")
+                {
+                    assert!(
+                        reported && hint.contains("owner") && hint.contains("review-only"),
+                        "{hint}"
+                    );
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if !reported {
+                return Ok(call("board", json!({"wait":5})));
+            }
+            if !r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::Results(rs) if rs[0].name == "ls"))
+            {
+                if path == Some("tests/regression") {
+                    // Even a full round of verification should stay quiet after a worker edit.
+                    return Ok(calls::<8>(std::array::from_fn(|_| ("ls", json!({})))));
+                }
+                return Ok(call("ls", json!({})));
+            }
+            Ok(call(
+                "finish_persistent",
+                json!({
+                    "status":"user_limit", "limit":"stop after checking the report",
+                    "summary":"Checked the report.", "evidence":"Reviewed workspace files."
+                }),
+            ))
+        });
+        a.run(
+            &mut Session::default(),
+            "inspect and stop after checking the report",
+            Mode::PersistentSwarm,
+        )
+        .await?;
+        assert_eq!(
+            reminders.load(Ordering::Relaxed),
+            expected,
+            "{access:?}, {path:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn verification_after_a_successful_change_does_not_ask_for_more_edits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
