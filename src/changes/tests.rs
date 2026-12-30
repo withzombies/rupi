@@ -79,6 +79,10 @@ fn shell_recap_respects_ignore_rules_and_escapes_single_line_paths() -> anyhow::
     let after = ShellSnapshot::capture(dir);
     let recap = before.recap(&after).unwrap();
     assert_eq!(recap.lines().count(), 1);
+    assert!(
+        recap.starts_with("Workspace changes during command · "),
+        "{recap}"
+    );
     assert!(recap.contains(r"Added file\nwith\tescape"), "{recap}");
     assert!(recap.contains("Modified same-size"));
     for hidden in ["later-hidden", "ignored.skip", "link", "secret"] {

@@ -213,7 +213,7 @@ impl ShellSnapshot {
             ""
         };
         Some(format!(
-            "{} · {partial}concurrent edits may be included",
+            "Workspace changes during command · {} · {partial}concurrent edits may be included",
             labels.join(", ")
         ))
     }
