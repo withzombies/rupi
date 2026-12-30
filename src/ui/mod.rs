@@ -623,7 +623,7 @@ impl Ui {
         let mut images = std::mem::take(&mut self.images);
         let mut staged = std::mem::take(&mut self.staged);
         if let Err(e) = self.launch(draft, mode, &mut images, &mut staged) {
-            self.edit = editor(draft);
+            self.edit = editor(&input::quote_prompt(draft));
             self.images = images;
             self.staged = staged;
             self.note(format!("{e:#}"), GOLD);
@@ -1038,7 +1038,14 @@ impl Ui {
             _ if cmd.starts_with('/') => self.note("Unknown command · /help", GOLD),
             // Trim command syntax, but preserve significant whitespace in
             // ordinary prompts (including pasted source and trailing lines).
-            _ => self.start(if draft.trim().is_empty() { s } else { draft }, self.mode),
+            _ => self.start(
+                if draft.trim().is_empty() {
+                    s
+                } else {
+                    input::unquote_prompt(draft)
+                },
+                self.mode,
+            ),
         }
         false
     }
@@ -1345,7 +1352,8 @@ impl Ui {
                         self.hint = "Tab queues images for the next turn".into();
                         return None;
                     }
-                    let message = self.pastes.expand(&s);
+                    let s = input::unquote_prompt(&s);
+                    let message = self.pastes.expand(s);
                     if message.trim().is_empty() {
                         return None;
                     }
@@ -1360,7 +1368,7 @@ impl Ui {
                         Ok(receipt) => {
                             self.queue.steering.push((
                                 queue::QueuedTurn {
-                                    draft: s.clone(),
+                                    draft: s.to_owned(),
                                     images: vec![],
                                     staged: std::mem::take(&mut self.staged),
                                     mode: Mode::Chat,

@@ -91,7 +91,7 @@ impl Ui {
         } else {
             let (tx, rx) = oneshot::channel();
             self.staged.0.push(rx.shared());
-            self.history.push(&format!("!{command}"));
+            self.history.push_shell(&command);
             Some(tx)
         };
         self.edit = editor("");
@@ -186,6 +186,10 @@ mod tests {
         finish(&mut ui).await;
         assert!(ui.pending.iter().any(|s| s.to_string().contains("hidden")));
         assert!(ui.history.search("hidden").is_empty());
+        ui.key(KeyEvent::new(K::Up, Mod::NONE));
+        assert!(ui.shell_draft());
+        assert_eq!(ui.edit.lines(), ["!printf 'hello' > sample; cat sample"]);
+        ui.key(KeyEvent::new(K::Down, Mod::NONE));
         assert!(ui.session.jobs.log("#1", "hidden", 0).is_err());
         assert!(ui.last_error.is_empty());
         assert_eq!(ui.staged.len(), 1);

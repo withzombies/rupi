@@ -152,6 +152,8 @@ Use `/queue` to inspect prompts and their positions, `/queue pause` to hold them
 
 `/queue save on` opts this session into recovery of text-only waiting prompts. They are recorded in the plaintext journal. On resume, inspect them with `/queue`, then explicitly use `/queue resume` or Alt-Down. Restored text never goes through shell or slash-command dispatch. Prompts with staged command results or images are excluded and still require explicit discard to quit. `/queue save off` disables recovery. Earlier journal entries remain on disk.
 
+To send a prompt that starts like a command, type `\!example` or `\/example`. Rupi removes the leading backslash before sending. When you recall a prompt from the queue, a saved session or history, Rupi adds this escape when needed. Commands you ran with `!` still come back as commands.
+
 In **persistent mode**, Tab gives your prompts priority over automatic follow-ups. Rupi finishes the current answer, skips further review or drops a review already in progress, and runs each queued prompt as ordinary chat. If you started with `--persistent` or a bare `/persistent`, the next prompt you send manually still uses persistent mode.
 
 Press **F2** to switch between a pending question and your message. Slash commands and panel controls keep their own Tab behavior.

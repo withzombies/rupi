@@ -11,6 +11,28 @@ pub(super) fn editor(text: &str) -> TextArea<'static> {
     e.insert_str(text);
     e
 }
+/// An editable prompt must stay a prompt if submitted again. Quote command
+/// prefixes visibly, including the slash after leading whitespace. An extra
+/// backslash protects an existing escape when a message is recalled.
+fn command_prefix(text: &str) -> bool {
+    text.trim_start_matches('\\')
+        .trim_start()
+        .starts_with(['!', '/'])
+}
+pub(super) fn quote_prompt(text: &str) -> String {
+    if command_prefix(text) {
+        format!("\\{text}")
+    } else {
+        text.to_owned()
+    }
+}
+pub(super) fn unquote_prompt(draft: &str) -> &str {
+    draft
+        .strip_prefix('\\')
+        .filter(|s| command_prefix(s))
+        .unwrap_or(draft)
+}
+
 #[derive(Default)]
 pub(super) struct History {
     items: Vec<String>,
@@ -23,7 +45,7 @@ impl History {
         let mut all = std::mem::take(&mut self.items)
             .into_iter()
             .rev()
-            .chain(newest_first)
+            .chain(newest_first.into_iter().map(|s| quote_prompt(&s)))
             .filter(|s| seen.insert(s.clone()))
             .collect::<Vec<_>>();
         all.reverse();
@@ -36,8 +58,15 @@ impl History {
     // Automatic starts can arrive while the user is browsing older prompts.
     // The cursor and the draft they left behind still belong to that editor.
     pub fn remember(&mut self, s: &str) {
-        if !s.is_empty() && self.items.last().is_none_or(|last| last != s) {
-            self.items.push(s.into())
+        self.record(quote_prompt(s));
+    }
+    pub fn push_shell(&mut self, command: &str) {
+        self.record(format!("!{command}"));
+        self.reset();
+    }
+    fn record(&mut self, draft: String) {
+        if !draft.is_empty() && self.items.last() != Some(&draft) {
+            self.items.push(draft);
         }
     }
     pub fn reset(&mut self) {

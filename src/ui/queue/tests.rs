@@ -323,3 +323,60 @@ async fn enter_and_tab_run_through_the_agent_and_journal_in_order() -> Result<()
     assert_eq!(saved.turns[1].answer.as_deref(), Some("done"));
     Ok(())
 }
+
+#[tokio::test]
+async fn recalled_prompts_remain_messages_even_when_they_look_like_commands() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let logs = tempfile::tempdir()?;
+    for text in [
+        "/yolo",
+        "  /quit discard",
+        "!echo hello",
+        "!!echo hello",
+        r"\!literal",
+        r"\/literal",
+    ] {
+        let mut ui = testing::ui_with_model();
+        ui.settings.workspace = Workspace::new(dir.path())?;
+        ui.journal = Some(sessions::Journal::new(
+            logs.path().into(),
+            ui.settings.workspace.root().into(),
+        ));
+        ui.restore_queue(vec![(text.into(), Mode::Chat)]);
+        key(&mut ui, K::Up, Mod::ALT);
+        for source in ["queue", "unfinished prompt", "history"] {
+            assert!(
+                !ui.shell_draft(),
+                "{source} turned {text} into a shell command"
+            );
+            let draft = ui
+                .key(KeyEvent::new(K::Enter, Mod::NONE))
+                .expect("expected editable prompt");
+            assert!(!ui.submit(&draft), "{source} dispatched a quit command");
+            assert_eq!(ui.settings.access, Access::Ask, "{source} changed access");
+            assert!(ui.busy(), "{source} lost {text}");
+            assert_eq!(ui.last_prompt, text);
+            if source == "queue" {
+                ui.cancel();
+                ui.session_command("/restart", "")?;
+            } else {
+                finish(&mut ui, "ok");
+                key(&mut ui, K::Up, Mod::NONE);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_recalled_message_can_be_edited_then_queued_again_without_changing_its_meaning() {
+    let mut ui = testing::ui_with_model();
+    ui.start("original", Mode::Chat);
+    ui.restore_queue(vec![("!example".into(), Mode::Chat)]);
+    key(&mut ui, K::Up, Mod::ALT);
+    ui.edit.insert_str(" again");
+    key(&mut ui, K::Tab, Mod::NONE);
+    finish(&mut ui, "ok");
+    assert_eq!(ui.last_prompt, "!example again");
+    ui.cancel();
+}

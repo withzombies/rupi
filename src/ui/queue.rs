@@ -136,7 +136,9 @@ impl Ui {
         self.note(lines.join("\n"), LILAC);
     }
     pub(super) fn queue_turn(&mut self) {
-        let text = self.pastes.expand(&self.edit.lines().join("\n"));
+        let text = self
+            .pastes
+            .expand(input::unquote_prompt(&self.edit.lines().join("\n")));
         let text = if text.trim().is_empty() {
             if self.images.is_empty() {
                 return;
@@ -172,7 +174,7 @@ impl Ui {
             return;
         }
         if let Some(mut turn) = self.queue.items.pop_back() {
-            self.edit = editor(&turn.draft);
+            self.edit = editor(&input::quote_prompt(&turn.draft));
             self.images = turn.images;
             turn.staged.append(&mut self.staged);
             self.staged = turn.staged;

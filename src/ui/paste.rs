@@ -65,6 +65,13 @@ impl Pastes {
     /// History contains expanded text. A marker in it is always literal,
     /// even if the current editor happens to know a marker with that name.
     pub fn recall(&mut self, text: &str) -> TextArea<'static> {
+        if input::unquote_prompt(text) != text
+            && (text.len() > THRESHOLD || text.contains("[pasted "))
+        {
+            // A marker already protects the command prefix. Keep only the
+            // message inside it, since expansion happens after dispatch.
+            return editor(&self.marker(input::unquote_prompt(text).to_owned()));
+        }
         if text.contains("[pasted ") {
             return editor(&self.fold(text.to_owned()));
         }
@@ -107,6 +114,26 @@ fn nested_or_unknown_markers_remain_literal() {
     assert_eq!(p.expand(&two), format!("{one} literal"));
     assert_eq!(p.expand("[pasted 1 lines #999]"), "[pasted 1 lines #999]");
     assert_eq!(p.fold("a".repeat(1024)), "a".repeat(1024));
+}
+
+#[test]
+fn history_quotes_command_prefixes_once_even_for_folded_prompts() {
+    let mut pastes = Pastes::default();
+    for prefix in ["!", "!!", "/plan ", "  /tmp/", r"\!", r"\/", "regular "] {
+        for suffix in [
+            "a".to_owned(),
+            "λ".repeat(2000),
+            "[pasted 1 lines #1]".into(),
+        ] {
+            let text = format!("{prefix}{suffix}");
+            let draft = pastes
+                .recall(&input::quote_prompt(&text))
+                .lines()
+                .join("\n");
+            assert!(!draft.trim_start().starts_with(['/', '!']));
+            assert_eq!(pastes.expand(input::unquote_prompt(&draft)), text);
+        }
+    }
 }
 
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
