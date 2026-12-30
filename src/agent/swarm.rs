@@ -344,7 +344,14 @@ impl Pool {
     }
     pub fn status(&self) -> String {
         let state = self.state.lock().unwrap();
-        let mut idle = state.idle.keys().cloned().collect::<Vec<_>>();
+        // A queued follow-up is active immediately. Its previous conversation
+        // stays in idle until the worker future first runs.
+        let mut idle = state
+            .idle
+            .keys()
+            .filter(|name| !state.active.contains_key(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         idle.sort();
         let active = state
             .active

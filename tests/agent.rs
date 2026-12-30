@@ -1186,6 +1186,11 @@ impl Model for Handoff {
             }
             ("lead", 7) => {
                 assert!(!results[6].error);
+                let roster = &results[6].content;
+                assert!(
+                    roster.contains("docs (follow up") && roster.contains("Idle: []"),
+                    "{roster}"
+                );
                 self.wrote.notified().await;
                 edit()
             }
