@@ -293,7 +293,10 @@ impl Observer for Print {
                 let who = clean(who);
                 tokio::spawn(async move {
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        tokio::select! {
+                            _ = shell.finished() => break,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+                        }
                         if !shell.active() {
                             break;
                         }

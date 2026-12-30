@@ -40,7 +40,7 @@ A command runs in the project root with a cleared environment and standard syste
 
 User-set deadlines accept 1–86,400 seconds. A command approved with a displayed deadline starts with that deadline. The footer shows the command closest to expiry. Open `/agents` for the others. In print mode `-v` reports progress on stderr every ten seconds during a long command.
 
-Rupi stops the command's process group when it times out or is cancelled. On a timeout or individual stop the model receives the reason and partial output. Verbose commands keep the beginning and end of the output so the final diagnostic survives. Completed changes stay on disk.
+Rupi stops remaining processes in the command's group when the shell exits, times out or is cancelled. Run a temporary server, its clients and shutdown in one command. A background helper holding a pipe open won't keep the shell tool waiting after a successful build. On a timeout or individual stop the model receives the reason and partial output. Verbose commands keep the beginning and end of the output so the final diagnostic survives. Completed changes stay on disk.
 
 ## What the OS enforces
 

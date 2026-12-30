@@ -120,6 +120,24 @@ async fn reject_escape_and_ambiguous_inputs() {
     );
 }
 #[tokio::test]
+async fn completed_shell_does_not_wait_on_inherited_pipes() {
+    let d = tempfile::tempdir().unwrap();
+    let w = Workspace::new(d.path()).unwrap();
+    // A helper inherited both pipes. The command itself finished successfully.
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        w.execute(
+            "bash",
+            &json!({"command":"sleep 15 & printf built; printf ' and checked' >&2","timeout":2}),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(output, "built and checked");
+}
+
+#[tokio::test]
 async fn shell_deadline_and_large_output_are_bounded() {
     let d = tempfile::tempdir().unwrap();
     let w = Workspace::new(d.path()).unwrap();

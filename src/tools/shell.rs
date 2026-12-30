@@ -68,6 +68,11 @@ impl ShellControl {
     pub fn active(&self) -> bool {
         !self.deadline.is_closed() && self.deadline.borrow().is_some()
     }
+    /// Resolve when the command is no longer being supervised, including if
+    /// the enclosing turn was dropped. Useful for progress reporters.
+    pub async fn finished(&self) {
+        self.deadline.closed().await;
+    }
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
@@ -125,12 +130,37 @@ pub(super) async fn run(
     if workspace.scratch.is_some() {
         launcher.env("TMPDIR", workspace.roots.last().unwrap());
     }
+    launcher.arg(crate::sandbox::script(field(args, "command")?));
+    supervise(launcher, timeout, started).await
+}
+
+async fn drain(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    output: &Mutex<Output>,
+) -> std::io::Result<()> {
+    let mut buf = [0; 8192];
+    loop {
+        let n = pipe.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        output.lock().unwrap().append(&buf[..n]);
+    }
+}
+
+async fn supervise(
+    mut launcher: tokio::process::Command,
+    timeout: usize,
+    started: impl FnOnce(ShellControl),
+) -> Result<String> {
     let mut child = launcher
-        .arg(crate::sandbox::script(field(args, "command")?))
         .process_group(0)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
+        // The script merges command output. Capture failures from the
+        // sandbox launcher too, before the shell has run that redirection.
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .context(
             "sandbox launch failed (requires sandbox-exec on macOS or /usr/bin/bwrap on Linux)",
@@ -138,7 +168,8 @@ pub(super) async fn run(
     let group = ProcessGroup(nix::unistd::Pid::from_raw(
         child.id().context("no pid")? as i32
     ));
-    let mut stdout = child.stdout.take().context("no stdout")?;
+    let stdout = child.stdout.take().context("no stdout")?;
+    let stderr = child.stderr.take().context("no stderr")?;
     let now = Instant::now();
     let (deadline, mut changes) = watch::channel(Some(now + Duration::from_secs(timeout as u64)));
     let control = ShellControl {
@@ -152,15 +183,20 @@ pub(super) async fn run(
     // Keep diagnostics in a bounded buffer outside it so timeouts retain output.
     let result = {
         let complete = async {
-            let mut buf = [0; 8192];
-            loop {
-                let n = stdout.read(&mut buf).await?;
-                if n == 0 {
-                    break;
-                }
-                control.output.lock().unwrap().append(&buf[..n]);
-            }
-            child.wait().await
+            let wait = async {
+                let status = child.wait().await;
+                // A background helper can keep the pipes open indefinitely.
+                // Stop it as soon as the command exits, then drain both pipes.
+                // Dropping the future also drops the group guard.
+                drop(group);
+                status
+            };
+            tokio::try_join!(
+                wait,
+                drain(stdout, &control.output),
+                drain(stderr, &control.output)
+            )
+            .map(|(status, (), ())| status)
         };
         tokio::pin!(complete);
         loop {
@@ -175,12 +211,11 @@ pub(super) async fn run(
             }
         }
     };
-    drop(changes);
-    drop(group);
     if result.is_err() {
-        // Reap the launcher before handing control back to the agent.
-        let _ = child.wait().await;
+        // Kill and reap the launcher even if it changed groups.
+        let _ = child.kill().await;
     }
+    drop(changes);
     let text = std::mem::take(&mut *control.output.lock().unwrap()).finish();
     match result {
         Ok(status) if status.success() => Ok(text),
@@ -190,6 +225,28 @@ pub(super) async fn run(
             now.elapsed().as_secs()
         ),
     }
+}
+
+#[tokio::test]
+async fn launcher_errors_are_returned_to_the_agent_and_close_progress_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut launcher =
+        crate::sandbox::shell(&workspace, &scratch.path().canonicalize().unwrap()).unwrap();
+    // Emulate diagnostics printed before the usual script redirects stderr.
+    launcher.arg("printf 'launcher diagnostic' >&2; exit 5");
+    let mut handle = None;
+    let message = supervise(launcher, 5, |control| handle = Some(control))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("launcher diagnostic"), "{message}");
+    let handle = handle.unwrap();
+    assert!(!handle.active());
+    tokio::time::timeout(Duration::from_secs(1), handle.finished())
+        .await
+        .unwrap();
 }
 
 /// Preserve the start and the latest diagnostics from verbose compilers.
