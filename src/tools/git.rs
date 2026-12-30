@@ -90,11 +90,7 @@ impl Workspace {
         } else {
             let mut opts = DiffOptions::new();
             opts.ignore_submodules(true).max_size(4 * 1024 * 1024);
-            let staged = match args.get("staged") {
-                Some(v) => v.as_bool().context("expected boolean staged")?,
-                None => false,
-            };
-            let diff = if staged {
+            let diff = if flag(args, "staged")? {
                 staged_diff(&repo, &mut opts)?
             } else {
                 repo.diff_index_to_workdir(None, Some(&mut opts))?

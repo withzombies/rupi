@@ -554,3 +554,22 @@ async fn single_file_grants_scope_file_tools_and_shells_and_reset() -> anyhow::R
     assert_eq!(fs::read_to_string(config)?, "example");
     Ok(())
 }
+
+#[tokio::test]
+async fn invalid_grep_filters_cannot_silently_broaden_a_search() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("unrelated.txt"), "match")?;
+    let w = Workspace::new(root.path())?;
+    for (name, value) in [
+        ("glob", json!(["*.rs"])),
+        ("ignoreCase", json!(1)),
+        ("literal", json!("true")),
+    ] {
+        let err = w
+            .execute("grep", &json!({"pattern":"match", (name):value}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(name), "{err}");
+    }
+    Ok(())
+}

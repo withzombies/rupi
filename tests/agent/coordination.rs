@@ -350,3 +350,62 @@ async fn empty_board_polls_do_not_spend_the_leads_integration_budget() {
     // A waiting lead resumes as soon as the worker reports.
     assert!(started.elapsed().as_secs() < 245);
 }
+
+#[tokio::test]
+async fn invalid_direct_recipients_never_turn_into_broadcasts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.workers = 1;
+    a.model = respond(|r| {
+        if r.agent == "lead" && r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"writer","task":"test direct delivery"}]}),
+            ));
+        }
+        let previous = r.messages.iter().find_map(|m| match m {
+            Message::Results(items) if items[0].name == "post" => Some(items),
+            _ => None,
+        });
+        if let Some(results) = previous {
+            let advice = if r.agent == "lead" {
+                "Use subagent"
+            } else {
+                "Check board"
+            };
+            assert!(
+                results[0].error && results[0].content.contains("to"),
+                "{results:?}"
+            );
+            assert!(
+                results[1].error && results[1].content.contains(advice),
+                "{results:?}"
+            );
+            assert!(
+                results[2].error && results[2].content.contains("wait"),
+                "{results:?}"
+            );
+            return Ok(say("checked"));
+        }
+        Ok(calls([
+            ("post", json!({"to":["writer"], "message":"direct only"})),
+            ("post", json!({"to":"missing", "message":"absent"})),
+            ("board", json!({"wait":-2})),
+        ]))
+    });
+    let mut session = Session::default();
+    a.run(&mut session, "send privately", Mode::Swarm).await?;
+    assert!(
+        !session
+            .posts
+            .iter()
+            .any(|p| p.message == "direct only" || p.message == "absent")
+    );
+    assert!(
+        session
+            .posts
+            .iter()
+            .any(|p| p.from == "writer" && p.message.contains("checked"))
+    );
+    Ok(())
+}

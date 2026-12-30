@@ -135,7 +135,7 @@ impl Run<'_> {
                 } else {
                     "Read new posts, recent direct messages and team activity. Optionally wait up to 30 seconds for a dependency."
                 },
-                json!({"wait":{"type":"number"}}),
+                json!({"wait":{"type":"integer","minimum":0}}),
                 &[],
             ));
         }
@@ -151,7 +151,7 @@ impl Run<'_> {
             ts.push(Tool::new(
                     "web_search",
                     "Search the public web. Keep private data out of queries. Cite relevant URLs. Limit 1–10.",
-                    json!({"query":{"type":"string"},"limit":{"type":"number"}}),
+                    json!({"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":10}}),
                     &["query"],
                 ));
         }

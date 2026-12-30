@@ -1,7 +1,7 @@
 //! Dispatch an advertised action. The workspace path owns the final
 //! permission and steering checks for both the lead and workers.
 use super::*;
-use tools::{count, optional_field};
+use tools::{count, flag, optional_field};
 
 impl Agent {
     pub(super) async fn invoke(
@@ -46,10 +46,12 @@ impl Agent {
                     .ok_or_else(|| anyhow::anyhow!("user dismissed the question"))
             }
             "web_search" => {
+                let limit = count(a, "limit", 5)?;
+                ensure!((1..=10).contains(&limit), "expected limit between 1 and 10");
                 self.search
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("search disabled"))?
-                    .search(field(a, "query")?, a["limit"].as_u64().unwrap_or(5))
+                    .search(field(a, "query")?, limit)
                     .await
             }
             "wait_for_workers" => {
@@ -57,7 +59,7 @@ impl Agent {
                 Ok("Resumed. Check incoming reports and messages.".into())
             }
             "post" => {
-                let to = a["to"].as_str().map(str::to_owned);
+                let to = optional_field(a, "to")?.map(str::to_owned);
                 if let Some(t) = &to
                     && t != "lead"
                     && !run.board.pool.is_active(t)
@@ -98,7 +100,7 @@ impl Agent {
                     _=run.board.steering()=>run.board.jobs.wait(id, 0).await,
                 }
             }
-            "board" => Ok(run.check_board(a["wait"].as_u64().unwrap_or(0)).await),
+            "board" => Ok(run.check_board(count(a, "wait", 0)?).await),
             _ => self.workspace_tool(run, call, files).await,
         }
     }
@@ -110,14 +112,8 @@ impl Agent {
         files: &mut Workspace,
     ) -> Result<String> {
         let (name, a) = (call.name.as_str(), &call.args);
-        if name == "bash"
-            && let Some(background) = a.get("background")
-        {
-            ensure!(background.is_boolean(), "background must be true or false");
-            ensure!(
-                run.lead() || background == false,
-                "Only the lead can start a background shell"
-            );
+        if name == "bash" && flag(a, "background")? {
+            ensure!(run.lead(), "Only the lead can start a background shell");
         }
         if name == "bash"
             || a["path"]

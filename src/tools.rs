@@ -112,6 +112,14 @@ pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 pub(crate) fn optional_field<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>> {
     v.get(k).map(|_| field(v, k)).transpose()
 }
+pub(crate) fn flag(v: &Value, k: &str) -> Result<bool> {
+    match v.get(k) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .with_context(|| format!("expected boolean {k}")),
+    }
+}
 pub(crate) fn count<T: TryFrom<u64>>(v: &Value, k: &str, default: T) -> Result<T> {
     match v.get(k) {
         None => Ok(default),
@@ -766,7 +774,7 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
     let glob = if find {
         Some(pattern)
     } else {
-        a["glob"].as_str()
+        optional_field(a, "glob")?
     }
     .map(|p| {
         globset::GlobBuilder::new(&if p.contains('/') {
@@ -782,14 +790,14 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
     let re = if find {
         None
     } else {
-        let source = if a["literal"] == true {
+        let source = if flag(a, "literal")? {
             regex::escape(pattern)
         } else {
             pattern.into()
         };
         Some(
             regex::RegexBuilder::new(&source)
-                .case_insensitive(a["ignoreCase"] == true)
+                .case_insensitive(flag(a, "ignoreCase")?)
                 .build()?,
         )
     };

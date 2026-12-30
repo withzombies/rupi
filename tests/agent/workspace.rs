@@ -273,3 +273,40 @@ async fn a_refactor_checks_moved_references_and_observes_grants() -> Result<()> 
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn only_valid_search_requests_reach_the_configured_provider() -> Result<()> {
+    struct Search;
+    #[async_trait::async_trait]
+    impl search::Search for Search {
+        async fn search(&self, query: &str, limit: u64) -> Result<String> {
+            Ok(format!("{query} · {limit}"))
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.search = Some(Arc::new(Search));
+    a.model = respond(|r| {
+        let Some(Message::Results(results)) = r.messages.last() else {
+            return Ok(calls([
+                ("web_search", json!({"query":"docs"})),
+                ("web_search", json!({"query":"api","limit":3})),
+                ("web_search", json!({"query":"docs","limit":-1})),
+                ("web_search", json!({"query":"docs","limit":"1"})),
+                ("web_search", json!({"query":"docs","limit":11})),
+            ]));
+        };
+        assert_eq!(results[0].content, "docs · 5");
+        assert_eq!(results[1].content, "api · 3");
+        assert!(
+            results[2..]
+                .iter()
+                .all(|item| item.error && item.content.contains("limit")),
+            "{results:?}"
+        );
+        Ok(say("done"))
+    });
+    a.run(&mut Session::default(), "research", Mode::Chat)
+        .await?;
+    Ok(())
+}
