@@ -74,4 +74,6 @@ For Superalloy, compare reported completion tokens and elapsed time when experim
 
 On NemoChonk, start with the discovered profile for implementation. [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) lists low, high and max effort. Some servers also accept `none`, which can be useful for a short named tool call. Test that setting on your own workload before using it throughout a coding run. You can adjust `/effort` and `/tokens` between requests without stopping the team.
 
+A model can return thousands of reasoning tokens with no answer or tool call. On a normal coding step, rupi discards that response and retries once if the budget permits. The automatic Superalloy NemoChonk profile requests `none` on the retry and returns to the usual setting on the following step. This keeps the same tool permissions and output budget. An explicit effort setting, including `/effort default`, overrides this behavior.
+
 Rupi keeps previous reasoning in the active OpenAI-compatible conversation when the server supplies it, in line with [Mistral's multi-turn guidance](https://docs.mistral.ai/inference/conversations/reasoning#multi-turn-conversations). This consumes context. Saved sessions omit separate reasoning blocks, so a resumed run can behave differently.

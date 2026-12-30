@@ -459,15 +459,16 @@ impl HttpModel {
             })
             .collect::<Vec<_>>();
         let mut body = json!({"model":self.id,"messages":messages,"stream":ep.stream});
-        // On Superalloy's NemoChonk a forced, short named call can spend
-        // the entire launch budget thinking. Leave open-ended decisions,
-        // multiple choices, retries and explicit user settings alone.
+        // Short assignments and a retry after reasoning with no visible
+        // output benefit from a direct response. Keep the normal budget
+        // and tools, and always honor explicit effort choices.
+        let short_named_call = r.options.require_tool
+            && r.tools.len() == 1
+            && r.options.max_tokens.is_some_and(|n| n <= 2048);
         let effort = if open
             && ep.effort.is_none()
             && ep.profile_effort == Some(Effort::Low)
-            && r.options.require_tool
-            && r.tools.len() == 1
-            && r.options.max_tokens.is_some_and(|n| n <= 2048)
+            && (short_named_call || r.options.prefer_direct)
         {
             Some(Effort::None)
         } else {
@@ -725,7 +726,9 @@ impl Model for HttpModel {
         let mut response = self.send(path, &body).await?;
         // Downgrade each optional hint at most once, and only on an explicit
         // pre-generation rejection. Never change a user's effort setting.
-        while matches!(response.status().as_u16(), 400 | 422) && r.options.require_tool {
+        while matches!(response.status().as_u16(), 400 | 422)
+            && (r.options.require_tool || r.options.prefer_direct)
+        {
             let status = response.status();
             let msg = response.text().await?;
             let lower = msg.to_ascii_lowercase();

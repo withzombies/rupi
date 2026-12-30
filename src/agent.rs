@@ -399,6 +399,7 @@ impl Agent {
             let mut reminded = false;
             let mut retried_length = false;
             let mut retried_invalid = false;
+            let mut prefer_direct = false;
             let mut retried_launch = false;
             let mut retried_assignment = false;
             let integration_steps = (self.max_steps / 8).clamp(1, 6);
@@ -511,17 +512,17 @@ impl Agent {
                     history.push(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()));
                 }
                 let system = self.prompt(&run, &tools, launching, access);
-                let options = if launching || final_goal {
+                let mut options = StepOptions {
+                    prefer_direct: std::mem::take(&mut prefer_direct),
+                    ..Default::default()
+                };
+                if launching || final_goal {
                     // A retry needs room for a larger batch of arguments, not
                     // an entire coding turn's output budget.
                     let cap = if inspect { 1024 } else { 2048 };
-                    StepOptions {
-                        require_tool: true,
-                        max_tokens: Some(if retried_length { cap * 2 } else { cap }),
-                    }
-                } else {
-                    StepOptions::default()
-                };
+                    options.require_tool = true;
+                    options.max_tokens = Some(if retried_length { cap * 2 } else { cap });
+                }
                 let events = swarm::InferenceEvents {
                     pool: &run.board.pool,
                     observer: &*self.observer,
@@ -590,13 +591,16 @@ impl Agent {
                     other => other?,
                 };
                 if reply.calls.is_empty() && reply.text.trim().is_empty() {
-                    ensure!(
-                        !retried_invalid && remaining > 1,
-                        "empty response from model"
-                    );
+                    prefer_direct = !reply.reasoning.trim().is_empty();
+                    let problem = if prefer_direct {
+                        "Model returned only reasoning, with no answer or tool call."
+                    } else {
+                        "Empty response from model."
+                    };
+                    ensure!(!retried_invalid && remaining > 1, "{problem}");
                     retried_invalid = true;
                     self.observer
-                        .event(who, Event::Next("Empty response. Retrying once."));
+                        .event(who, Event::Next(&format!("{problem} Retrying once.")));
                     history.push(Message::User("[rupi] Your response was empty. Return a concrete tool call or a brief final report.".into()));
                     continue;
                 }

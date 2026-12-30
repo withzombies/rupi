@@ -525,6 +525,7 @@ async fn superalloy_takes_a_shortcut_only_for_automatic_named_tool_choice() {
             .step_with(StepOptions {
                 require_tool: true,
                 max_tokens: Some(2048),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -539,6 +540,93 @@ async fn superalloy_takes_a_shortcut_only_for_automatic_named_tool_choice() {
             assert_eq!(req[1].1["tool_choice"], req[2].1["tool_choice"]);
             assert_eq!(req[3].1["reasoning_effort"], "low");
         }
+    }
+}
+
+#[tokio::test]
+async fn reasoning_without_an_answer_retries_directly_once_on_automatic_nemo_only() {
+    let nemo = "nemochonk";
+    let thought_only = "internal-only";
+    for (id, effort, thought, reject, ordinary, retry) in [
+        (nemo, None, thought_only, false, Some("low"), Some("none")),
+        (nemo, None, thought_only, true, Some("low"), Some("none")),
+        (nemo, None, "", false, Some("low"), Some("low")),
+        (
+            nemo,
+            Some(Effort::Low),
+            thought_only,
+            false,
+            Some("low"),
+            Some("low"),
+        ),
+        (nemo, Some(Effort::Default), thought_only, false, None, None),
+        ("other", None, thought_only, false, None, None),
+    ] {
+        let mut responses = vec![
+            (
+                200,
+                json!({"data":[{"id":id,"owned_by":"superalloy"}]}).to_string(),
+            ),
+            (
+                200,
+                sse(vec![
+                    json!({"choices":[{"delta":{"reasoning_content":thought}}]}),
+                    json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+                ]) + "data: [DONE]\n\n",
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"tool_calls":[{"id":"w","function":{
+                    "name":"write","arguments":{"path":"result","content":"done"}
+                }}]}}]})
+                .to_string(),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":"written"}}]}).to_string(),
+            ),
+        ];
+        if reject {
+            responses.insert(2, (400, "unsupported reasoning_effort none".into()));
+        }
+        let (base, server) = status_server(responses);
+        let mut config = discovery::Config::default();
+        let mut ep = Endpoint::new(Api::OpenAi, base, None).unwrap();
+        ep.effort = effort;
+        config.providers.insert("fixture".into(), ep);
+        let catalog = config.discover().await;
+        let choice = &catalog.models[0];
+        let d = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(
+            Arc::new(choice.endpoint.model(&choice.id)),
+            tools::Workspace::new(d.path()).unwrap(),
+        );
+        agent.access = Access::Write;
+        let answer = agent
+            .run(&mut Session::default(), "make a file", Mode::Chat)
+            .await
+            .unwrap();
+        assert_eq!(answer, "written");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("result")).unwrap(),
+            "done"
+        );
+        let requests = server.join().unwrap();
+        let body = |i: usize| &requests[i].1;
+        assert_eq!(body(1)["reasoning_effort"].as_str(), ordinary);
+        assert_eq!(body(2)["reasoning_effort"].as_str(), retry);
+        assert_eq!(body(2)["max_tokens"], body(1)["max_tokens"]);
+        assert_eq!(body(2)["tools"], body(1)["tools"]);
+        assert!(body(2).get("tool_choice").is_none());
+        assert!(!body(2).to_string().contains("internal-only"));
+        if reject {
+            assert_eq!(body(3)["reasoning_effort"], "low");
+            assert_eq!(body(3)["messages"], body(2)["messages"]);
+        }
+        assert_eq!(
+            requests.last().unwrap().1["reasoning_effort"].as_str(),
+            ordinary
+        );
     }
 }
 
@@ -1072,6 +1160,7 @@ async fn one_step_tool_selection_and_token_cap_do_not_leak_into_future_steps() {
             .step_with(StepOptions {
                 require_tool: true,
                 max_tokens: Some(384),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -1111,6 +1200,7 @@ async fn unsupported_tool_choice_is_downgraded_before_any_output() {
         .step_with(StepOptions {
             require_tool: true,
             max_tokens: Some(2048),
+            ..Default::default()
         })
         .await
         .unwrap();

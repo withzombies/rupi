@@ -106,6 +106,9 @@ pub struct StepOptions {
     pub require_tool: bool,
     /// Lower the output cap for a short decision. Cannot raise the endpoint cap.
     pub max_tokens: Option<u32>,
+    /// Prefer a direct response for this step on a compatible automatic
+    /// profile. Never overrides a user's explicit effort setting.
+    pub prefer_direct: bool,
 }
 
 /// Progress on arguments still being generated. Partial arguments are never
