@@ -297,12 +297,7 @@ impl Supervision {
                     drop(group);
                     status
                 };
-                tokio::try_join!(
-                    wait,
-                    drain(stdout, &control.output),
-                    drain(stderr, &control.output)
-                )
-                .map(|(status, (), ())| status)
+                collect(wait, stdout, stderr, &control.output).await
             };
             tokio::pin!(complete);
             loop {
@@ -332,6 +327,39 @@ impl Supervision {
             ),
         }
     }
+}
+
+async fn collect(
+    wait: impl Future<Output = std::io::Result<std::process::ExitStatus>>,
+    mut stdout: impl tokio::io::AsyncRead + Unpin + std::os::fd::AsFd,
+    mut stderr: impl tokio::io::AsyncRead + Unpin + std::os::fd::AsFd,
+    output: &Mutex<Output>,
+) -> std::io::Result<std::process::ExitStatus> {
+    tokio::pin!(wait);
+    let status = tokio::select! {
+        status = &mut wait => status?,
+        drained = async { tokio::try_join!(drain(&mut stdout, output), drain(&mut stderr, output)) } => {
+            drained?;
+            return wait.await;
+        }
+    };
+
+    // The launcher has exited and the process group has been stopped. Other
+    // processes can still hold an inherited writer. Read what is buffered in
+    // Tokio's nonblocking pipes without waiting for EOF or another wakeup.
+    let mut buf = [0; 8192];
+    for pipe in [stdout.as_fd(), stderr.as_fd()] {
+        loop {
+            match nix::unistd::read(pipe, &mut buf) {
+                Ok(0) | Err(nix::errno::Errno::EAGAIN) => break,
+                Ok(n) => output.lock().unwrap().append(&buf[..n]),
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            tokio::task::consume_budget().await;
+        }
+    }
+    Ok(status)
 }
 
 async fn drain(
@@ -494,6 +522,30 @@ async fn only_the_previewed_command_can_run_with_the_approved_deadline() -> Resu
         ws.execute_checked("bash", &args, Some(preview), |_| {})
             .await
             .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn command_exit_collects_buffered_output_without_waiting_for_other_writers() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::{io::AsyncWriteExt, net::UnixStream};
+    let (mut writer, stdout) = UnixStream::pair()?;
+    let (mut errors, stderr) = UnixStream::pair()?;
+    writer.write_all(b"last line").await?;
+    errors.write_all(b"diagnostic").await?;
+    let output = Mutex::new(Output::default());
+    let wait = std::future::ready(Ok(std::process::ExitStatus::from_raw(7 << 8)));
+    let status = tokio::time::timeout(
+        Duration::from_secs(1),
+        collect(wait, stdout, stderr, &output),
+    )
+    .await??;
+    assert_eq!(status.code(), Some(7));
+    let text = output.into_inner().unwrap().finish();
+    assert!(
+        text.contains("last line") && text.contains("diagnostic"),
+        "{text:?}"
     );
     Ok(())
 }
