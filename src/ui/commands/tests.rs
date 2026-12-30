@@ -64,7 +64,11 @@ async fn stop_discards_updates_queued_between_a_draw_and_the_stop_key() {
         .unwrap();
     tx.send((
         "lead".into(),
-        Update::Finished(Session::default(), Ok("late answer".into())),
+        Update::Finished(
+            Purpose::Prompt(Mode::Chat),
+            Session::default(),
+            Ok("late answer".into()),
+        ),
     ))
     .unwrap();
     ui.live_submit("/stop");

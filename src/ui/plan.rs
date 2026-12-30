@@ -17,20 +17,11 @@ use Decision::*;
 pub(super) enum PlanPrompt {
     #[default]
     Closed,
-    Preparing,
     Deferred(Decision),
     Focused(Decision),
 }
 
 impl PlanPrompt {
-    pub(super) fn starting(mode: Mode, diff_review: bool) -> Self {
-        if mode == Mode::Plan && !diff_review {
-            Self::Preparing
-        } else {
-            Self::Closed
-        }
-    }
-
     pub(super) fn focused(&self) -> bool {
         matches!(self, Self::Focused(_))
     }
@@ -130,7 +121,7 @@ impl Ui {
         };
         // A plan decision has no attachments or shell results of its own.
         // Preserve everything the user was composing for a later message.
-        match self.launch(&draft, mode, &mut vec![], &mut shell::Staged::default()) {
+        match self.launch(&mut Turn::new(draft, mode)) {
             Ok(()) => {
                 self.answer = editor("");
                 if mode == Mode::Chat && self.mode == Mode::Plan {

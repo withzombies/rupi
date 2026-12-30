@@ -253,3 +253,75 @@ async fn a_failed_revision_can_be_retried_without_losing_the_feedback() -> Resul
     model.finish(&mut ui, "second").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn retrying_a_rejected_one_shot_request_keeps_its_mode_and_review_scope() -> Result<()> {
+    for command in ["/plan inspect this", "/review focus on I/O"] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.changes = "diff for review".into();
+        let selected = ui.choice.take();
+        ui.submit(command);
+        assert!(!ui.busy());
+        let retry = ui.edit.lines().join("\n");
+        assert_eq!(retry, command);
+        ui.choice = selected;
+        let next = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+        ui.submit(&next);
+        let run = model.next(&mut ui).await;
+        assert_eq!(ui.active, Mode::Plan);
+        assert!(!run.tools.iter().any(|t| t == "write"));
+        let review = command.starts_with("/review");
+        assert_eq!(
+            run.users.iter().any(|s| s.contains("diff for review")),
+            review
+        );
+        run.answer("result");
+        model.finish(&mut ui, "result").await;
+        assert_eq!(render(&mut ui, 64, 6).contains("Plan ready"), !review);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_decisions_show_the_current_access_and_preserve_it_for_implementation() -> Result<()> {
+    for (access, label) in [(Access::Write, "auto"), (Access::All, "yolo")] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.set_access(access);
+        ui.submit("/plan test");
+        model.complete(&mut ui, "run checks").await;
+        let frame = render(&mut ui, 80, 6);
+        assert!(
+            frame.contains(&format!("Implement now · {label}")),
+            "{frame}"
+        );
+        key(&mut ui, K::Down, Mod::NONE);
+        assert!(render(&mut ui, 80, 6).contains("Enter revise"));
+        key(&mut ui, K::Up, Mod::NONE);
+        key(&mut ui, K::Enter, Mod::NONE);
+        let request = model.next(&mut ui).await;
+        assert_eq!(
+            request.tools.iter().any(|t| t == "bash"),
+            access == Access::All
+        );
+        assert_eq!(ui.settings.access, access);
+        request.answer("implemented");
+        model.finish(&mut ui, "implemented").await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paused_queue_stays_paused_while_reviewing_and_running_a_plan() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    ui.submit("/plan first");
+    ui.paste_text("leave this one until later");
+    key(&mut ui, K::Tab, Mod::NONE);
+    ui.queue.pause();
+    model.complete(&mut ui, "do the first task").await;
+    assert!(render(&mut ui, 80, 6).contains("Plan ready"));
+    key(&mut ui, K::Enter, Mod::NONE);
+    model.complete(&mut ui, "implemented").await;
+    assert!(ui.queue.paused && !ui.busy());
+    assert_eq!(ui.queue.items[0].draft, "leave this one until later");
+    Ok(())
+}

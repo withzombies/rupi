@@ -3,27 +3,21 @@ use super::*;
 
 #[derive(Default)]
 pub(in crate::ui) struct TurnQueue {
-    pub items: VecDeque<QueuedTurn>,
+    pub items: VecDeque<Turn>,
     pub paused: bool,
     pub save: bool,
     dirty: bool,
-    pub steering: Vec<(QueuedTurn, tokio::sync::oneshot::Receiver<()>)>,
+    pub steering: Vec<(Turn, tokio::sync::oneshot::Receiver<()>)>,
     delivered: Vec<String>,
     ready: tokio::sync::watch::Sender<bool>,
 }
 
-pub(in crate::ui) struct QueuedTurn {
-    pub draft: String,
-    pub images: Vec<Image>,
-    pub staged: shell::Staged,
-    pub mode: Mode,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Next {
-    Wait,
+    Interrupted,
+    Paused,
     Run,
-    Suggest,
+    Idle,
 }
 
 impl TurnQueue {
@@ -31,33 +25,33 @@ impl TurnQueue {
         self.prune();
         if !success || !self.steering.is_empty() {
             self.recover();
-            Next::Wait
+            Next::Interrupted
         } else if self.paused {
-            Next::Wait
+            Next::Paused
         } else if self.items.is_empty() {
-            Next::Suggest
+            Next::Idle
         } else {
             Next::Run
         }
     }
 
-    pub fn enqueue(&mut self, turn: QueuedTurn) {
+    pub fn enqueue(&mut self, turn: Turn) {
         self.items.push_back(turn);
         self.notify();
     }
 
-    pub fn take_ready(&mut self) -> Option<QueuedTurn> {
+    pub fn take_ready(&mut self) -> Option<Turn> {
         if self.paused {
             return None;
         }
         self.remove(0)
     }
 
-    pub fn retract(&mut self) -> Option<QueuedTurn> {
+    pub fn retract(&mut self) -> Option<Turn> {
         self.remove(self.items.len().checked_sub(1)?)
     }
 
-    pub fn remove(&mut self, index: usize) -> Option<QueuedTurn> {
+    pub fn remove(&mut self, index: usize) -> Option<Turn> {
         let turn = self.items.remove(index)?;
         if self.items.is_empty() {
             self.paused = false;
@@ -79,7 +73,7 @@ impl TurnQueue {
         self.dirty = false;
     }
 
-    pub fn rejected(&mut self, turn: QueuedTurn) {
+    pub fn rejected(&mut self, turn: Turn) {
         self.items.push_front(turn);
         self.pause();
     }

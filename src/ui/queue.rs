@@ -5,7 +5,7 @@ use super::*;
 
 mod command;
 mod schedule;
-pub(super) use schedule::{Next, QueuedTurn, TurnQueue};
+pub(super) use schedule::{Next, TurnQueue};
 
 impl Ui {
     pub(super) fn saved_queue(&self) -> Option<Vec<(String, Mode)>> {
@@ -14,7 +14,7 @@ impl Ui {
                 .items
                 .iter()
                 .filter(|t| t.images.is_empty() && t.staged.len() == 0)
-                .map(|t| (self.pastes.expand(&t.draft), t.mode))
+                .map(|t| (self.pastes.expand(&t.draft), t.purpose.mode()))
                 .collect()
         })
     }
@@ -40,12 +40,7 @@ impl Ui {
         self.queue.save = true;
         self.queue.items = items
             .into_iter()
-            .map(|(text, mode)| QueuedTurn {
-                draft: self.pastes.fold(text),
-                mode,
-                images: vec![],
-                staged: Default::default(),
-            })
+            .map(|(text, mode)| Turn::new(self.pastes.fold(text), mode))
             .collect();
         self.queue.paused = !self.queue.items.is_empty();
         if self.queue.paused {
@@ -137,13 +132,10 @@ impl Ui {
         } else {
             self.mode
         };
-        self.queue.enqueue(QueuedTurn {
-            // Freeze literal paste markers before later drafts can reuse them.
-            draft: self.pastes.fold(text),
-            images: std::mem::take(&mut self.images),
-            staged: std::mem::take(&mut self.staged),
-            mode,
-        });
+        // Freeze literal paste markers before later drafts can reuse them.
+        let mut turn = Turn::new(self.pastes.fold(text), mode);
+        self.take_attachments(&mut turn);
+        self.queue.enqueue(turn);
         self.edit = editor("");
         self.can_restore = false;
         self.history.reset();
@@ -179,7 +171,7 @@ impl Ui {
         let Some(mut turn) = self.queue.take_ready() else {
             return;
         };
-        if let Err(err) = self.launch(&turn.draft, turn.mode, &mut turn.images, &mut turn.staged) {
+        if let Err(err) = self.launch(&mut turn) {
             self.queue.rejected(turn);
             self.note(format!("Queue paused · {err:#}"), GOLD);
         }
