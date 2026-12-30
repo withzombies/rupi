@@ -971,6 +971,8 @@ impl Model for ExistingProject {
             return Ok(say("ready"));
         }
         if !history.contains("Assistant(") {
+            assert!(r.options.require_tool);
+            assert_eq!(r.options.max_tokens, Some(1024));
             assert!(r.system.contains("one") && r.system.contains("read"));
             assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
             assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
@@ -983,6 +985,8 @@ impl Model for ExistingProject {
         }
         if !history.contains("Started ") {
             assert!(history.contains("fn existing()"));
+            assert!(r.options.require_tool);
+            assert_eq!(r.options.max_tokens, Some(2048));
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
             assert!(r.system.contains("existing"));
@@ -991,6 +995,8 @@ impl Model for ExistingProject {
                 json!({"tasks":[{"name":"api","task":"implement"},{"name":"tests","task":"test"}]}),
             ));
         }
+        assert!(!r.options.require_tool);
+        assert!(r.options.max_tokens.is_none());
         Ok(say("done"))
     }
 }

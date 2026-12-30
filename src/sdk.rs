@@ -146,6 +146,9 @@ impl Driver {
         Ok(())
     }
     pub async fn step(&mut self) -> Result<Reply> {
+        self.step_with(StepOptions::default()).await
+    }
+    pub async fn step_with(&mut self, options: StepOptions) -> Result<Reply> {
         ensure!(
             self.pending().is_empty(),
             "resolve pending calls before stepping"
@@ -157,6 +160,7 @@ impl Driver {
             &self.system,
             &self.messages,
             self.tools.definitions(),
+            options,
         )
         .await?;
         for call in &reply.calls {
@@ -203,12 +207,22 @@ pub(crate) async fn infer(
     system: &str,
     messages: &[Message],
     tools: &[Tool],
+    options: StepOptions,
 ) -> Result<Reply> {
+    ensure!(
+        options.max_tokens != Some(0),
+        "expected a positive token limit"
+    );
+    ensure!(
+        !options.require_tool || !tools.is_empty(),
+        "no tools available"
+    );
     let delta = |s: &str| observer.event(agent, Event::Delta(s));
     let thinking = |s: &str| observer.event(agent, Event::Thinking(s));
     let reply = model
         .complete(Request {
             agent,
+            options,
             system,
             messages,
             tools,

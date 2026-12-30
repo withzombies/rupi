@@ -98,9 +98,20 @@ pub enum Message {
     Assistant(Reply),
     Results(Vec<ToolResult>),
 }
+/// Optional per-step hints for model adapters. They do not mutate the endpoint.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepOptions {
+    /// Ask the provider for a tool call. Providers can ignore this option, so
+    /// drivers must still validate the response before dispatching it.
+    pub require_tool: bool,
+    /// Lower the output cap for a short decision. Cannot raise the endpoint cap.
+    pub max_tokens: Option<u32>,
+}
+
 /// One model invocation. Send visible text fragments to `delta` and return the full reply.
 pub struct Request<'a> {
     pub agent: &'a str,
+    pub options: StepOptions,
     pub system: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [Tool],

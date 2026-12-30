@@ -315,7 +315,7 @@ pub struct HttpModel {
     id: String,
 }
 impl HttpModel {
-    fn body(&self, r: &Request<'_>) -> Value {
+    fn body(&self, r: &Request<'_>, max_tokens: u32) -> Value {
         let ep = &self.endpoint;
         let open = ep.api == Api::OpenAi;
         let mut messages = Vec::new();
@@ -407,15 +407,23 @@ impl HttpModel {
             }
         }
         if !tools.is_empty() {
-            body["tools"] = Value::Array(tools)
+            body["tools"] = Value::Array(tools);
+            if r.options.require_tool {
+                body["tool_choice"] = match (open, r.tools) {
+                    (true, [tool]) => json!({"type":"function","function":{"name":tool.name}}),
+                    (false, [tool]) => json!({"type":"tool","name":tool.name}),
+                    (true, _) => json!("required"),
+                    (false, _) => json!({"type":"any"}),
+                };
+            }
         }
         if open && ep.stream {
             body["stream_options"] = json!({"include_usage":true});
         }
         if open && ep.base.starts_with("https://api.openai.com/") {
-            body["max_completion_tokens"] = json!(ep.max_tokens)
+            body["max_completion_tokens"] = json!(max_tokens)
         } else {
-            body["max_tokens"] = json!(ep.max_tokens)
+            body["max_tokens"] = json!(max_tokens)
         }
         if !open {
             body["system"] = json!(r.system)
@@ -596,13 +604,34 @@ impl Model for HttpModel {
         } else {
             "messages"
         };
-        let req = ep
-            .client
-            .post(format!("{}/{path}", ep.base))
-            .json(&self.body(&r));
-        let res = checked(ep.auth(req).send().await?).await?;
+        let max_tokens = r
+            .options
+            .max_tokens
+            .map_or(ep.max_tokens, |n| n.min(ep.max_tokens));
+        let mut body = self.body(&r, max_tokens);
+        let send = |body: &Value| {
+            ep.auth(ep.client.post(format!("{}/{path}", ep.base)).json(body))
+                .send()
+        };
+        let mut response = send(&body).await?;
+        // Some local OpenAI-compatible servers implement tools but reject
+        // tool_choice. Only retry an explicit pre-generation rejection.
+        if matches!(response.status().as_u16(), 400 | 422) && r.options.require_tool {
+            let status = response.status();
+            let msg = response.text().await?;
+            let lower = msg.to_ascii_lowercase();
+            if !(lower.contains("tool_choice") || lower.contains("tool choice")) {
+                bail!(
+                    "HTTP {status}: {}",
+                    msg.chars().take(1024).collect::<String>()
+                );
+            }
+            body.as_object_mut().unwrap().remove("tool_choice");
+            response = send(&body).await?;
+        }
+        let res = checked(response).await?;
         let mut output = Output {
-            max_tokens: ep.max_tokens,
+            max_tokens,
             ..Default::default()
         };
         if res

@@ -402,6 +402,20 @@ impl Agent {
                     run.board.pool.activity(who, None);
                 }
                 let system = self.prompt(&run, &tools, launching, access);
+                let options = if launching {
+                    StepOptions {
+                        require_tool: true,
+                        max_tokens: if retried_length {
+                            None
+                        } else if inspect {
+                            Some(1024)
+                        } else {
+                            Some(2048)
+                        },
+                    }
+                } else {
+                    StepOptions::default()
+                };
                 let reply = match sdk::infer(
                     &*self.model,
                     &*self.observer,
@@ -409,6 +423,7 @@ impl Agent {
                     &system,
                     history,
                     &tools,
+                    options,
                 )
                 .await
                 {
@@ -435,6 +450,8 @@ impl Agent {
                     history.push(Message::User("[rupi] Your response was empty. Return a concrete tool call or a brief final report.".into()));
                     continue;
                 }
+                retried_empty = false;
+                retried_length = false;
                 history.push(Message::Assistant(reply.clone()));
                 if reply.calls.is_empty() {
                     if run.lead() && run.mode == Mode::Goal {
@@ -547,6 +564,9 @@ impl Agent {
                     quiet_polls = if empty_poll { quiet_polls + 1 } else { 0 };
                 }
                 history.push(Message::Results(results));
+                if inspect {
+                    history.push(Message::User("[rupi] Inspection complete. Call subagent now. Give each worker one short, concrete assignment.".into()));
+                }
                 if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {
                     if reply
                         .calls
@@ -614,6 +634,10 @@ impl Agent {
             instructions,
             &messages,
             &tools,
+            StepOptions {
+                require_tool: true,
+                max_tokens: Some(2048),
+            },
         )
         .await?;
         ensure!(reply.calls.len() == 1, "review must call recommend or stop");

@@ -24,11 +24,11 @@ impl Agent {
                 n => format!("2–{n} named workers"),
             };
             format!(
-                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Split the smallest useful team across independent deliverables. Specify separate files and matching interfaces. For coding, assign implementation and runnable tests against the existing project. Keep analysis in messages. Own integration yourself."
+                "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. For coding, assign implementation and runnable tests in the existing project. Keep integration for yourself."
             )
         } else if !run.lead() {
             format!(
-                "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. Report changes, evidence and blockers briefly.",
+                "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
                 run.who
             )
         } else if run.mode == Mode::Swarm {
