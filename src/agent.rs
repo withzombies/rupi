@@ -89,7 +89,8 @@ impl Board {
         (posts.len(), result)
     }
     async fn wait(&self, who: &str, cursor: &mut usize, seconds: u64) -> String {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds.min(30));
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(seconds.min(if who == "lead" { 120 } else { 30 }));
         loop {
             let wake = self.wake.notified();
             let (end, s) = self.read(who, *cursor);
@@ -177,7 +178,11 @@ impl Run<'_> {
             ));
             ts.push(Tool::new(
                 "board",
-                "Read the current roster, assignments and new posts. Optionally wait up to 30 seconds for a post.",
+                if self.lead() {
+                    "Read worker activity and new posts. Use wait=120 to yield until the next update (up to 120 seconds)."
+                } else {
+                    "Read team activity and new posts. Optionally wait up to 30 seconds for a dependency."
+                },
                 json!({"wait":{"type":"number"}}),
                 &[],
             ));
@@ -325,15 +330,27 @@ impl Agent {
                 }
             }
             let mut uncoordinated = 0;
+            let mut quiet_polls = 0;
             let mut inspections = 0;
             let mut reminded = false;
             let mut retried_length = false;
             let mut retried_empty = false;
             for step in 0..self.max_steps {
                 if run.mode == Mode::Swarm {
+                    // A lead repeatedly requesting empty polls is waiting,
+                    // not doing work. Park *between* calls without another
+                    // inference. Any worker report or user post wakes it.
+                    if run.lead()
+                        && run.board.pool.active()
+                        && (quiet_polls >= 2 || (quiet_polls == 1 && step + 1 == self.max_steps))
+                    {
+                        let mut cursor = run.cursor;
+                        let _ = run.board.wait(who, &mut cursor, 120).await;
+                    }
                     let (end, posts) = run.board.read(who, run.cursor);
                     run.cursor = end;
                     if !posts.is_empty() {
+                        quiet_polls = 0;
                         history.push(Message::User(format!(
                             "[Swarm posts] {}\n{posts}",
                             run.board.pool.status()
@@ -380,6 +397,9 @@ impl Agent {
                 {
                     // Don't have the model queue duplicate work against a full roster.
                     tools.retain(|t| t.name != "subagent");
+                }
+                if run.mode == Mode::Swarm && !run.lead() {
+                    run.board.pool.activity(who, None);
                 }
                 let system = self.prompt(&run, &tools, launching, access);
                 let reply = match sdk::infer(
@@ -479,9 +499,13 @@ impl Agent {
                     }
                     return Ok(reply.text);
                 }
+                let cursor_before_tools = run.cursor;
                 let mut results = vec![];
                 let mut finish = None;
                 for call in &reply.calls {
+                    if run.mode == Mode::Swarm && !run.lead() {
+                        run.board.pool.activity(who, Some(&call.name));
+                    }
                     self.observer.event(who, Event::Tool(call));
                     let outcome = if !tools.iter().any(|t| t.name == call.name) {
                         Err(anyhow::anyhow!(if launching {
@@ -514,6 +538,13 @@ impl Agent {
                     }
                     self.observer.event(who, Event::Result(&result));
                     results.push(result);
+                }
+                if run.lead() && run.mode == Mode::Swarm {
+                    let empty_poll = results.len() == 1
+                        && results[0].name == "board"
+                        && !results[0].error
+                        && run.cursor == cursor_before_tools;
+                    quiet_polls = if empty_poll { quiet_polls + 1 } else { 0 };
                 }
                 history.push(Message::Results(results));
                 if run.lead() && run.mode == Mode::Swarm && run.board.pool.active() {

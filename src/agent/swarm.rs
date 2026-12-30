@@ -58,11 +58,46 @@ pub(super) struct Pool {
 }
 #[derive(Default)]
 struct State {
-    active: BTreeMap<String, String>,
+    active: BTreeMap<String, Activity>,
     jobs: VecDeque<Job>,
     idle: HashMap<String, (Vec<Message>, usize)>,
 }
+struct Activity {
+    task: String,
+    tool: String,
+    generating: bool,
+    since: tokio::time::Instant,
+}
+impl Activity {
+    fn status(&self) -> String {
+        let seconds = self.since.elapsed().as_secs();
+        let state = if self.generating {
+            if self.tool.is_empty() {
+                format!("generating {seconds}s")
+            } else {
+                format!("generating {seconds}s after {}", self.tool)
+            }
+        } else if self.tool.is_empty() {
+            "queued".to_string()
+        } else {
+            format!("{} {seconds}s", self.tool)
+        };
+        format!("{} · {state}", self.task)
+    }
+}
 impl Pool {
+    // A long generation has no tool events. Give the lead enough liveness
+    // information to distinguish it from a failed or idle worker.
+    pub fn activity(&self, name: &str, tool: Option<&str>) {
+        if let Some(active) = self.state.lock().unwrap().active.get_mut(name) {
+            active.since = tokio::time::Instant::now();
+            active.generating = tool.is_none();
+            if let Some(tool) = tool {
+                active.tool = tool.chars().take(48).collect();
+            }
+        }
+    }
+
     pub fn is_active(&self, name: &str) -> bool {
         self.state.lock().unwrap().active.contains_key(name)
     }
@@ -79,7 +114,7 @@ impl Pool {
         let active = state
             .active
             .iter()
-            .map(|(name, task)| format!("{name} ({task})"))
+            .map(|(name, activity)| format!("{name} ({})", activity.status()))
             .collect::<Vec<_>>();
         let mut status = format!(
             "Active: [{}]. Idle: [{}].",
@@ -112,13 +147,21 @@ impl Pool {
                 task.truncate(task.floor_char_boundary(100));
                 task.push('…');
             }
-            state.active.insert(j.name.clone(), task);
+            state.active.insert(
+                j.name.clone(),
+                Activity {
+                    task,
+                    tool: String::new(),
+                    generating: false,
+                    since: tokio::time::Instant::now(),
+                },
+            );
             state.jobs.push_back(j);
         }
         drop(state);
         self.launch.notify_one();
         Ok(format!(
-            "Started {}. {} Coordinate with post. Do your own assigned work now. Use board(wait=30) for reports, then verify the result yourself.",
+            "Started {}. {} Confirm the interface via post. Do your part. When waiting, use board(wait=120). Verify the integrated result yourself.",
             names.join(", "),
             self.status()
         ))

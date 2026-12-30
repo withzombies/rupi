@@ -38,7 +38,7 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Confirm shared interfaces via post. Preserve the existing build and CLI unless asked to change them. Do your part yourself. Use board(wait=30) for reports. Personally integrate and verify.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Confirm interfaces via post. Preserve the build and CLI. Do your own part. Never duplicate active work. Use board(wait=120) for reports. Integrate and verify yourself.{more}"
             )
         } else {
             "You are rupi, a coding agent. Do the task. Inspect relevant code, implement requested changes, verify and report briefly.".to_owned()
@@ -81,7 +81,7 @@ impl Agent {
         match run.mode {
             Mode::Plan => lines.push("Plan only. Return concrete steps.".into()),
             Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
-            Mode::Swarm if !run.lead() => lines.push("Use post for brief warnings, interface decisions and blockers. Address affected peers directly. Check board for updates.".into()),
+            Mode::Swarm if !run.lead() => lines.push("Post interface decisions and blockers to affected peers. Updates arrive automatically. Report as soon as your part is done.".into()),
             _ => (),
         }
         if !run.roster.is_empty() {
