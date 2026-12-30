@@ -28,6 +28,9 @@ Run these filters from the repository root. They use no live model or provider c
 | Which queue and messages survive restart? | `cargo test --locked --bin rupi sessions::` | [Replay](../src/sessions/replay.rs) and [journal I/O](../src/sessions.rs) |
 | Which failures affect the exit code? | `cargo test --locked --bin rupi outcomes::` | [CLI outcomes](../src/outcomes.rs) |
 | How are multiple replacements applied? | `cargo test --locked --lib tools::edit` | [Edit planning](../src/tools/edit.rs) |
+| Can a long check finish without a timer and accept a limit while running? | `cargo test --locked --lib tools::shell::tests` | [Supervisor and simulated clock](../src/tools/shell/tests.rs) |
+| Can the user set and remove a timer at the terminal? | `cargo test --locked --test http live_timeout_controls` | [Live commands and partial output](../tests/http/terminal.rs) |
+| Does a later success hide an interrupted worker check? | `cargo test --locked --test agent a_worker_report_preserves` | [Worker reports](../tests/agent/reports.rs) |
 | Does a changed timeout count from now? | `cargo test --locked --lib changing_a_deadline` | [Shell controls](../src/tools/shell.rs) |
 
 Use `cargo test --locked --test agent -- --list` or `cargo test --locked --test http -- --list` to browse scenarios. Cargo accepts a substring of the full test name. Check the number of tests run after changing a filter.

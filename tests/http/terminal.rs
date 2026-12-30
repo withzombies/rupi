@@ -283,3 +283,36 @@ async fn a_saved_proposal_can_be_reviewed_and_approved_after_relaunching_rupi() 
     assert_approval(&requests[3].1, "Use the existing parser");
     Ok(())
 }
+
+#[tokio::test]
+async fn live_timeout_controls_reach_an_approved_untimed_bash_and_keep_partial_output() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"tool_calls":[{"id":"long-check","function":{
+            "name":"bash","arguments":{"command":"printf 'check-%s' ready; sleep 30"}
+        }}]})),
+        reply(json!({"content":"Check stopped safely"})),
+    ]);
+    let mut terminal = Terminal::launch(root.path(), &base, &["--no-log", "run a check"])?;
+    terminal.expect("Run Bash")?;
+    terminal.expect("no timeout")?;
+    terminal.send("y")?;
+    terminal.expect("check-ready")?;
+    terminal.send("/timeout lead 1800\r")?;
+    terminal.expect("lead · 1800s left")?;
+    terminal.send("/timeout lead off\r")?;
+    terminal.expect("lead · no timeout")?;
+    terminal.send("/kill lead\r")?;
+    terminal.expect("Check stopped safely")?;
+    terminal.quit().await?;
+    let requests = provider.join().unwrap();
+    let messages = requests[2].1["messages"].as_array().unwrap();
+    let result = messages.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        result.contains("stopped by user") && result.contains("check-ready"),
+        "{result}"
+    );
+    Ok(())
+}
