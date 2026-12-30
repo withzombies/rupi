@@ -146,7 +146,12 @@ impl Agent {
             lines.push("Use ask_user for blocking decisions.".into());
         }
         if has("web_search") {
-            lines.push("Use web_search for external sources.".into());
+            lines.push(
+                "For design decisions, use web_search to compare open-source implementations and find edge cases. \
+                 Check official docs or standards for compatibility. Use the findings to refine the plan and tests. \
+                 Skip searches for routine local edits unless asked."
+                    .into(),
+            );
         }
         match run.mode {
             Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),

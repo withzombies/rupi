@@ -277,18 +277,73 @@ async fn a_refactor_checks_moved_references_and_observes_grants() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-async fn only_valid_search_requests_reach_the_configured_provider() -> Result<()> {
-    struct Search;
-    #[async_trait::async_trait]
-    impl search::Search for Search {
-        async fn search(&self, query: &str, limit: u64) -> Result<String> {
-            Ok(format!("{query} · {limit}"))
-        }
+struct EchoSearch;
+#[async_trait::async_trait]
+impl search::Search for EchoSearch {
+    async fn search(&self, query: &str, limit: u64) -> Result<String> {
+        Ok(format!("{query} · {limit}"))
     }
+}
+
+#[tokio::test]
+async fn web_guidance_targets_design_decisions_for_leads_and_workers() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
-    a.search = Some(Arc::new(Search));
+    a.access = Access::All;
+    a.search = Some(Arc::new(EchoSearch));
+    a.model = respond(|r| {
+        let web = r.tools.iter().find(|t| t.name == "web_search").unwrap();
+        let hint = r
+            .system
+            .lines()
+            .find(|s| s.contains("web_search"))
+            .unwrap()
+            .to_lowercase();
+        for term in [
+            "official",
+            "implementations",
+            "plan",
+            "tests",
+            "routine local",
+        ] {
+            assert!(
+                hint.contains(term),
+                "missing {term} for {} in {hint}",
+                r.agent
+            );
+        }
+        assert!(web.description.contains("private") && web.description.contains("URLs"));
+        if r.agent != "lead" {
+            if let Some(Message::Results(results)) = r.messages.last() {
+                return Ok(say(&results[0].content));
+            }
+            return Ok(call("web_search", json!({"query":"HTTP keep-alive"})));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"research","task":"Compare HTTP implementations"}]}),
+            ));
+        }
+        Ok(say(&batch_reports(r.messages)))
+    });
+    for mode in [Mode::Plan, Mode::Chat] {
+        let answer = a
+            .run(&mut Session::default(), "Design keep-alive", mode)
+            .await?;
+        assert!(
+            answer.contains("[research] HTTP keep-alive · 5"),
+            "{answer}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_valid_search_requests_reach_the_configured_provider() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.search = Some(Arc::new(EchoSearch));
     a.model = respond(|r| {
         let Some(Message::Results(results)) = r.messages.last() else {
             return Ok(calls([

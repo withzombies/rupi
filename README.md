@@ -158,6 +158,8 @@ Between turns, `/compact` replaces the live transcript with local excerpts of re
 
 Run `rupi --provider superalloy --web` to advertise `web_search` to the lead and workers, including in plan mode. When enabled, Rupi uses an exported `EXA_API_KEY` if present or prompts privately for a key. Queries go to [Exa](https://exa.ai/docs/reference/search) and may incur charges. Shell network policy is independent.
 
+The `web` badge means search is available. The model decides when to use it. Rupi encourages comparing open-source implementations and checking official docs or standards to refine designs and tests. It suggests skipping searches for routine local edits unless you ask. To request research explicitly, try `/plan Use web_search to compare how nginx handles idle connections with the HTTP/1.1 specification. Cite the sources and propose regression tests.`
+
 Use `--web -p 'your question'` or `--web -- 'your question'`. The optional argument immediately following `--web` is treated as a key. Prefer the environment or private prompt to keep secrets out of shell history.
 
 ## Terminal and Rex
