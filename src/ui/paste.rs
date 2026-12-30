@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 pub(super) const PREFIX: &str = "[pasted ";
 pub const THRESHOLD: usize = 1024;
 
+fn needs_marker(text: &str) -> bool {
+    text.len() > THRESHOLD || text.contains(PREFIX)
+}
+
 #[derive(Default)]
 pub(super) struct Pastes {
     bodies: BTreeMap<String, String>,
@@ -15,7 +19,7 @@ pub(super) struct Pastes {
 
 impl Pastes {
     pub fn fold(&mut self, text: String) -> String {
-        if text.len() <= THRESHOLD && !text.contains(PREFIX) {
+        if !needs_marker(&text) {
             return text;
         }
         // Keep the action and its visibility visible. Folding a private
@@ -57,22 +61,29 @@ impl Pastes {
         out.push_str(rest);
         out
     }
+    /// Recognize prefixes only at the start of the draft. The composer
+    /// dispatches before expanding markers, so quote that prefix just once.
+    pub(super) fn folded_prefix(&mut self, text: &str) -> Option<String> {
+        if !needs_marker(text) {
+            return None;
+        }
+        let prompt = input::unquote_prompt(text);
+        if prompt != text {
+            return Some(self.marker(prompt.to_owned()));
+        }
+        let (command, argument) = text.split_once(char::is_whitespace)?;
+        Mode::from_str(command.strip_prefix('/')?, false).ok()?;
+        if argument.trim().is_empty() {
+            return None;
+        }
+        Some(format!("{command} {}", self.marker(argument.to_owned())))
+    }
+
     /// History contains expanded text. A marker in it is always literal,
     /// even if the current editor happens to know a marker with that name.
     pub fn recall(&mut self, text: &str) -> TextArea<'static> {
-        if (text.len() > THRESHOLD || text.contains(PREFIX))
-            && let Some((command, argument)) = text.split_once(' ')
-            && command
-                .strip_prefix('/')
-                .is_some_and(|name| Mode::from_str(name, false).is_ok())
-        {
-            return editor(&format!("{command} {}", self.marker(argument.to_owned())));
-        }
-        if input::unquote_prompt(text) != text && (text.len() > THRESHOLD || text.contains(PREFIX))
-        {
-            // A marker already protects the command prefix. Keep only the
-            // message inside it, since expansion happens after dispatch.
-            return editor(&self.marker(input::unquote_prompt(text).to_owned()));
+        if let Some(draft) = self.folded_prefix(text) {
+            return editor(&draft);
         }
         if text.contains(PREFIX) {
             return editor(&self.fold(text.to_owned()));

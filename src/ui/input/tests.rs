@@ -250,3 +250,61 @@ fn deleting_the_end_of_a_recalled_prompt_can_be_undone_and_the_original_draft_re
     testing::key(&mut u, K::Down, Mod::NONE);
     assert_eq!(u.edit.lines(), ["my notes"]);
 }
+
+#[tokio::test]
+async fn pasting_a_long_goal_keeps_the_command_visible_before_and_after_submission() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let task = "verify the full build and test report\n".repeat(80);
+    let command = format!("/goal {task}");
+    ui.input(event::Event::Paste(command.clone()));
+    assert!(!ui.busy());
+    assert!(
+        ui.edit.lines()[0].starts_with("/goal [pasted "),
+        "{:?}",
+        ui.edit.lines()
+    );
+    let draft = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+    ui.submit(&draft);
+    let request = model.next(&mut ui).await;
+    assert_eq!(request.users, [task]);
+    assert!(request.tools.iter().any(|tool| tool == "finish_goal"));
+    ui.cancel();
+    testing::key(&mut ui, K::Up, Mod::NONE);
+    let restored = ui.edit.lines().join("\n");
+    assert!(restored.starts_with("/goal [pasted "));
+    assert_eq!(ui.pastes.expand(&restored), command);
+    Ok(())
+}
+
+#[tokio::test]
+async fn folded_examples_are_literal_only_at_the_escaped_prefix() -> Result<()> {
+    for prefix in [r"\/goal ", r"\!!", r"\\!", r"\/plan "] {
+        let (_root, mut ui, mut model) = testing::project()?;
+        let text = format!("{prefix}{}", "an example ".repeat(110));
+        ui.paste_text(&text);
+        let draft = ui.key(KeyEvent::new(K::Enter, Mod::NONE)).unwrap();
+        ui.submit(&draft);
+        let request = model.next(&mut ui).await;
+        assert_eq!(ui.mode(), Mode::Chat);
+        assert_eq!(request.users, [text[1..].to_owned()], "{prefix}");
+        ui.cancel();
+    }
+    Ok(())
+}
+
+#[test]
+fn folding_a_mode_inside_an_argument_or_an_access_command_never_dispatches_it() {
+    let body = "λ".repeat(paste::THRESHOLD);
+    for (start, added) in [
+        ("example ", "/goal "),
+        ("example ", r"\/goal "),
+        ("", "/yolo "),
+    ] {
+        let mut ui = ui();
+        ui.edit = editor(start);
+        ui.paste_text(&format!("{added}{body}"));
+        let draft = ui.edit.lines().join("\n");
+        assert!(draft.starts_with(&format!("{start}[pasted ")), "{draft}");
+        assert_eq!(ui.pastes.expand(&draft), format!("{start}{added}{body}"));
+    }
+}

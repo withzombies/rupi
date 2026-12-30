@@ -172,7 +172,7 @@ impl Ui {
                 self.answer.insert_str(s);
             }
             _ if self.busy() => {
-                self.edit.insert_str(self.pastes.fold(s));
+                self.insert_paste(s);
                 self.pasted_during_run = self.panel != Panel::None;
                 if self.shell_draft().is_none() {
                     self.hint = "Enter steer · Tab queue next turn".into();
@@ -180,7 +180,7 @@ impl Ui {
             }
             Panel::None => {
                 if self.shell_draft().is_some() {
-                    self.edit.insert_str(self.pastes.fold(s));
+                    self.insert_paste(s);
                     return;
                 }
                 let (paths, rest) = clipboard::uploads(&s);
@@ -195,12 +195,23 @@ impl Ui {
                 {
                     self.edit.insert_str(format!("{s} "));
                 } else {
-                    self.edit.insert_str(self.pastes.fold(s));
+                    self.insert_paste(s);
                 }
             }
             _ => (),
         }
     }
+
+    fn insert_paste(&mut self, text: String) {
+        if self.edit.is_empty()
+            && let Some(draft) = self.pastes.folded_prefix(&text)
+        {
+            self.edit.insert_str(draft);
+        } else {
+            self.edit.insert_str(self.pastes.fold(text));
+        }
+    }
+
     pub(super) fn insert_newline(&mut self) {
         if !self.commands.live().is_empty() || self.approving() {
             return;
