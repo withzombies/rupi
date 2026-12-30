@@ -5,22 +5,18 @@ use super::*;
 
 mod command;
 mod schedule;
+use schedule::Checkpoint;
 pub(super) use schedule::{Next, TurnQueue};
 
 impl Ui {
     pub(super) fn leave_session(&mut self, cmd: &str, arg: &str) -> bool {
         let quit = matches!(cmd, "/quit" | "/exit");
+        let force_discard =
+            arg == "discard" && !self.queue.save && self.queue.checkpoint == Checkpoint::Failed;
         match arg {
-            "discard" if self.queue.save => {
-                self.queue.set_recovery(false);
-                if !self.sync_queue() {
-                    return false;
-                }
-            }
+            "discard" if self.queue.save => self.queue.set_recovery(false),
             "discard" => (),
-            "" if quit && self.queue.save && self.queue.items.iter().all(Turn::can_save) => {
-                return self.sync_queue();
-            }
+            "" if quit && self.queue.save && self.queue.items.iter().all(Turn::can_save) => (),
             "" if !self.queue.items.is_empty() => {
                 self.note(
                     format!("Waiting prompts · /queue to inspect or {cmd} discard to proceed"),
@@ -33,6 +29,11 @@ impl Ui {
                 self.note(format!("Use {cmd} or {cmd} discard"), GOLD);
                 return false;
             }
+        }
+        // Always try to clear a stale checkpoint first. A permanently
+        // unavailable journal must still allow an explicitly warned exit.
+        if !self.sync_queue() && !force_discard {
+            return false;
         }
         if !quit {
             self.clear();
@@ -51,24 +52,35 @@ impl Ui {
                 .collect()
         })
     }
-    pub(super) fn sync_queue(&mut self) -> bool {
-        if !self.queue.needs_checkpoint() {
-            return true;
+    /// A command can switch journals before the next terminal tick.
+    pub(super) fn flush_queue(&mut self) -> Result<()> {
+        if self.queue.checkpoint == Checkpoint::Current {
+            return Ok(());
         }
-        self.queue.checkpointed();
         let waiting = self.saved_queue();
         if let Some(log) = &mut self.journal
             && let Err(e) = log.save_queue(waiting)
         {
-            self.queue.save = false;
-            self.note(
-                format!("Queue save failed · {e:#} · recovery disabled"),
-                GOLD,
-            );
+            self.queue.checkpoint = Checkpoint::Failed;
+            let retry = if self.queue.save {
+                "retry with /queue save on or /quit"
+            } else {
+                "retry with /queue save off or use /quit discard to leave anyway"
+            };
+            bail!("Queue save failed · {e:#} · previously saved prompts may return · {retry}");
+        }
+        self.queue.checkpointed();
+        Ok(())
+    }
+
+    pub(super) fn sync_queue(&mut self) -> bool {
+        if let Err(error) = self.flush_queue() {
+            self.note(error.to_string(), GOLD);
             return false;
         }
         true
     }
+
     pub(super) fn restore_queue(&mut self, items: Vec<(String, Mode)>) {
         self.queue.save = true;
         self.queue.items = items

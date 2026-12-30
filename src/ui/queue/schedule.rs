@@ -6,10 +6,20 @@ pub(in crate::ui) struct TurnQueue {
     pub items: VecDeque<Turn>,
     pub paused: bool,
     pub save: bool,
-    dirty: bool,
+    pub(super) checkpoint: Checkpoint,
     pub steering: Vec<(Turn, tokio::sync::oneshot::Receiver<()>)>,
     delivered: Vec<String>,
     ready: tokio::sync::watch::Sender<bool>,
+}
+
+/// Retry failed writes on a change or an explicit session transition,
+/// never on a frame timer.
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum Checkpoint {
+    #[default]
+    Current,
+    Pending,
+    Failed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,15 +72,15 @@ impl TurnQueue {
 
     pub fn set_recovery(&mut self, enabled: bool) {
         self.save = enabled;
-        self.dirty = true;
+        self.checkpoint = Checkpoint::Pending;
     }
 
     pub fn needs_checkpoint(&self) -> bool {
-        self.dirty
+        self.checkpoint == Checkpoint::Pending
     }
 
     pub fn checkpointed(&mut self) {
-        self.dirty = false;
+        self.checkpoint = Checkpoint::Current;
     }
 
     pub fn rejected(&mut self, turn: Turn) {
@@ -88,7 +98,9 @@ impl TurnQueue {
     }
 
     pub(super) fn notify(&mut self) {
-        self.dirty |= self.save;
+        if self.save {
+            self.checkpoint = Checkpoint::Pending;
+        }
         self.ready
             .send_replace(!self.paused && !self.items.is_empty());
     }

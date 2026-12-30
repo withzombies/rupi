@@ -4,11 +4,19 @@ use anyhow::Context;
 
 impl Ui {
     pub(super) fn session_command(&mut self, cmd: &str, arg: &str) -> Result<()> {
+        let list = cmd == "/sessions" || (cmd == "/resume" && arg.is_empty());
+        if !list {
+            ensure!(
+                self.queue.items.is_empty(),
+                "Waiting prompts · use /queue resume or /queue remove N before switching conversations"
+            );
+            self.flush_queue()?;
+        }
         let journal = self
             .journal
             .as_ref()
             .context("Session logs disabled · --no-log")?;
-        if cmd == "/sessions" || (cmd == "/resume" && arg.is_empty()) {
+        if list {
             self.saved_sessions = journal.list()?;
             if self.saved_sessions.is_empty() {
                 self.note("No saved conversations in this workspace", MUTED);
@@ -22,10 +30,6 @@ impl Ui {
         } else {
             arg
         };
-        ensure!(
-            self.queue.items.is_empty(),
-            "Waiting prompts · use /queue resume or /queue remove N before switching conversations"
-        );
         let saved = journal.load_for_resume(id)?;
         let model = saved.target.find(&self.list)?.clone();
         if !self

@@ -470,3 +470,97 @@ async fn enter_during_a_stalled_persistent_review_returns_to_the_lead() -> Resul
     model.finish(&mut ui, "corrected\ncomplete: checked").await;
     Ok(())
 }
+
+async fn saved_followup() -> Result<(tempfile::TempDir, Ui, String)> {
+    let (root, mut ui, mut model) = testing::project()?;
+    ui.submit("first");
+    model.complete(&mut ui, "ok").await;
+    ui.submit("/queue save on");
+    ui.edit = editor("later");
+    ui.queue_turn();
+    ui.submit("/queue pause");
+    ui.tick().await;
+    let log = ui.journal.as_ref().unwrap();
+    assert_eq!(
+        log.load("latest")?.waiting,
+        Some(vec![("later".into(), Mode::Chat)])
+    );
+    let id = log.id().unwrap().to_owned();
+    Ok((root, ui, id))
+}
+
+#[tokio::test]
+async fn a_removed_prompt_cannot_return_when_switching_sessions_in_the_same_key_batch() -> Result<()>
+{
+    for command in [
+        "/restart",
+        "/resume latest",
+        "/new",
+        "/clear",
+        "/fork",
+        "/quit",
+    ] {
+        let (_root, mut ui, id) = saved_followup().await?;
+        ui.submit("/queue remove 1");
+        // Buffered submissions run before the next tick.
+        assert_eq!(ui.submit(command), command == "/quit");
+        let saved = ui.journal.as_ref().unwrap().load(&id)?;
+        assert_eq!(saved.waiting, Some(vec![]), "{command}");
+        assert!(ui.queue.items.is_empty(), "{command}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retrying_discard_after_a_busy_journal_actually_removes_saved_prompts() -> Result<()> {
+    let (root, mut ui, id) = saved_followup().await?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    other.try_lock()?;
+    assert!(!ui.submit("/quit discard"));
+    assert!(testing::shown(&ui).contains("session busy"));
+    assert_eq!(ui.queue.items.len(), 1);
+    let before = testing::shown(&ui);
+    ui.tick().await;
+    assert_eq!(testing::shown(&ui), before, "repeats warning on every tick");
+    drop(other);
+    assert!(ui.submit("/quit discard"));
+    assert_eq!(ui.journal.as_ref().unwrap().load(&id)?.waiting, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_queue_saves_are_retried_on_exit_without_losing_new_edits() -> Result<()> {
+    let (root, mut ui, id) = saved_followup().await?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    other.try_lock()?;
+    ui.submit("/queue edit 1 revised");
+    ui.tick().await;
+    assert!(!ui.submit("/quit"), "exited without saving the edit");
+    drop(other);
+    assert!(ui.submit("/quit"));
+    assert_eq!(
+        ui.journal.as_ref().unwrap().load(&id)?.waiting,
+        Some(vec![("revised".into(), Mode::Chat)])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_permanently_unwritable_queue_still_allows_an_explicit_exit_after_warning() -> Result<()>
+{
+    let (root, mut ui, id) = saved_followup().await?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    other.try_lock()?;
+    assert!(!ui.submit("/quit discard"));
+    let shown = testing::shown(&ui);
+    assert!(
+        shown.contains("/quit discard") && shown.contains("may return"),
+        "{shown}"
+    );
+    assert!(ui.submit("/quit discard"));
+    assert_eq!(
+        ui.journal.as_ref().unwrap().load(&id)?.waiting,
+        Some(vec![("later".into(), Mode::Chat)])
+    );
+    Ok(())
+}

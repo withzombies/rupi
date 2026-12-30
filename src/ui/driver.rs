@@ -33,7 +33,9 @@ impl Ui {
         self.prune_prompts();
         // Cancellation can return an undelivered correction to the queue.
         // Checkpoint before the terminal blocks for the next key.
-        self.sync_queue();
+        if self.queue.needs_checkpoint() {
+            self.sync_queue();
+        }
         if self.busy() || self.user_shell.is_some() || watching_jobs {
             Some(Duration::from_millis(50))
         } else if self.commands.next.pending() {

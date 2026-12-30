@@ -59,6 +59,7 @@ impl Ui {
                 && self.session.jobs.running() == 0,
             "Finish commands and queued turns before forking"
         );
+        self.flush_queue()?;
         let mut ws = self.settings.workspace.clone();
         let mut state = self.session.clone();
         state.jobs = Default::default();
