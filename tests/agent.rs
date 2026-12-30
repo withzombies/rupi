@@ -670,7 +670,12 @@ impl Model for CheckPrompt {
         if r.agent == "lead" && r.tools.len() == 1 && has("subagent") {
             assert!(sys.contains("swarm") && sys.contains("subagent"));
             if sys.contains("read-only") {
-                assert!(!sys.contains("assign implementation"));
+                assert!(!sys.contains("implementation"));
+            } else {
+                assert!(
+                    sys.contains("missing") && sys.contains("regression tests"),
+                    "{sys}"
+                );
             }
             return Ok(call(
                 "subagent",
@@ -679,6 +684,14 @@ impl Model for CheckPrompt {
         }
         if r.agent != "lead" {
             assert!(sys.contains(r.agent) && sys.contains("peers"));
+            if has("write") {
+                assert!(
+                    sys.contains("behavior") && sys.contains("interfaces"),
+                    "{sys}"
+                );
+            }
+        } else if sys.contains("swarm lead") && has("write") {
+            assert!(sys.contains("regressions"), "{sys}");
         }
         if has("finish_goal") {
             return Ok(call(

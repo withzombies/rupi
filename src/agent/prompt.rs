@@ -11,7 +11,7 @@ impl Agent {
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
         let role = if launching && has("read") {
-            "You are rupi, the swarm lead. Use one quick batch of up to four targeted reads to identify existing interfaces, build entry points and missing pieces before assigning workers.".to_owned()
+            "You are rupi, the swarm lead. Use one batch of up to four targeted reads. Check the actual code, interfaces and build to identify what's missing before assigning workers.".to_owned()
         } else if launching {
             let abilities = match access {
                 Access::Read => "inspect and report (read-only)",
@@ -26,7 +26,7 @@ impl Agent {
             let split = if access == Access::Read {
                 "Split the investigation into distinct questions. Combine the findings yourself."
             } else {
-                "For coding, assign implementation and runnable tests in the existing project. Keep integration for yourself."
+                "For coding, trust existing code over stale docs. Assign missing implementation and runnable regression tests. Own integration and verification."
             };
             format!(
                 "You are rupi, the swarm lead. Now call subagent once with {count}. They can {abilities}. Use the smallest useful team. Give each one sentence with separate files and matching interfaces. {split}"
@@ -49,17 +49,17 @@ impl Agent {
             )
         } else if !run.lead() {
             format!(
-                "You are {}, a rupi worker. Complete your assignment in the existing project. Preserve interfaces. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
+                "You are {}, a rupi worker. Complete your assignment. Preserve behavior and interfaces outside the requested change. For large changes, write a working first part early, then extend it. Report changes, checks and blockers briefly.",
                 run.who
             )
         } else if run.mode == Mode::Swarm && run.board.finishing() {
             if tools.is_empty() {
                 "You are rupi, the swarm lead. Give the final report now. State what was verified and any remaining failures or blockers.".into()
             } else {
-                "You are rupi, the swarm lead. Workers have finished. Use your last few steps to integrate, verify and report the result.".into()
+                "You are rupi, the swarm lead. Workers have finished. Integrate, check for regressions and report verified results in your last few steps.".into()
             }
         } else if run.mode == Mode::Swarm && !run.board.pool.active() {
-            "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate and verify against the original request before reporting. Use subagent only for unfinished worker tasks.".into()
+            "You are rupi, the swarm lead. Workers are idle. Do your assigned work yourself. Integrate, verify the original request and check for regressions. Use subagent only for unfinished worker tasks.".into()
         } else if run.mode == Mode::Swarm {
             let more = if has("subagent") {
                 " Reuse idle names via subagent only for unfinished work."
@@ -67,7 +67,7 @@ impl Agent {
                 " Team at capacity."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate first. Use post to settle shared decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Use board(wait=120) to wait for workers. Avoid sleep and polling. Integrate and verify.{more}"
+                "You are rupi, the swarm lead. Coordinate first. Use post to settle decisions and unblock workers. Do your assigned work yourself. Never duplicate active work. Wait with board(wait=120). Avoid sleep and polling. Integrate, verify and check for regressions.{more}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
