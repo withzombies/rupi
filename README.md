@@ -174,7 +174,12 @@ Tests use local HTTP fixtures, scripted models, temporary workspaces and real sa
 For an optional live evaluation, start Superalloy on port 8080 with a tool-capable model, check that `rupi --sandbox-check` can compile C++, then run
 
 ```sh
-cargo test --locked --test live -- --ignored --nocapture
+cargo test --locked --test live -- --ignored --nocapture --test-threads 1
 ```
 
-This uses the first model in the Superalloy catalog. Four workers write independent C++ functions in a disposable project. The lead writes the entry point. The test checks who wrote each file, collects reports and runs two independent builds inside the sandbox. Model behavior and timing can vary.
+Both tests use the first model in the Superalloy catalog and disposable projects. The model gets file tools. The test harness runs the compilers and generated programs inside the sandbox.
+
+- **Swarm** checks that four workers overlap, each writes its own C++ function and reports back, and the lead writes the entry point. Two builds check the individual functions and the combined result.
+- **Plan → persistent with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks all three sides of the boundary.
+
+The tests run sequentially so their timings are easier to interpret. Model behavior and timing can vary.

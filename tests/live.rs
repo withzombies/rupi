@@ -21,6 +21,8 @@ struct Stats {
     pending: BTreeMap<String, String>,
     writers: BTreeMap<String, String>,
     reports: BTreeSet<String>,
+    reviews: usize,
+    shells: usize,
 }
 #[derive(Default)]
 struct Trace(Mutex<Stats>);
@@ -33,6 +35,11 @@ impl Observer for Trace {
                 stats.peak = stats.peak.max(stats.active);
             }
             Event::Done => stats.active -= 1,
+            Event::Shell(_) => stats.shells += 1,
+            Event::Review => {
+                stats.reviews += 1;
+                eprintln!("  reviewing");
+            }
             Event::Tool(call) => {
                 let file = call.args["path"]
                     .as_str()
@@ -65,9 +72,7 @@ impl Observer for Trace {
     }
 }
 
-#[tokio::test]
-#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
-async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
+async fn superalloy(workspace: &Workspace) -> Result<(Agent, Arc<Trace>)> {
     let (api, url) = preset("superalloy")?;
     let mut config = Config::default();
     config
@@ -79,14 +84,21 @@ async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
         .first()
         .with_context(|| format!("no model advertised by {url} ({:?})", catalog.errors))?;
     eprintln!("Testing {} · {}", choice.label(), choice.limits());
-    let directory = tempfile::tempdir()?;
-    let workspace = Workspace::new(directory.path())?;
     let mut agent = Agent::new(
         Arc::new(choice.endpoint.model(&choice.id)),
         workspace.clone(),
     );
     let trace = Arc::new(Trace::default());
     agent.observer = trace.clone();
+    Ok((agent, trace))
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Workspace::new(directory.path())?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
     // The model gets only the disposable project. We run the checks ourselves.
     agent.access = Access::Write;
     agent.workers = 4;
@@ -152,5 +164,70 @@ async fn superalloy_four_writers_and_lead_integration() -> Result<()> {
         )
         .await?;
     ensure!(output.trim() == "42", "expected the sum 42");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_plan_then_persistent_auto_fixes_a_boundary() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Workspace::new(directory.path())?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    let original = "int fee(int cents) { return cents > 5000 ? 0 : 499; }\n";
+    let tests = "#include <cassert>\nint fee(int);\nint main() { assert(fee(1000) == 499); assert(fee(6000) == 0); }\n";
+    std::fs::write(directory.path().join("fee.cpp"), original)?;
+    std::fs::write(directory.path().join("test.cpp"), tests)?;
+    agent.access = Access::All;
+    agent.max_steps = 16;
+    let mut session = Session::default();
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let task = "Inspect fee.cpp and test.cpp. The fee is 499 cents below 5000 cents and free \
+                    at or above 5000. Plan the smallest fix and regression test.";
+        agent.run(&mut session, task, Mode::Plan).await?;
+        {
+            let stats = trace.0.lock().unwrap();
+            assert!(stats.writers.is_empty());
+            assert_eq!(stats.shells, 0);
+        }
+        assert_eq!(std::fs::read_to_string(directory.path().join("fee.cpp"))?, original);
+        assert_eq!(std::fs::read_to_string(directory.path().join("test.cpp"))?, tests);
+
+        agent.access = Access::Write;
+        let task = "Implement that plan in fee.cpp and test.cpp. Start with a one-sentence diagnosis \
+                    only. End your first response there. Make the changes on the automatic follow-up. \
+                    Leave compilation and test execution to me.";
+        let answer = agent.run(&mut session, task, Mode::Persistent).await?;
+        let stats = trace.0.lock().unwrap();
+        eprintln!("Finished in {:.1}s · {} reviews · {:?}", start.elapsed().as_secs_f64(), stats.reviews, stats.writers);
+        assert!(stats.reviews >= 2, "expected a recommendation and a final review, got {answer:?}");
+        assert_eq!(stats.shells, 0);
+        assert!(stats.writers.contains_key("fee.cpp") && stats.writers.contains_key("test.cpp"));
+        ensure!(answer.contains("complete:"), "persistent mode did not report completion");
+        Ok::<_, anyhow::Error>(())
+    }).await.context("mode evaluation took more than five minutes")??;
+
+    // The regression test must fail on the original and pass on the fix.
+    workspace
+        .execute("write", &json!({"path":"original.cpp","content":original}))
+        .await?;
+    let check =
+        "int fee(int);\nint main(){ return !(fee(4999)==499 && fee(5000)==0 && fee(5001)==0); }\n";
+    workspace
+        .execute("write", &json!({"path":"independent.cpp","content":check}))
+        .await?;
+    let script = r#"
+        set -e
+        ulimit -c 0
+        c++ -std=c++17 original.cpp test.cpp -o "$HOME/before"
+        if "$HOME/before"; then echo 'the regression did not catch the bug'; exit 1; fi
+        c++ -std=c++17 fee.cpp test.cpp -o "$HOME/after"
+        "$HOME/after"
+        c++ -std=c++17 fee.cpp independent.cpp -o "$HOME/check"
+        "$HOME/check"
+    "#;
+    workspace
+        .execute("bash", &json!({"timeout":30,"command":script}))
+        .await?;
     Ok(())
 }
