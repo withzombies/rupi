@@ -121,24 +121,40 @@ def overlap(intervals):
 
 
 def operations(db, session, agent, start):
-    # A proposed write or a successful no-op isn't an effective edit.
+    # Scan backwards so every shell outcome can see later team edits, even
+    # when the report selects a single worker. A shell's purpose is unknown.
     rows = db.execute(
-        """SELECT data FROM events WHERE session_id=? AND kind='operation'
-           AND (? IS NULL OR json_extract(data,'$.agent')=?) ORDER BY seq""",
-        (session, agent, agent),
+        """SELECT turn,data FROM events WHERE session_id=? AND kind='operation'
+           ORDER BY seq DESC""",
+        (session,),
     )
-    changes = []
-    failures = 0
-    for (data,) in rows:
+    changes = failures = successes = before_edits = 0
+    first = None
+    edited = set()
+    for turn, data in rows:
         op = json.loads(data)
+        selected = agent is None or op["agent"] == agent
         if op["status"] == "completed" and op.get("effect") == "file_changed":
-            changes.append(op.get("at_ns"))
+            edited.add(turn)
+            if selected:
+                changes += 1
+                first = op.get("at_ns")
+        if not selected:
+            continue
         if op["status"] == "failed":
             failures += 1
-    first = changes[0] if changes else None
+        elif (
+            op["status"] == "completed"
+            and op.get("tool") == "bash"
+            and op.get("effect") != "backgrounded"
+        ):
+            successes += 1
+            before_edits += turn in edited
     return dict(
-        file_changes=len(changes),
+        file_changes=changes,
         failed_operations=failures,
+        foreground_successes=successes,
+        successes_before_later_edits=before_edits,
         first_change_us=(first - start) // 1000 if first and first >= start else None,
     )
 

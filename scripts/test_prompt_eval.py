@@ -292,6 +292,35 @@ class Replay(unittest.TestCase):
         self.assertIsNone(end["profile"]["first_output_us"]["p50"])
         self.assertEqual(end["profile"]["output_samples"], 1)
 
+    def test_profile_uses_team_event_order_for_shell_freshness_even_when_filtering(self):
+        self.record(1, response(text="ok"))
+        self.add_times([1])
+
+        def operation(seq, agent, tool, status, effect="unknown", turn=2):
+            data = json.dumps(dict(agent=agent, tool=tool, status=status, effect=effect))
+            self.db.execute(
+                "INSERT INTO events VALUES(?,?,?,?,?)", (SESSION, turn, "operation", data, seq)
+            )
+
+        operation(1, "lead", "bash", "completed")
+        operation(2, "dev", "bash", "completed")
+        operation(3, "lead", "bash", "started")
+        operation(4, "lead", "bash", "failed")
+        operation(5, "dev", "edit", "completed", "file_changed")
+        operation(6, "lead", "bash", "completed", "backgrounded")
+        operation(7, "lead", "bash", "completed")
+        operation(8, "dev", "write", "completed", "unchanged")
+        operation(9, "dev", "edit", "completed", "file_changed", turn=3)
+        self.db.commit()
+        lead = self.invoke("--agent", "lead", "--profile")[-1]["profile"]
+        self.assertEqual(lead["file_changes"], 0)
+        self.assertEqual(lead["foreground_successes"], 2)
+        self.assertEqual(lead["successes_before_later_edits"], 1)
+        all_agents = self.invoke("--profile")[-1]["profile"]
+        self.assertEqual(all_agents["foreground_successes"], 3)
+        self.assertEqual(all_agents["successes_before_later_edits"], 2)
+        self.assertEqual(all_agents["file_changes"], 2)
+
     def closed_wal(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
         self.record(1, stop_stream())

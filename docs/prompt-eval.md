@@ -81,6 +81,12 @@ rows and totals. The last line contains the session `profile`.
   counts proposals for the same read, grep, find or ls with identical
   arguments from another agent in the same turn. A repeat may be warranted
   after a file changes.
+- `successes_before_later_edits` counts successful foreground shell
+  commands followed by a file change anywhere on the team in the same
+  turn. Compare with `foreground_successes`. The count uses event order,
+  even on old captures. Check what each command actually covered before
+  treating it as verification. Background launches and unchanged writes
+  are excluded.
 
 ## Benchmark a set of decisions
 
