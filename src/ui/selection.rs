@@ -9,7 +9,7 @@ use ratatui::{
 };
 use ratatui_textarea::{CursorMove as Move, Scrolling};
 
-pub(super) const ANSWER_HINT: &str = "  /answer or Alt-R · read in full";
+pub(super) const ANSWER_HINT: &str = "  /answer or Alt-R · full text";
 
 #[derive(Default)]
 pub(super) struct Scrollback {
