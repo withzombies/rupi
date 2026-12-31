@@ -387,16 +387,20 @@ async fn mixed_shell_git_and_file_checks_trigger_one_actionable_reminder_before_
 }
 
 #[tokio::test]
-async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> Result<()> {
+async fn worker_progress_prefix_survives_retry_and_reassignment() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
     a.access = Access::Write;
     a.workers = 1;
     const READS: usize = 10;
-    // One turn covers both assignments, including both reports.
-    a.max_steps = READS + 3;
-    a.model = respond(|r| {
+    // Both assignments, one retry, an edit and two reports.
+    a.max_steps = READS + 4;
+    let previous = std::sync::Mutex::new(Vec::new());
+    a.model = respond(move |r| {
         if r.agent == "parser-review" {
+            let mut prior = previous.lock().unwrap();
+            assert_eq!(json!(r.messages[..prior.len()]), json!(*prior));
+            *prior = r.messages.to_vec();
             let instruction = |prefix: &str| {
                 r.messages
                     .iter()
@@ -407,17 +411,23 @@ async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> R
                 .iter()
                 .filter(|m| matches!(m, Message::Results(_)))
                 .count();
-            let hint = instruction("[rupi progress check]");
+            let hints = r
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::User(s) if s.starts_with("[rupi progress check]")))
+                .count();
+            assert_eq!(hints, usize::from(checked >= 8));
             assert_eq!(instruction("[rupi] No tools remain"), r.tools.is_empty());
             if instruction("Apply the fix") {
-                assert!(!hint, "a completed assignment's reminder leaked");
                 return Ok(if checked == READS {
                     call("write", json!({"path":"parser","content":"fixed"}))
                 } else {
                     say("change complete")
                 });
             }
-            assert_eq!(hint, checked == 8);
+            if checked == 8 && !instruction("[rupi] Your response was empty") {
+                return Ok(Reply::default());
+            }
             return Ok(if checked < READS {
                 call("ls", json!({}))
             } else {
@@ -425,6 +435,7 @@ async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> R
             });
         }
         let history = format!("{:?}", r.messages);
+        assert!(!history.contains("[rupi progress check]"));
         let assign = |task| {
             call(
                 "subagent",
@@ -442,8 +453,13 @@ async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> R
         }
         Ok(call("board", json!({"wait":5})))
     });
-    a.run(&mut Session::default(), "review then fix", Mode::Swarm)
-        .await?;
+    let mut session = Session::default();
+    a.run(&mut session, "review then fix", Mode::Swarm).await?;
+    assert!(
+        !json!(session.messages)
+            .to_string()
+            .contains("[rupi progress check]")
+    );
     assert_eq!(
         std::fs::read_to_string(root.path().join("parser"))?,
         "fixed"

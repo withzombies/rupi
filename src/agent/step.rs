@@ -68,8 +68,8 @@ impl Step<'_> {
             if !run.lead() && view.is_none() {
                 view = evidence::worker_view(messages, &run.board.project_context);
             }
-            // Progress checks and report instructions apply only to this request.
-            // A reassigned worker has tools again and keeps its original history.
+            // Lead reminders and final report instructions apply only to this
+            // request. A reassigned worker has tools again.
             if let Some(hint) = &reminder {
                 let messages = view.get_or_insert_with(|| {
                     let mut view = Vec::with_capacity(messages.len() + 1);

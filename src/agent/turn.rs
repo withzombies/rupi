@@ -297,7 +297,15 @@ impl TurnState<'_> {
         {
             Some(hint)
         } else if step.allows("edit") && matches!(history.last(), Some(Message::Results(_))) {
-            self.progress_check.reminder(run)
+            let hint = self.progress_check.reminder(run);
+            if run.lead() {
+                hint
+            } else {
+                // Only a worker's private history can retain this check.
+                // Keep its prefix intact through retries and reassignment.
+                history.extend(hint);
+                None
+            }
         } else {
             None
         };
