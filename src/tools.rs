@@ -1010,24 +1010,31 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
                 continue;
             }
             let lines: Vec<_> = text.lines().collect();
+            // Delay trailing context until each line has been tested. Nearby
+            // matches can share context, and a hit must keep its ':' marker.
+            let mut next = 0;
+            let mut end = 0;
             for (i, line) in lines.iter().enumerate() {
-                if !re.is_match(line) {
+                let hit = left > 0 && re.is_match(line);
+                if hit {
+                    left -= 1;
+                    end = i + context + 1;
+                    next = next.max(i.saturating_sub(context));
+                } else if i >= end {
+                    if left == 0 {
+                        break;
+                    }
                     continue;
                 }
-                for (j, line) in lines
-                    .iter()
-                    .enumerate()
-                    .take(i + context + 1)
-                    .skip(i.saturating_sub(context))
-                {
-                    let sep = if i == j { ":" } else { "-" };
+                for (j, line) in lines.iter().enumerate().take(i + 1).skip(next) {
+                    let sep = if hit && i == j { ":" } else { "-" };
                     output.push_str(&format!("{}{sep}{}{sep} {}\n", rel.display(), j + 1, line));
                     if output.len() >= MAX {
                         break;
                     }
                 }
-                left -= 1;
-                if left == 0 || output.len() >= MAX {
+                next = i + 1;
+                if output.len() >= MAX {
                     break;
                 }
             }

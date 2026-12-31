@@ -642,6 +642,42 @@ async fn single_file_grants_scope_file_tools_and_shells_and_reset() -> anyhow::R
 }
 
 #[tokio::test]
+async fn grep_merges_overlapping_context_without_losing_matches() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::new(root.path())?;
+    fs::write(
+        root.path().join("a"),
+        "before\nhit\nhit again\nshared\nhit third\nafter\nskip\nbefore\nhit\n",
+    )?;
+    fs::write(root.path().join("b"), "hit\nafter\n")?;
+    let result = ws
+        .execute("grep", &json!({"pattern":"hit","context":1}))
+        .await?;
+    assert_eq!(
+        result,
+        "a-1- before\na:2: hit\na:3: hit again\na-4- shared\na:5: hit third\na-6- after\n\
+         a-8- before\na:9: hit\nb:1: hit\nb-2- after"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn grep_limit_counts_hits_and_keeps_the_last_window() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = Workspace::new(root.path())?;
+    fs::write(root.path().join("x"), "hit\n🌲\nhit\nhit\nend\nextra")?;
+    let result = ws
+        .execute("grep", &json!({"pattern":"hit","limit":2,"context":2}))
+        .await?;
+    assert_eq!(
+        result,
+        "x:1: hit\nx-2- 🌲\nx:3: hit\nx-4- hit\nx-5- end\n\n\
+         [result limit reached, narrow the search or raise limit]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_grep_filters_cannot_silently_broaden_a_search() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("unrelated.txt"), "match")?;
