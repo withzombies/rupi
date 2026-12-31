@@ -157,7 +157,7 @@ For parallel experiments, `--worker-worktrees` creates a branch and checkout und
 
 Workers report their checkout paths. Inspect each with `git -C PATH status --short` and `git -C PATH diff`. Review untracked files separately. To integrate selected work, commit it in that checkout and cherry-pick the commit in the primary checkout when authorized. Rupi leaves these branches and worktrees in place for review. A passing test in a worker checkout covers only that checkout.
 
-Rupi defaults to eight active workers. For NemoChonk on Superalloy’s OpenAI-compatible API, Rupi uses the advertised stream count minus one for the lead, with a minimum of one worker and a maximum of 31. A single stream serves the worker and lead in turn. Without capacity information, the default stays at eight. Check `rupi --provider superalloy --models` for the detected limit.
+Rupi defaults to eight active workers. For NemoChonk and Qwen4-35B-A3B on Superalloy’s OpenAI-compatible API, Rupi uses the advertised stream count minus one for the lead, with a minimum of one worker and a maximum of 31. A single stream serves the worker and lead in turn. Without capacity information, the default stays at eight. Check `rupi --provider superalloy --models` for the detected limit.
 
 The lead sees the effective worker limit during the first inspection, at launch, on a retry and when a persistent swarm regroups. With 32 NemoChonk streams it sees “You have 31 workers.” Pass `--workers 12` and it sees “You have 12 workers.” For broad work, Rupi asks the lead to split the request before launch and aim for one useful assignment per worker in a single batch. The lead chooses the actual team size. Each file and check should have one owner.
 
@@ -169,7 +169,7 @@ When a launch leaves capacity, the result tells the lead how many more workers i
 
 An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
-On streaming Superalloy NemoChonk, a large first batch can reuse prompt processing across workers. When at least eight workers share project instructions and at least eight streams are available, one worker starts its assignment first. The rest start on its first output, failure or cancellation, or after two seconds. The lead can keep working throughout. Later batches, separate worktrees and projects without shared instructions skip this wait.
+On streaming Superalloy with either supported model, a large first batch can reuse prompt processing across workers. When at least eight workers share project instructions and at least eight streams are available, one worker starts its assignment first. The rest start on its first output, failure or cancellation, or after two seconds. The lead can keep working throughout. Later batches, separate worktrees and projects without shared instructions skip this wait.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 

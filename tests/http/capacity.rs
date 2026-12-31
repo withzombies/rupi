@@ -124,9 +124,50 @@ fn nemo_catalog(slots: usize) -> String {
         .to_string()
 }
 
+fn qwen_catalog(slots: usize) -> String {
+    json!({"data":[{"id":"Qwen/Qwen4-35B-A3B-FP8","owned_by":"superalloy",
+        "max_model_len":1048576,"superalloy":{"max_concurrency":slots}}]})
+    .to_string()
+}
+
 #[test]
-fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
+fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
+    for (flags, tokens, effort) in [
+        (vec![], 32768, None),
+        (
+            vec!["--max-tokens", "8192", "--effort", "medium"],
+            8192,
+            Some("medium"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, h) = server(vec![qwen_catalog(32), reply(json!({"content":"done"}))]);
+        let response = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .args(["--base-url", &base])
+            .args(flags)
+            .args(["-p", "hello"])
+            .output()
+            .unwrap();
+        assert!(response.status.success(), "{response:?}");
+        let requests = h.join().unwrap();
+        let request = &requests[1].1;
+        assert_eq!(request["max_tokens"], tokens);
+        assert_eq!(request["reasoning_effort"].as_str(), effort);
+    }
+}
+
+#[test]
+fn default_worker_limit_uses_superalloy_capacity_and_honors_explicit_overrides() {
     for (catalog, manual, limit) in [
+        (qwen_catalog(32), None, 31),
+        (qwen_catalog(6), None, 5),
+        (qwen_catalog(32), Some("3"), 3),
+        (
+            json!({"data":[{"id":"Qwen/Qwen4-35B-A3B-FP8","max_concurrency":32}]}).to_string(),
+            None,
+            8,
+        ),
         (nemo_catalog(32), None, 31),
         (nemo_catalog(16), None, 15),
         (nemo_catalog(4), None, 3),

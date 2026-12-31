@@ -76,11 +76,24 @@ pub(crate) struct Profile {
     worker_ceiling: usize,
 }
 
-const SUPERALLOY_NEMO: Profile = Profile {
-    effort: Effort::Low,
-    max_tokens: 32768,
-    worker_ceiling: 31,
-};
+fn superalloy_profile(id: &str) -> Option<Profile> {
+    let id = id.to_ascii_lowercase();
+    let model = id.rsplit('/').next()?;
+    let effort = if id.contains("nemochonk") {
+        Effort::Low
+    } else if model == "qwen4-35b-a3b" || model.starts_with("qwen4-35b-a3b-") {
+        // This model can spend more than 8K tokens before its first call.
+        // Leave its reasoning policy to the server unless the user selects one.
+        Effort::Default
+    } else {
+        return None;
+    };
+    Some(Profile {
+        effort,
+        max_tokens: 32768,
+        worker_ceiling: 31,
+    })
+}
 
 #[derive(Clone)]
 pub struct Endpoint {
@@ -309,10 +322,13 @@ impl Endpoint {
                     }
                 })
                 .and_then(|n| n.try_into().ok());
-                let profile = (self.api == Api::OpenAi
+                let profile = if self.api == Api::OpenAi
                     && (m["owned_by"] == "superalloy" || m["superalloy"].is_object())
-                    && id.to_ascii_lowercase().contains("nemochonk"))
-                .then_some(SUPERALLOY_NEMO);
+                {
+                    superalloy_profile(id)
+                } else {
+                    None
+                };
                 let max_concurrency = metadata(&[
                     "/max_concurrency",
                     "/superalloy/max_concurrency",

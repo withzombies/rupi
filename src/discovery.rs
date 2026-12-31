@@ -142,7 +142,7 @@ impl Config {
                                 .set_max_concurrency(limit)
                                 .expect("validated nonzero concurrency");
                         }
-                        // The Superalloy NemoChonk profile needs room for reasoning
+                        // These Superalloy models need room for reasoning
                         // and a complete edit. A caller's explicit limit wins.
                         if let Some(profile) = entry.profile
                             && endpoint.requested_max_tokens().is_none()

@@ -129,7 +129,7 @@ Use `/changes` after a completed, non-plan interactive turn. The diff compares w
 
 Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps. An idle worker reads its messages if reassigned during the same turn.
 
-Split work by independent deliverable and give each file one owner. Workers share the lead’s permissions. The default limit is eight workers. On Superalloy, Rupi uses the concurrency advertised for NemoChonk to set the limit automatically. With 32 streams, the lead can start up to 31 workers. Use `--models` to see the discovered limit or `--workers N` to override it. [How workers, limits and the board interact](swarms.md)
+Split work by independent deliverable and give each file one owner. Workers share the lead’s permissions. The default limit is eight workers. On Superalloy, Rupi uses the concurrency advertised for NemoChonk or Qwen4-35B-A3B to set the limit automatically. With 32 streams, the lead can start up to 31 workers. Use `--models` to see the discovered limit or `--workers N` to override it. [How workers, limits and the board interact](swarms.md)
 
 ### Set permissions, even mid-run
 
@@ -181,7 +181,7 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 
 - `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
 - `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
-- The usual request budget is 8,192 tokens. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete review. Incomplete calls never run.
+- The usual request budget is 8,192 tokens. Superalloy’s Qwen4-35B-A3B profile uses 32,768 tokens and leaves reasoning effort to the server unless you choose one. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete review. Incomplete calls never run.
 - `/effort low` or `/effort none` pins a choice for every request. `/effort default` leaves the choice to the server. `/effort auto` restores Rupi's automatic profile. At startup, use `--effort` to override the profile or omit it for automatic behavior. `/thinking` changes only what you see.
 
 You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.

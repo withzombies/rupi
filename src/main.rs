@@ -170,7 +170,7 @@ struct Cli {
     /// Give each worker a separate Git worktree from HEAD for manual integration
     #[arg(long)]
     worker_worktrees: bool,
-    /// Maximum active workers (default 8, or up to 31 on Superalloy NemoChonk)
+    /// Maximum active workers (default 8, or up to 31 on Superalloy NemoChonk or Qwen4-35B-A3B)
     #[arg(long)]
     workers: Option<usize>,
     /// Steps per agent (default 48, unlimited for persistent leads)
