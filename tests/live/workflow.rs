@@ -34,6 +34,10 @@ impl Handoff {
 #[derive(Clone, Deserialize)]
 struct Plan {
     #[serde(default)]
+    prefill_ms: Option<u64>,
+    #[serde(default)]
+    prefer_direct: bool,
+    #[serde(default)]
     shared: Option<String>,
     #[serde(default)]
     observe_reads: Vec<PathBuf>,
@@ -181,6 +185,8 @@ impl Queue {
 }
 
 struct Dispatch {
+    prefill_ms: Option<u64>,
+    prefer_direct: bool,
     workers: Arc<dyn Model>,
     state: Mutex<State>,
     wake: tokio::sync::Notify,
@@ -271,6 +277,8 @@ impl Dispatch {
     fn install(a: &mut Agent, plan: Plan, graph: bool) -> Result<Arc<Self>> {
         let driver = Arc::new(Self {
             workers: a.model.clone(),
+            prefill_ms: plan.prefill_ms,
+            prefer_direct: plan.prefer_direct,
             state: Mutex::new(State {
                 queue: Queue::new(plan, a.workers, graph)?,
                 failed: BTreeSet::new(),
@@ -334,10 +342,13 @@ impl Dispatch {
 #[async_trait::async_trait]
 impl Model for Dispatch {
     fn worker_prefill_timeout(&self, n: usize) -> Duration {
-        self.workers.worker_prefill_timeout(n)
+        self.prefill_ms
+            .map(Duration::from_millis)
+            .unwrap_or_else(|| self.workers.worker_prefill_timeout(n))
     }
-    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+    async fn complete(&self, mut r: Request<'_>) -> Result<Reply> {
         if r.agent != "lead" {
+            r.options.prefer_direct |= self.prefer_direct;
             return self.workers.complete(r).await;
         }
         if r.options.require_tool && !r.tools.iter().any(|t| t.name == "subagent") {
@@ -478,7 +489,7 @@ async fn superalloy_workflow_trial() -> Result<()> {
     eprintln!(
         "WORKFLOW {}",
         json!({
-            "mode":mode,"elapsed":dispatch.start.elapsed().as_secs_f64(),
+            "mode":mode,"prefer_direct":dispatch.prefer_direct,"prefill_ms":dispatch.prefill_ms,"elapsed":dispatch.start.elapsed().as_secs_f64(),
             "timed_out":result.is_err(),"counts":s.counts,
             "complete":s.queue.completed,"skipped":s.queue.skipped,"active":s.queue.active
         })
@@ -855,6 +866,58 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
         assert_eq!(s.queue.completed.len(), 4);
         assert!(s.queue.completed.values().all(|ok| *ok));
     }
+    Ok(())
+}
+
+#[test]
+fn workflow_trial_can_disable_the_prefill_wait_or_use_the_provider_default() -> Result<()> {
+    struct Timed;
+    #[async_trait::async_trait]
+    impl Model for Timed {
+        fn worker_prefill_timeout(&self, _: usize) -> Duration {
+            Duration::from_secs(2)
+        }
+        async fn complete(&self, _: Request<'_>) -> Result<Reply> {
+            panic!("timing only")
+        }
+    }
+    let root = tempfile::tempdir()?;
+    for (timeout, expected) in [(None, 2000), (Some(0), 0), (Some(750), 750)] {
+        let mut a = Agent::new(Arc::new(Timed), Workspace::new(root.path())?);
+        let plan = serde_json::from_value(json!({
+            "prefill_ms": timeout, "tasks":[{"name":"job","task":"work"}]
+        }))?;
+        let d = Dispatch::install(&mut a, plan, false)?;
+        assert_eq!(
+            d.worker_prefill_timeout(16),
+            Duration::from_millis(expected)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_trial_can_request_direct_worker_responses() -> Result<()> {
+    struct Direct;
+    #[async_trait::async_trait]
+    impl Model for Direct {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            assert_eq!(r.agent, "author");
+            assert!(r.options.prefer_direct);
+            Ok(Reply {
+                text: "ready".into(),
+                ..Default::default()
+            })
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let mut a = Agent::new(Arc::new(Direct), Workspace::new(root.path())?);
+    let plan = serde_json::from_value(json!({
+        "prefer_direct":true,"tasks":[{"name":"author","task":"work"}]
+    }))?;
+    let d = Dispatch::install(&mut a, plan, false)?;
+    a.run(&mut Session::default(), "go", Mode::Chat).await?;
+    assert_eq!(d.state.lock().unwrap().counts.replies, 1);
     Ok(())
 }
 

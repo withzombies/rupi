@@ -52,7 +52,7 @@ TRIAL=$(mktemp -d "$RUPI/target/workflow.XXXXXXXX")
   2 37 --after parser-tests=parser --after docs=parser,parser-tests
 ```
 
-Use the request numbers and names from your own recording. Both commands support `--session-dir DIR`. Export reads SQLite offline, retains the complete task and shared instructions, and creates a private file. It never runs a recorded command. Check for scope changes, obsolete instructions, absolute paths and references to coordination tools. Apply any edits to the same file for all three trials. Keep the file outside the projects being tested.
+Use the request numbers and names from your own recording. Both commands support `--session-dir DIR`. Export reads SQLite offline, retains the complete task and shared instructions, and creates a private file. It never runs a recorded command. Check for scope changes, obsolete instructions, absolute paths and references to coordination tools. Apply any edits to the same file for all four trials. Keep the file outside the projects being tested.
 
 Each task can name prerequisites in `after`. A task can appear before its prerequisites in the file. A failed or cancelled assignment skips its descendants. Unrelated work continues. A successor receives the first 1,600 bytes of each prerequisite's final answer as evidence. Completion means that the worker returned a report. It does not certify that a file exists or a test passed.
 
@@ -80,6 +80,15 @@ The board and direct controls ignore both kinds of dependency. Use a copy of the
 Add an optional top-level array such as `"observe_reads": ["src/parser.hpp", "tests/parser.cpp"]` to the plan. This records successful read calls, tool result bytes and distinct reader names by array index. It does not load those files or change worker instructions. `read_bytes` includes all successful read results. The counters omit the paths and file contents. A missing index means no successful read matched that path.
 
 To test shared context, compare the same plan with and without a launch-time copy of a common input in the shared instructions. Mark it as reference material and have authors check the actual files before editing. Compare total server prefill, time to a verified change and the number of workers that still needed to read the file. Tool result bytes alone exclude the cost of the larger starting prompt.
+
+### Compare worker startup settings
+
+For a matched pair, leave the assignments and project snapshot unchanged. Set one of these optional top-level fields on a copy of the plan.
+
+- `"prefill_ms": 0` releases the first shared batch immediately. A positive value bounds how long peers wait for the first worker to start streaming before they send their requests. Omit this field to use the provider default.
+- `"prefer_direct": true` asks the automatic model profile for a direct response on worker calls. Model adapters may ignore this hint. Explicit reasoning settings take priority.
+
+The runner records both options and the elapsed time from each worker's start to its first visible text, reasoning or tool preparation event in `counts.startup`. A worker without such an event has no entry. Report missing observations alongside latency percentiles. Use server counters to include the prefill cost, and compare effective edits and test results before adopting a setting.
 
 ## Run one trial
 
