@@ -121,7 +121,7 @@ impl Agent {
             ""
         };
         format!(
-            "[rupi] Inspection is over. Use {} in one call to subagent.{limit} Name workers by component, such as parser-check. The names lead, review, you and all are reserved. {task} Keep tasks brief and use project-relative paths. Give requirements or observed failures. Let the owner verify uncertain causes.{shared}",
+            "[rupi] The tools changed after inspection. The subagent tool is available now. Use {} in one call to subagent.{limit} Name workers by component, such as parser-check. The names lead, review, you and all are reserved. {task} Keep tasks brief and use project-relative paths. Give requirements or observed failures. Let the owner verify uncertain causes.{shared}",
             self.worker_limit_hint()
         )
     }
@@ -168,7 +168,7 @@ impl Agent {
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
         let role = if stage == Stage::Inspect {
-            "You are rupi, the swarm lead. Use one batch of up to four targeted reads to locate the relevant code and nearest test. Assign work next.".to_owned()
+            "You are rupi, the swarm lead. Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection.".to_owned()
         } else if matches!(stage, Stage::Assign | Stage::Regroup) {
             self.assignment_prompt(stage, access)
         } else if run.lead() && run.mode == Mode::Plan && stage.report() {

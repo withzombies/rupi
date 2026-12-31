@@ -38,8 +38,9 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
             }
             if r.tools.iter().any(|t| t.name == "subagent") {
                 assert!(match r.messages.last() {
-                    Some(Message::User(s)) => s.contains("subagent"),
-                    Some(Message::Results(v)) => v[0].error && v[0].content.contains("subagent"),
+                    Some(Message::User(s)) => s.contains("subagent tool is available now"),
+                    Some(Message::Results(v)) =>
+                        v[0].error && v[0].content.contains("subagent tool is available now"),
                     _ => false,
                 });
                 if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 && self.recover {
@@ -115,6 +116,10 @@ impl Model for ExistingProject {
                 Some(if self.truncate_first { 2048 } else { 1024 })
             );
             assert!(r.system.contains("one") && r.system.contains("read"));
+            // The inspection tools are temporary. Avoid teaching the lead
+            // that delegation will be unavailable for the entire turn.
+            assert!(r.system.contains("subagent") && r.system.contains("after inspection"));
+            assert!(!r.tools.iter().any(|t| t.name == "subagent"));
             assert!(history.contains("src/api.rs") && history.contains("Cargo.toml"));
             assert!(!history.contains(".secret") && !history.contains("target/nested.rs"));
             assert!(
@@ -131,6 +136,8 @@ impl Model for ExistingProject {
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
             assert!(r.system.contains("existing"));
+            assert!(matches!(r.messages.last(), Some(Message::User(s))
+                if s.contains("tools changed") && s.contains("subagent tool is available now")));
             return Ok(call(
                 "subagent",
                 json!({"tasks":[{"name":"api","task":"implement"},{"name":"tests","task":"test"}]}),

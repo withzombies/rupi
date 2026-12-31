@@ -363,7 +363,7 @@ impl TurnState<'_> {
                 agent.launch_hint()
             } else {
                 format!(
-                    "[rupi] Call subagent now with {}. Return a single tool call with a tasks array of name and task pairs.",
+                    "[rupi] The subagent tool is available now. Call subagent with {}. Return a single tool call with a tasks array of name and task pairs.",
                     agent.worker_limit_hint()
                 )
             };
