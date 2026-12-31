@@ -330,7 +330,12 @@ impl TurnState<'_> {
             Ok(recovery::Decision::Ready(reply)) => reply,
             Ok(recovery::Decision::Retry { notice, prompt }) => {
                 agent.observer.event(who, Event::Next(&notice));
-                history.push(Message::User(prompt.into()));
+                let mut hint = prompt.to_owned();
+                if self.stage == Stage::Assign {
+                    hint.push(' ');
+                    hint.push_str(agent.assignment_example());
+                }
+                history.push(Message::User(hint));
                 return Ok(None);
             }
             Ok(recovery::Decision::Delegate) => {

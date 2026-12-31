@@ -271,6 +271,7 @@ async fn temporary_assignment_tools_cannot_end_a_persistent_swarm_as_blocked() -
                     json!(["user_limit"])
                 );
                 assert!(r.system.contains("continue_solo") && r.system.contains("blocker"));
+                assert_eq!(r.system.contains("unblocked"), access == Access::Write);
                 if last.name != "read" {
                     // Replay a stale call from before reassignment.
                     return Ok(call("read", json!({"path":"missing"})));

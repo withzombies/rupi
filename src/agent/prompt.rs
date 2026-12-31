@@ -105,10 +105,21 @@ impl Agent {
         }
     }
 
+    pub(super) fn assignment_example(&self) -> &'static str {
+        if self.current_access() == Access::Read {
+            r#"{"tasks":[{"name":"scope","task":"Check constraints and report findings only"}]}"#
+        } else if self.workers == 1 {
+            r#"For changes only: {"tasks":[{"name":"logic","task":"Implement the unblocked fix and its test"}]}"#
+        } else {
+            r#"For changes only: {"tasks":[{"name":"logic","task":"Implement the unblocked fix"},{"name":"coverage","task":"Add a failing regression test"}]}"#
+        }
+    }
+
     pub(super) fn launch_retry_hint(&self) -> String {
         format!(
-            "[rupi] The subagent tool is available now. Use {}. Only subagent can run. Delegate the check itself, e.g. {{\"tasks\":[{{\"name\":\"scope\",\"task\":\"Check constraints against the request. Report blockers without editing.\"}}]}}.",
-            self.worker_limit_hint()
+            "[rupi] The subagent tool is available now. Delegate to {}. {}",
+            self.worker_limit_hint(),
+            self.assignment_example()
         )
     }
 
@@ -118,9 +129,9 @@ impl Agent {
         if self.file_workflow(access) {
             return format!(
                 "[rupi] Inspection is over. Call subagent now with up to {n} workers. Use as many as possible within the user's scope and limit. For a broad change, aim for {n} concrete deliverables. \
-                 Assign code and runnable tests first. Give each file one author. List exact project-relative files to change in outputs. Schedule dependent tasks in this call too. \
+                 For changes, start unblocked implementation and runnable tests now. Authors inspect and edit their own files. Keep uncertain parts in separate tasks alongside them. Give each file one author. List exact project-relative files to change in outputs. Schedule dependent tasks in this call too. \
                  For tests of a new interface, put its path from outputs in inputs to start on the first change. For final integration, put prerequisite names in after. Omit dependencies for independent work. \
-                 For a review or question, request findings only. Keep tasks brief. Put common constraints once in shared. Use short names by component. The names lead, review, you and all are reserved.",
+                 For a review or question, request findings only. Keep tasks brief, one sentence each. Put common constraints once in shared. Use short names by component. The names lead, review, you and all are reserved.",
                 n = self.workers
             );
         }
@@ -143,7 +154,7 @@ impl Agent {
         } else if self.workers == 1 {
             " For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
         } else {
-            " To build, fix or improve, assign most workers to code and tests now. Split by file and behavior. First assign the implementation, then regression tests, integration tests and docs. Each author should inspect their own files, make the change and verify. One writer per file. Use focused reviewers alongside them for separate risks. Reserve a review-only batch for review requests or questions. Use fewer workers when tasks depend on each other."
+            " To build, fix or improve, assign most workers to code and tests now. Start unblocked implementation and regression tests in parallel. Authors inspect and edit their own files. Give each file one writer. Investigate uncertain parts alongside them. Use one sentence per task. For review-only requests or questions, ask for findings only."
         });
         hint
     }
@@ -155,13 +166,13 @@ impl Agent {
             Access::Ask | Access::All => "inspect, implement and run checks",
         };
         let split = if self.file_workflow(access) {
-            "For changes, put most workers on implementation and tests. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. State common requirements once in shared. For review-only requests or questions, request findings without edits."
+            "For changes, put most workers on implementation and tests. Start unblocked work while others investigate constraints. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. State common requirements once in shared. For review-only requests or questions, request findings without edits."
         } else if access == Access::Read {
             "Assign distinct questions and combine the evidence yourself."
         } else if self.workers == 1 {
-            "For changes, assign the missing implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
+            "For changes, assign the unblocked implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, put most workers on code and tests. Assign missing implementation and runnable regression tests. Trust existing code over stale docs. For example, preserve mixed case and add a failing test. For review-only work or questions, request findings without edits. Put common requirements once in shared."
+            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate constraints. Trust existing code over stale docs. For example, one worker fixes the behavior while another adds a failing test. For review-only work or questions, request findings without edits. Put common requirements once in shared."
         };
         let parallel = if self.file_workflow(access) {
             " Use as many as possible within the user's scope and limits. Avoid duplicate work."

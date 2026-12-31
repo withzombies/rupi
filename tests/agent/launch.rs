@@ -127,7 +127,11 @@ async fn stale_reads_get_individual_errors_and_one_brief_launch_correction() -> 
                 assert!(bytes < 384, "stale reads repeated {bytes} bytes");
                 let retry = &v.last().unwrap().content;
                 assert!(
-                    retry.contains("Delegate") && retry.contains("tasks") && retry.contains("name"),
+                    retry.contains("Delegate")
+                        && retry.contains("tasks")
+                        && retry.contains("name")
+                        && retry.contains("Implement")
+                        && retry.contains("test"),
                     "{retry}"
                 );
                 assert_eq!(
@@ -230,7 +234,7 @@ impl Model for ExistingProject {
 #[tokio::test]
 async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Limits(AtomicUsize);
+    struct Limits(AtomicUsize, Access, usize);
     #[async_trait::async_trait]
     impl Model for Limits {
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
@@ -260,6 +264,11 @@ async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> 
                         prompt.contains("independent") && prompt.contains("review-only"),
                         "{prompt}"
                     );
+                    assert_eq!(prompt.contains("Implement"), self.1 != Access::Read);
+                    assert_eq!(
+                        prompt.contains("coverage"),
+                        self.1 != Access::Read && self.2 > 1
+                    );
                 } else {
                     assert!(
                         prompt.contains("inspect") && !prompt.contains("call subagent"),
@@ -279,11 +288,14 @@ async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> 
     let d = tempfile::tempdir()?;
     std::fs::write(d.path().join("README"), "existing")?;
     let mut a = agent(&d);
-    a.workers = 1;
-    a.model = Arc::new(Limits(AtomicUsize::new(0)));
-    let mut s = Session::default();
-    assert_eq!(a.run(&mut s, "check", Mode::Swarm).await?, "integrated");
-    assert_eq!(s.posts.len(), 1);
+    for (access, workers) in [(Access::Read, 2), (Access::Write, 1), (Access::Write, 2)] {
+        a.access = access;
+        a.workers = workers;
+        a.model = Arc::new(Limits(AtomicUsize::new(0), access, workers));
+        let mut s = Session::default();
+        assert_eq!(a.run(&mut s, "check", Mode::Swarm).await?, "integrated");
+        assert_eq!(s.posts.len(), 1);
+    }
     Ok(())
 }
 
@@ -376,6 +388,10 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                 } else {
                     assert!(hint.contains("review-only") && hint.contains("deliverable"));
                     assert!(
+                        hint.contains("unblocked") && hint.contains("own files"),
+                        "{hint}"
+                    );
+                    assert!(
                         r.system.contains("implementation")
                             && r.system.contains("regression tests")
                     );
@@ -437,7 +453,8 @@ async fn a_fresh_swarm_delegates_code_and_tests_even_without_an_inspection_hint(
                 && r.system.contains("code and tests")
                 && r.system.contains("review-only")
                 && r.system.contains("shared")
-                && r.system.contains("once"),
+                && r.system.contains("once")
+                && r.system.contains("while"),
             "{}",
             r.system
         );

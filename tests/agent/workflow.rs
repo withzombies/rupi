@@ -29,6 +29,11 @@ async fn workflow_launch_keeps_dependencies_and_permissions_consistent() -> Resu
                 } else if count > 1 {
                     assert!(hint.contains("31 workers") && hint.contains("outputs"));
                     assert!(hint.contains("inputs") && hint.contains("after"));
+                    assert!(
+                        hint.contains("unblocked") && hint.contains("own files"),
+                        "{hint}"
+                    );
+                    assert!(r.system.contains("while") && r.system.contains("review-only"));
                     assert!(r.system.contains("dependen") && !r.system.contains("serial tasks"));
                     assert!(!hint.contains("Use fewer workers when tasks depend"));
                 } else {
