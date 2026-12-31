@@ -32,7 +32,7 @@ impl Replay {
     pub fn apply(&mut self, record: Record) -> Result<()> {
         match record {
             // Operational metadata is for inspection only.
-            Record::Operation(_) => (),
+            Record::Operation { .. } => (),
             Record::Objective { task } => self.state.replace_objective(task),
             Record::Plan { todos } => {
                 self.open_turn()?;

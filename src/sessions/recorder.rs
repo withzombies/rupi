@@ -77,9 +77,12 @@ impl Recorder {
             && let Some(log) = self.log.upgrade()
         {
             let mut progress = log.lock().unwrap();
-            saved = operations
-                .iter()
-                .try_for_each(|op| progress.checkpoint(&super::Record::Operation(op.clone())));
+            saved = operations.iter().try_for_each(|op| {
+                progress.checkpoint(&super::Record::Operation {
+                    operation: op.clone(),
+                    at_ns: Some(super::database::now()?),
+                })
+            });
         }
         (operations, saved)
     }

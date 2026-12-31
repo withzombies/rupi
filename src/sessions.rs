@@ -118,7 +118,12 @@ fn recalled_mode(mode: Mode, explicit: Option<bool>) -> Option<Mode> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
-    Operation(crate::operations::Operation),
+    Operation {
+        #[serde(flatten)]
+        operation: crate::operations::Operation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ns: Option<u64>,
+    },
     Plan {
         todos: Vec<Todo>,
     },

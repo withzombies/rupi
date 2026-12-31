@@ -43,6 +43,17 @@ fn recorded_requests_replay_system_tools_reasoning_and_results_without_running_t
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["request"], sent[1].1);
     assert_eq!(frames[0]["response"], response);
+    let db = rusqlite::Connection::open(logs.join("sessions.sqlite3"))?;
+    let changed: u64 = db.query_row(
+        "SELECT json_extract(data,'$.at_ns') FROM events WHERE kind='operation'
+         AND json_extract(data,'$.effect')='file_changed'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(
+        (frames[0]["started_ns"].as_u64().unwrap()..=frames[1]["started_ns"].as_u64().unwrap())
+            .contains(&changed)
+    );
     let metrics = &frames[0]["metrics"];
     assert_eq!(metrics["cached_tokens"], 96);
     assert_eq!(metrics["queue_us"], 0);
