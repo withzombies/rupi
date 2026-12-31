@@ -655,6 +655,36 @@ class Replay(unittest.TestCase):
         self.assertEqual(plain["worker_count"], 1)
         self.assertEqual(details["assignments"], [work])
 
+    def test_assignment_details_preserve_shared_constraints_per_batch(self):
+        writer = {"name": "parser", "task": "Support mixed case"}
+        reader = {"name": "compat", "task": "Check case behavior"}
+        shared = "Report evidence only. " + "x" * 410
+        self.record(
+            1,
+            response(
+                call("subagent", {"tasks": [writer]}),
+                call("subagent", {"tasks": [reader], "shared": shared}, "b"),
+                text="private text",
+            ),
+        )
+        [plain] = self.invoke()
+        self.assertEqual(plain["worker_count"], 2)
+        self.assertNotIn("shared", plain)
+        [details] = self.invoke("--details")
+        self.assertEqual(details["assignments"], [writer, reader])
+        self.assertEqual(details["shared"], [{"workers": ["compat"], "text": shared[:400]}])
+        self.assertNotIn("private text", json.dumps(details))
+
+    def test_single_assignment_matches_the_runtime_shorthand(self):
+        fix = {"name": "parser", "task": "Fix the regression"}
+        self.record(1, response(call("subagent", dict(fix, shared="Save changes"))))
+        self.record(2, response(call("subagent", dict(fix, unexpected=1))))
+        single, invalid = self.invoke("--details")
+        self.assertEqual(single["worker_count"], 1)
+        self.assertEqual(single["assignments"], [fix])
+        self.assertEqual(single["shared"], [{"workers": ["parser"], "text": "Save changes"}])
+        self.assertNotIn("worker_count", invalid)
+
     def test_edited_prompts_keep_recorded_context_schema_and_tool_pairing(self):
         self.body["messages"][2]["reasoning_content"] = "private assistant trace"
         self.body["messages"].append({"role": "user", "content": "Launch now."})

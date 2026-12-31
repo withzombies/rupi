@@ -132,17 +132,33 @@ def describe(reply, reason, details=False):
             status = arguments(call).get("status")
             result["finish"] = status if status in ("user_limit", "blocked") else "invalid"
         if name == "subagent":
-            tasks = arguments(call).get("tasks")
-            if isinstance(tasks, list):
-                result["worker_count"] = result.get("worker_count", 0) + len(tasks)
-            if details and isinstance(tasks, list):
-                result.setdefault("assignments", []).extend(
+            args = arguments(call)
+            tasks = args.get("tasks")
+            # Match normalize_assignment when the model emits one job directly.
+            if (
+                args.keys() <= {"name", "task", "reuse_for", "shared"}
+                and isinstance(args.get("name"), str)
+                and isinstance(args.get("task"), str)
+                and isinstance(args.get("reuse_for", ""), str)
+            ):
+                tasks = [args]
+            if not isinstance(tasks, list):
+                continue
+            result["worker_count"] = result.get("worker_count", 0) + len(tasks)
+            if details:
+                batch = [
                     {"name": t["name"], "task": t["task"][:400]}
                     for t in tasks
                     if isinstance(t, dict)
                     and isinstance(t.get("task"), str)
                     and isinstance(t.get("name"), str)
-                )
+                ]
+                result.setdefault("assignments", []).extend(batch)
+                shared = args.get("shared")
+                if isinstance(shared, str) and shared:
+                    result.setdefault("shared", []).append(
+                        {"workers": [t["name"] for t in batch], "text": shared[:400]}
+                    )
         if details and name == "update_plan":
             steps = checklist(call)
             if steps is not None:
@@ -661,7 +677,7 @@ def main():
     p.add_argument("--agent", help="Only this lead or worker name")
     p.add_argument("--tool", help="Only replies calling this tool")
     p.add_argument(
-        "--details", action="store_true", help="Show active step and worker assignment excerpts"
+        "--details", action="store_true", help="Show active step, assignment and shared instruction excerpts"
     )
     p.add_argument(
         "--benchmark",

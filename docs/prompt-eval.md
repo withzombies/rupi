@@ -68,7 +68,10 @@ The offline comparison checks the selection and prints both request sizes.
 alternating order. The recorded tool calls, IDs, schemas and unedited
 messages stay intact. Neither arm dispatches tools or writes to the session.
 `worker_count` counts proposed assignments. Check `--details` for overlapping
-tasks, then run an isolated project to verify actual launches and results.
+tasks and shared instructions. A batch can restrict every worker to review
+even if individual task descriptions mention code changes. These excerpts
+can contain project information. Use an isolated project to verify actual
+launches, edits and results.
 
 ## Profile a session offline
 
