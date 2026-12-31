@@ -548,7 +548,7 @@ impl Agent {
         ensure!(
             jobs.len() >= minimum,
             "Use {} in one subagent call. The tasks array requires at least {minimum} distinct {}.",
-            self.worker_limit_hint(),
+            self.worker_limit_hint(stage),
             if minimum == 1 {
                 "assignment"
             } else {

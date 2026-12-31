@@ -93,9 +93,14 @@ impl ProgressCheck {
 impl Agent {
     /// The configured limit stays stable across a turn. Free slots change
     /// between requests and belong in reports and board updates instead.
-    pub(super) fn worker_limit_hint(&self) -> String {
+    pub(super) fn worker_limit_hint(&self, stage: Stage) -> String {
         if self.workers == 1 {
             "one worker".to_owned()
+        } else if stage.minimum_tasks(self.workers) == self.workers {
+            format!(
+                "exactly {} workers with distinct names such as logic and coverage",
+                self.workers
+            )
         } else {
             format!("up to {} workers", self.workers)
         }
@@ -110,9 +115,14 @@ impl Agent {
         } else {
             "For requests to build, fix or improve, give every independent deliverable its own worker now. Assign an implementation owner for each requested feature and separate workers for independent test files. Skip extra planning and review. For review-only requests or questions, ask for findings only."
         };
+        let limit = if self.workers > Stage::Assign.minimum_tasks(self.workers) {
+            " Respect any smaller user limit."
+        } else {
+            ""
+        };
         format!(
-            "[rupi] Inspection is over. Use {} in one call to subagent. Respect any smaller user limit. {task}",
-            self.worker_limit_hint()
+            "[rupi] Inspection is over. Use {} in one call to subagent.{limit} {task}",
+            self.worker_limit_hint(Stage::Assign)
         )
     }
 
@@ -129,12 +139,12 @@ impl Agent {
         } else {
             "For changes, assign missing implementation and runnable regression tests to different owners. One writer per file. Trust existing code over stale docs. For example, a case fix needs label preservation and a failing test for mixed case. For review-only work, request findings without edits."
         };
-        let parallel = if self.workers > 1 {
+        let parallel = if self.workers > stage.minimum_tasks(self.workers) {
             " For broad work, launch all independent modules and checks in one batch. Use fewer workers for narrow tasks or serial dependencies. Respect user limits and avoid duplicate work."
         } else {
             ""
         };
-        let count = self.worker_limit_hint();
+        let count = self.worker_limit_hint(stage);
         if stage == Stage::Regroup {
             return format!(
                 "You lead a persistent swarm. All workers are idle. If verified work meets the user's explicit stopping condition, \
@@ -271,14 +281,14 @@ impl Agent {
         if has("update_plan") && run.mode == Mode::Plan && has("subagent") {
             lines.push(format!(
                 "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request ({}).",
-                self.worker_limit_hint()
+                self.worker_limit_hint(stage)
             ));
         } else if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
             if !run.mode.is_swarm() && has("subagent") {
                 lines.push(format!(
                     "Use subagent for independent files ({}). Keep working.",
-                    self.worker_limit_hint()
+                    self.worker_limit_hint(stage)
                 ));
             }
         }

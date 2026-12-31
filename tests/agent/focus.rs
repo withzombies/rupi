@@ -165,6 +165,17 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                     launch.contains("one worker") && !launch.contains("separate owner"),
                     "{launch}"
                 );
+            } else if workers == 2 {
+                let tasks = &r.tools[0].schema["properties"]["tasks"];
+                assert_eq!(tasks["minItems"], tasks["maxItems"]);
+                for instruction in [r.system, launch.as_str()] {
+                    assert!(instruction.contains("exactly 2 workers"), "{instruction}");
+                    assert!(instruction.contains("logic") && instruction.contains("coverage"));
+                    assert!(
+                        !instruction.contains("fewer workers")
+                            && !instruction.contains("smaller user limit")
+                    );
+                }
             } else {
                 assert!(
                     r.system.contains(&format!("up to {workers} workers"))

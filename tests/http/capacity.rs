@@ -109,6 +109,7 @@ fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
         (nemo_catalog(4), None, 3),
         (nemo_catalog(1), None, 1),
         (nemo_catalog(32), Some("8"), 8),
+        (nemo_catalog(32), Some("2"), 2),
         (nemo_catalog(2), Some("5"), 5),
         (nemo_catalog(1024), None, 31),
         (nemo_catalog(0), None, 8),
@@ -156,7 +157,12 @@ fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
 
 #[test]
 fn swarm_launch_and_retry_use_the_effective_worker_limit() {
-    for (slots, manual, limit) in [(32, None, 31), (13, None, 12), (32, Some("5"), 5)] {
+    for (slots, manual, limit) in [
+        (32, None, 31),
+        (13, None, 12),
+        (32, Some("5"), 5),
+        (32, Some("2"), 2),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "fn example() {}").unwrap();
         // Prose after inspection and again at launch exercises both prompts
@@ -182,7 +188,11 @@ fn swarm_launch_and_retry_use_the_effective_worker_limit() {
         assert!(!response.status.success(), "{response:?}");
         let requests = handle.join().unwrap();
         assert_eq!(requests.len(), 4, "{response:?}");
-        let expected = format!("up to {limit} workers");
+        let expected = if limit == 2 {
+            "exactly 2 workers".to_owned()
+        } else {
+            format!("up to {limit} workers")
+        };
         for (_, request) in &requests[2..] {
             let messages = request["messages"].as_array().unwrap();
             for message in [&messages[0], messages.last().unwrap()] {
