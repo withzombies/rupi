@@ -115,8 +115,13 @@ impl Agent {
         } else {
             ""
         };
+        let shared = if self.workers > 1 {
+            " Put instructions common to the batch once in shared, then give each worker only its own path, behavior and checks."
+        } else {
+            ""
+        };
         format!(
-            "[rupi] Inspection is over. Use {} in one call to subagent.{limit} Name workers by component, such as parser-check. The names lead, review, you and all are reserved. {task}",
+            "[rupi] Inspection is over. Use {} in one call to subagent.{limit} Name workers by component, such as parser-check. The names lead, review, you and all are reserved. {task} Keep tasks brief and use project-relative paths. Give requirements or observed failures. Let the owner verify uncertain causes.{shared}",
             self.worker_limit_hint()
         )
     }
@@ -124,7 +129,7 @@ impl Agent {
     fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
         let abilities = match access {
             Access::Read => "inspect and report (read-only)",
-            Access::Write => "inspect, write and edit files",
+            Access::Write => "inspect, write and edit files. They cannot run commands",
             Access::Ask | Access::All => "inspect, implement and run checks",
         };
         let split = if access == Access::Read {
@@ -203,10 +208,15 @@ impl Agent {
         } else {
             "You are rupi. Implement requested changes. Keep questions and review-only work read-only.".into()
         };
-        let mut lines = vec![
-            role,
-            format!("Workspace: {}", self.workspace.root().display()),
-        ];
+        let mut lines = vec![role];
+        // An assignment only needs the project-relative file names. Keep
+        // the root visible when there are multiple locations to distinguish.
+        if !matches!(stage, Stage::Assign | Stage::Regroup)
+            || self.workspace.roots().len() > 1
+            || self.workspace.read_files().next().is_some()
+        {
+            lines.push(format!("Workspace: {}", self.workspace.root().display()));
+        }
         if self.worker_worktrees {
             lines.push("Workers use separate worktrees from HEAD. Report paths and verification separately. Worker changes need explicit integration. Do not merge or commit without user authorization.".into());
         }

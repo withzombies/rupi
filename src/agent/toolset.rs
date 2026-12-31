@@ -86,9 +86,9 @@ impl Run<'_> {
             name_hint.push_str(" For follow-ups on the same file, reuse the idle worker's name to keep its context.");
         }
         let task_hint = if access == Access::Read {
-            "Give the question, relevant user constraints and evidence to check. Request findings only."
+            "Give the question, project-relative paths, user constraints and evidence to check. Request findings only."
         } else {
-            "Include the deliverable, owned files, user constraints and a check. For requested changes, assign a specific behavior to implement or test."
+            "Name the owned project-relative files, required behavior, user constraints and a check. Give the observed failure when known."
         };
         let mut task = json!({
             "type":"object","properties":{
@@ -111,7 +111,10 @@ impl Run<'_> {
         Tool::new(
             "subagent",
             description,
-            json!({"tasks":{"type":"array","minItems":1,"maxItems":max,"items":task}}),
+            json!({
+                "shared":{"type":"string","minLength":1,"description":"Optional instructions for every worker in this batch. Put shared user constraints and checks here once."},
+                "tasks":{"type":"array","minItems":1,"maxItems":max,"items":task}
+            }),
             &["tasks"],
         )
     }

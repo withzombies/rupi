@@ -296,21 +296,30 @@ struct Job {
     name: String,
     task: String,
     reuse_for: Option<PathBuf>,
+    // Supplied once by the lead for this batch, never by individual jobs.
+    #[serde(skip)]
+    shared: Option<Arc<str>>,
 }
 
-// Nemo sometimes returns a single array item as the whole call. Keep one
-// advertised schema and apply all the usual batch checks, including minimum
-// team size. Don't infer intent if there are any additional fields.
+// Nemo sometimes returns one job as the whole call. Move only the job
+// fields into the array and leave batch guidance at the top level.
 fn normalize_assignment(call: &mut Call) {
     if call.name == "subagent"
-        && call.args.as_object().is_some_and(|obj| {
-            obj.len() == 2 || (obj.len() == 3 && call.args["reuse_for"].is_string())
-        })
         && call.args["name"].is_string()
         && call.args["task"].is_string()
+        && let Some(fields) = call.args.as_object_mut()
+        && fields.iter().all(|(key, value)| match key.as_str() {
+            "name" | "task" | "shared" => true,
+            "reuse_for" => value.is_string(),
+            _ => false,
+        })
     {
-        let job = call.args.take();
-        call.args = json!({"tasks": [job]});
+        let shared = fields.remove("shared");
+        let job = std::mem::take(fields);
+        fields.insert("tasks".into(), Value::Array(vec![Value::Object(job)]));
+        if let Some(shared) = shared {
+            fields.insert("shared".into(), shared);
+        }
     }
 }
 
@@ -539,7 +548,7 @@ impl Agent {
         format!("FAILED: {reason}")
     }
     async fn delegate(&self, run: &Run<'_>, stage: Stage, args: &Value) -> Result<String> {
-        let jobs: Vec<Job> = serde_json::from_value(args["tasks"].clone()).map_err(|_| {
+        let mut jobs: Vec<Job> = serde_json::from_value(args["tasks"].clone()).map_err(|_| {
             anyhow::anyhow!(
                 "subagent requires a tasks array of objects with string fields name and task"
             )
@@ -549,8 +558,18 @@ impl Agent {
             "The tasks array needs at least one assignment. Use {} in one subagent call.",
             self.worker_limit_hint()
         );
+        let shared = if let Some(value) = args.get("shared") {
+            let text = value
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("subagent shared must be a nonempty string for the whole batch")?;
+            Some(Arc::<str>::from(text))
+        } else {
+            None
+        };
         let mut names = HashSet::new();
-        for j in &jobs {
+        for j in &mut jobs {
+            j.shared.clone_from(&shared);
             if let Some(file) = &j.reuse_for {
                 ensure!(
                     run.mode.is_swarm()

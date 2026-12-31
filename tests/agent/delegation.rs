@@ -181,6 +181,29 @@ async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
 }
 
 #[tokio::test]
+async fn invalid_shared_guidance_rejects_the_batch_before_launch() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    for bad in [json!(["a", "b"]), json!("  "), json!(null)] {
+        let mut a = agent(&d);
+        a.model = respond(move |r| {
+            assert_eq!(r.agent, "lead");
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"shared":bad, "tasks":[{"name":"audit","task":"inspect"}]}),
+                ));
+            }
+            Ok(say(&batch_reports(r.messages)))
+        });
+        let answer = a
+            .run(&mut Session::default(), "inspect", Mode::Chat)
+            .await?;
+        assert!(answer.contains("shared"), "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn one_named_task_can_start_a_swarm_with_capacity_to_spare() -> Result<()> {
     struct Single;
     #[async_trait::async_trait]
@@ -188,6 +211,9 @@ async fn one_named_task_can_start_a_swarm_with_capacity_to_spare() -> Result<()>
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
             if r.agent != "lead" {
                 assert_eq!(r.agent, "backend-review");
+                assert!(
+                    matches!(&r.messages[0], Message::User(text) if text.contains("preserve API") && text.contains("Check the event interface"))
+                );
                 return Ok(say("checked"));
             }
             if !r.options.require_tool && r.messages.len() > 1 {
@@ -200,7 +226,7 @@ async fn one_named_task_can_start_a_swarm_with_capacity_to_spare() -> Result<()>
                 .unwrap()
                 .schema;
             assert_eq!(schema["required"], json!(["tasks"]));
-            let mut args = json!({"name":"backend-review", "task":"Check the event interface"});
+            let mut args = json!({"name":"backend-review", "task":"Check the event interface","shared":"preserve API"});
             if matches!(&r.messages[0], Message::User(s) if s == "ambiguous") {
                 args["other"] = json!(true);
             }
@@ -217,6 +243,8 @@ async fn one_named_task_can_start_a_swarm_with_capacity_to_spare() -> Result<()>
         panic!()
     };
     assert_eq!(reply.calls[0].args["tasks"][0]["name"], "backend-review");
+    assert_eq!(reply.calls[0].args["shared"], "preserve API");
+    assert!(reply.calls[0].args["tasks"][0].get("shared").is_none());
     let rejected = a
         .run(&mut Session::default(), "ambiguous", Mode::Chat)
         .await?;

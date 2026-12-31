@@ -5,15 +5,21 @@ use super::*;
 #[tokio::test]
 async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<()> {
     let root = tempfile::tempdir()?;
+    let reference = tempfile::tempdir()?;
     let mut a = agent(&root);
+    a.workspace.grant_read(reference.path())?;
+    let primary = format!("Workspace: {}", a.workspace.root().display());
     a.access = Access::All;
     a.workers = 1;
     a.max_steps = 3;
-    a.model = respond(|r| {
+    a.model = respond(move |r| {
+        // With two roots a project-relative path needs a clear base.
+        assert!(r.system.contains(&primary) && r.system.contains("Extra read-only directory"));
         if r.tools.is_empty() {
             return Ok(say("done"));
         }
         if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+            assert!(r.system.contains("run checks") && !r.system.contains("cannot run commands"));
             return Ok(call(
                 "subagent",
                 json!({"tasks":[{"name":"backend","task":"implement and test"}]}),
@@ -148,6 +154,7 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
         a.model = respond(move |r| {
             let writable = access == Access::Write;
             if r.agent != "lead" {
+                assert!(r.system.contains("Workspace: "), "{}", r.system);
                 assert_eq!(r.tools.iter().any(|t| t.name == "edit"), writable);
                 if writable {
                     let role = r.system.lines().next().unwrap();
@@ -162,13 +169,21 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 return Ok(say("done"));
             }
             if r.tools.iter().any(|t| t.name == "read") {
+                assert!(r.system.contains("Workspace: "), "{}", r.system);
                 return Ok(call("read", json!({"path":"service.cpp"})));
             }
             assert_eq!(r.tools[0].name, "subagent");
+            // A copied, truncated checkout path made a full launch point
+            // outside the project. Keep assignment paths portable.
+            assert!(!r.system.contains("Workspace: "), "{}", r.system);
             let Some(Message::User(launch)) = r.messages.last() else {
                 panic!("expected a launch instruction after inspection")
             };
             assert!(launch.contains("subagent"), "{launch}");
+            assert!(
+                launch.contains("project-relative") && launch.contains("brief"),
+                "{launch}"
+            );
             assert!(
                 launch.contains("review") && launch.contains("reserved"),
                 "{launch}"
@@ -180,6 +195,10 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 );
             } else {
                 let tasks = &r.tools[0].schema["properties"]["tasks"];
+                assert!(
+                    launch.contains("shared") && launch.contains("once"),
+                    "{launch}"
+                );
                 assert_eq!(tasks["minItems"], 1);
                 assert_eq!(tasks["maxItems"], workers);
                 assert!(
@@ -194,6 +213,7 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 );
             }
             if writable {
+                assert!(r.system.contains("cannot run commands"), "{}", r.system);
                 assert!(
                     launch.contains("build")
                         && launch.contains("implement")
@@ -224,7 +244,9 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             let task = &fields["task"];
             let hint = task["description"].as_str().unwrap_or_default();
             assert!(
-                hint.contains("constraints") && hint.contains("check"),
+                hint.contains("constraints")
+                    && hint.contains("check")
+                    && hint.contains("project-relative"),
                 "{task}"
             );
             if writable {

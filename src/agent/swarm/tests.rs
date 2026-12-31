@@ -10,6 +10,7 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
                     name: format!("module-{id}"),
                     task: format!("check module {id}"),
                     reuse_for: None,
+                    shared: None,
                 })
                 .collect();
             pool.submit(jobs, mode)
@@ -38,6 +39,7 @@ fn follow_up(name: &str, path: &str) -> Job {
     Job {
         name: name.into(),
         reuse_for: Some(path.into()),
+        shared: None,
         task: "continue".into(),
     }
 }
@@ -51,6 +53,7 @@ fn assignments_include_existing_peers_and_leave_live_details_on_board() -> Resul
                 name: name.into(),
                 task: format!("Inspect {name}.rs"),
                 reuse_for: None,
+                shared: None,
             }],
             Mode::PersistentSwarm,
         )
@@ -86,6 +89,7 @@ fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quie
                 name: (*name).to_string(),
                 task: "verify".into(),
                 reuse_for: None,
+                shared: None,
             })
             .collect();
         pool.submit(jobs, Mode::PersistentSwarm)
@@ -312,6 +316,7 @@ fn large_rosters_preserve_active_names_before_truncating_details() -> Result<()>
             name: format!("module-{i:02}"),
             task: format!("Review module {i:02} for {}", "東京".repeat(20)),
             reuse_for: None,
+            shared: None,
         })
         .collect();
     pool.submit(jobs, Mode::Swarm)?;

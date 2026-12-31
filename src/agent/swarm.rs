@@ -954,12 +954,25 @@ impl Pool {
             .lock()
             .unwrap()
             .insert(name.clone(), cancel);
-        agent.observer.event(&name, Event::Start(&job.task));
+        // Keep the task first in activity views. Retry tracking must
+        // distinguish identical tasks given different batch instructions.
+        let assignment = if let Some(shared) = job.shared {
+            agent.observer.event(
+                &name,
+                Event::Start(&format!("{}\n\n[Shared instructions]\n{shared}", job.task)),
+            );
+            format!(
+                "[Shared instructions]\n{shared}\n\n[Your assignment]\n{}",
+                job.task
+            )
+        } else {
+            agent.observer.event(&name, Event::Start(&job.task));
+            job.task
+        };
         // Put per-worker details after the shared instructions and tools.
         // Reassignments keep the original history and refresh identity here.
         history.push(Message::User(format!(
-            "{}\n\n[Team] {team}\nYour worker name is {name}.",
-            job.task
+            "{assignment}\n\n[Team] {team}\nYour worker name is {name}."
         )));
         let mut progress = Progress::default();
         let run = Run {

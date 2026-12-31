@@ -101,10 +101,12 @@ async fn swarm_inspection_reuses_project_context_when_the_staged_count_changes()
 async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("AGENTS.md"), "shared rules for both peers")?;
-    for (mode, access) in [
-        (Mode::Chat, Access::Write),
-        (Mode::Swarm, Access::Read),
-        (Mode::Swarm, Access::Write),
+    for (mode, access, shared) in [
+        (Mode::Chat, Access::Write, false),
+        (Mode::Chat, Access::Write, true),
+        (Mode::Swarm, Access::Read, true),
+        (Mode::Swarm, Access::Write, false),
+        (Mode::Swarm, Access::Write, true),
     ] {
         let mut a = agent(&root);
         a.workers = 2;
@@ -118,8 +120,11 @@ async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Resul
                 };
                 let (project, scope) = task.split_once("[End of project reference]").unwrap();
                 assert!(project.contains("shared rules for both peers"));
+                assert!(!r.system.contains("preserve labels"));
+                assert!(!project.contains("preserve labels"));
+                let (common, _) = scope.split_once("check ").unwrap();
                 peers.lock().unwrap().push((
-                    json!([prefix(&r), project]),
+                    json!([prefix(&r), project, common]),
                     r.agent.to_owned(),
                     scope.to_owned(),
                 ));
@@ -128,13 +133,17 @@ async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Resul
             if (mode == Mode::Chat && r.messages.len() == 1)
                 || (r.tools.len() == 1 && r.tools[0].name == "subagent")
             {
-                return Ok(call(
-                    "subagent",
-                    json!({"tasks":[
-                        {"name":"north","task":"check first path"},
-                        {"name":"south","task":"check second path"}
-                    ]}),
-                ));
+                let tool = r.tools.iter().find(|t| t.name == "subagent").unwrap();
+                assert_eq!(tool.schema["properties"]["shared"]["type"], "string");
+                assert_eq!(tool.schema["required"], json!(["tasks"]));
+                let mut args = json!({"tasks":[
+                    {"name":"north","task":"check first path"},
+                    {"name":"south","task":"check second path"}
+                ]});
+                if shared {
+                    args["shared"] = json!("preserve labels\ninclude Unicode");
+                }
+                return Ok(call("subagent", args));
             }
             if r.options.require_tool {
                 return Ok(call("ls", json!({})));
@@ -156,7 +165,16 @@ async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Resul
             } else {
                 "check second path"
             };
-            assert!(scope.trim_start().starts_with(task));
+            if shared {
+                let (before, _) = scope.split_once(task).unwrap();
+                assert!(
+                    before.contains("preserve labels\ninclude Unicode"),
+                    "{scope}"
+                );
+                assert_eq!(scope.matches("preserve labels").count(), 1);
+            } else {
+                assert!(scope.trim_start().starts_with(task));
+            }
             assert_eq!(scope.matches("check ").count(), 1, "{scope}");
             let (_, team) = scope.split_once("[Team] ").unwrap();
             let names = if mode == Mode::Swarm {
@@ -181,6 +199,7 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
         let history = format!("{:?}", r.messages);
         if r.agent == "dev" {
             assert_eq!(history.matches("project guidance").count(), 1);
+            assert_eq!(history.matches("initial scope only").count(), 1);
             assert!(r.system.contains("file locations") && r.system.contains("short excerpts"));
             let wire = json!([prefix(&r), r.messages[0]]);
             if let Some(previous) = first.get() {
@@ -196,15 +215,20 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
             first.set(wire).unwrap();
             return Ok(say("first verified"));
         }
-        let assign = |task| call("subagent", json!({"tasks":[{"name":"dev","task":task}]}));
         Ok(if r.tools.len() == 1 && r.tools[0].name == "subagent" {
-            assign("check first")
+            call(
+                "subagent",
+                json!({"shared":"initial scope only","tasks":[{"name":"dev","task":"check first"}]}),
+            )
         } else if !history.contains("Started dev.") {
             call("ls", json!({}))
         } else if history.contains("Report: second verified") {
             say("done")
         } else if history.contains("Report: first verified") && !history.contains("check second") {
-            assign("check second")
+            call(
+                "subagent",
+                json!({"tasks":[{"name":"dev","task":"check second"}]}),
+            )
         } else {
             call("board", json!({"wait":1}))
         })

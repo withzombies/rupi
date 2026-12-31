@@ -10,6 +10,8 @@ Use **`/swarm`** when agents need to coordinate on a shared message board. For e
 /swarm Implement the missing backend using the existing interface. Give implementation and conformance tests separate owners. Keep build integration and verification with the lead.
 ```
 
+In both modes, the lead can put common instructions in the optional `shared` field of a `subagent` call. Each worker receives those instructions followed by its own assignment. For example, the lead can specify a public API constraint once, then give each worker a project-relative filename and the behavior it owns. Each new batch sets its own instructions. Reassigned workers keep their earlier conversation.
+
 ## What happens on a turn
 
 1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. The prompt asks it to check the code and build for missing pieces, since documentation can be stale. Empty projects go straight to delegation. This happens after you request a swarm and is independent of HTTP model discovery.
