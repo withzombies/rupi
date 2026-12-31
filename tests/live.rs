@@ -1,4 +1,7 @@
 //! Explicit local-model evaluation. Ordinary test runs never contact a model.
+#[path = "live/workflow.rs"]
+mod workflow;
+
 use anyhow::{Context, Result, ensure};
 use rupi::{
     Access, Agent, Event, Mode, Observer, Session, SwarmInput,
