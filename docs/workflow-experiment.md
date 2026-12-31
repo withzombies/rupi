@@ -71,6 +71,12 @@ Each entry names a prerequisite in `after` and one exact project-relative path. 
 
 The board and direct controls ignore both kinds of dependency. Use a copy of the same plan without `after_write` for the completion-only workflow.
 
+### Measure repeated reads
+
+Add an optional top-level array such as `"observe_reads": ["src/parser.hpp", "tests/parser.cpp"]` to the plan. This records successful read calls, tool result bytes and distinct reader names by array index. It does not load those files or change worker instructions. `read_bytes` includes all successful read results. The counters omit the paths and file contents. A missing index means no successful read matched that path.
+
+To test shared context, compare the same plan with and without a launch-time copy of a common input in the shared instructions. Mark it as reference material and have authors check the actual files before editing. Compare total server prefill, time to a verified change and the number of workers that still needed to read the file. Tool result bytes alone exclude the cost of the larger starting prompt.
+
 ## Run one trial
 
 Use a fresh disposable copy of the same starting tree for each run. Workers have permission to edit its files. They cannot run shell commands. Use separate source and test copies when checking results. The example below assumes a source snapshot at `$TRIAL/start`.

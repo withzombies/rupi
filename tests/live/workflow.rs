@@ -19,6 +19,8 @@ struct Task {
 struct Plan {
     #[serde(default)]
     shared: Option<String>,
+    #[serde(default)]
+    observe_reads: Vec<PathBuf>,
     tasks: Vec<Task>,
 }
 
@@ -175,6 +177,13 @@ struct State {
 }
 
 #[derive(serde::Serialize, Default)]
+struct Reads {
+    calls: usize,
+    bytes: usize,
+    readers: BTreeSet<String>,
+}
+
+#[derive(serde::Serialize, Default)]
 struct Counts {
     started: BTreeMap<String, f64>,
     finished: BTreeMap<String, f64>,
@@ -184,6 +193,8 @@ struct Counts {
     duplicates: usize,
     failed_tools: usize,
     failed_reads: BTreeMap<String, usize>,
+    read_bytes: usize,
+    observed_reads: BTreeMap<usize, Reads>,
     replies: usize,
     input: u64,
     output: u64,
@@ -224,6 +235,7 @@ impl Counts {
                 *self.edits.entry(who.into()).or_default() += 1;
                 eprintln!("change {who} {t:.2}");
             }
+            Event::Result(r) if r.name == "read" => self.read_bytes += r.content.len(),
             _ => (),
         }
     }
@@ -341,22 +353,33 @@ impl Observer for Dispatch {
         s.counts
             .track(who, &event, self.start.elapsed().as_secs_f64());
         match event {
-            Event::Tool(c) if matches!(c.name.as_str(), "write" | "edit") => {
+            Event::Tool(c) if matches!(c.name.as_str(), "write" | "edit" | "read") => {
                 if let Some(path) = c.args["path"].as_str()
                     && let Ok(file) = self.root.join(path).strip_prefix(&self.root)
-                    && s.queue
-                        .plan
-                        .tasks
-                        .iter()
-                        .any(|t| t.after_write.get(who).is_some_and(|p| p == file))
                 {
                     s.pending_paths
                         .insert((who.into(), c.id.clone()), file.to_owned());
                 }
             }
             Event::Result(r) => {
-                if let Some(file) = s.pending_paths.remove(&(who.into(), r.id.clone()))
-                    && r.changed_file()
+                let Some(file) = s.pending_paths.remove(&(who.into(), r.id.clone())) else {
+                    return;
+                };
+                if !r.error
+                    && r.name == "read"
+                    && let Some(i) = s.queue.plan.observe_reads.iter().position(|p| *p == file)
+                {
+                    let reads = s.counts.observed_reads.entry(i).or_default();
+                    reads.calls += 1;
+                    reads.bytes += r.content.len();
+                    reads.readers.insert(who.into());
+                }
+                if r.changed_file()
+                    && s.queue
+                        .plan
+                        .tasks
+                        .iter()
+                        .any(|t| t.after_write.get(who) == Some(&file))
                     && s.queue.written.entry(who.into()).or_default().insert(file)
                 {
                     self.wake.notify_one();
@@ -514,15 +537,58 @@ fn workflow_rejects_ambiguous_early_inputs() {
     assert!(Queue::new(plan, 2, true).is_err());
 }
 
+struct Never;
+#[async_trait::async_trait]
+impl Model for Never {
+    async fn complete(&self, _: Request<'_>) -> Result<Reply> {
+        panic!("observer only")
+    }
+}
+
+#[test]
+fn workflow_counts_reads_of_selected_inputs_without_recording_contents_or_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = Agent::new(Arc::new(Never), Workspace::new(dir.path())?);
+    let fixture = json!({"observe_reads":["private.hpp"], "tasks":[
+        {"name":"a","task":"code"},{"name":"b","task":"test"}
+    ]});
+    let d = Dispatch::install(&mut a, serde_json::from_value(fixture)?, true)?;
+    let request = |who, path: &Path| {
+        let call = setup_call(42, "read", json!({"path":path}));
+        d.event(who, Event::Tool(&call.calls[0]));
+    };
+    let finish = |who, error| {
+        d.event(
+            who,
+            Event::Result(&rupi::ToolResult {
+                id: "setup-42".into(),
+                name: "read".into(),
+                content: "secret".into(),
+                error,
+            }),
+        );
+    };
+    request("a", Path::new("./private.hpp"));
+    request("b", Path::new("unrelated.hpp"));
+    finish("b", false);
+    finish("a", false);
+    request("a", &a.workspace.root().join("private.hpp"));
+    finish("a", false);
+    request("b", Path::new("private.hpp"));
+    finish("b", true);
+    let stats = serde_json::to_value(&d.state.lock().unwrap().counts)?;
+    assert_eq!(stats["read_bytes"], 18);
+    assert_eq!(
+        stats["observed_reads"]["0"],
+        json!({"calls":2,"bytes":12,"readers":["a"]})
+    );
+    assert!(!stats.to_string().contains("secret"));
+    assert!(!stats.to_string().contains("private.hpp"));
+    Ok(())
+}
+
 #[test]
 fn workflow_observes_only_successful_changes_by_the_declared_producer() -> Result<()> {
-    struct Never;
-    #[async_trait::async_trait]
-    impl Model for Never {
-        async fn complete(&self, _: Request<'_>) -> Result<Reply> {
-            panic!("observer only")
-        }
-    }
     let dir = tempfile::tempdir()?;
     let mut a = Agent::new(Arc::new(Never), Workspace::new(dir.path())?);
     let d = Dispatch::install(&mut a, interface_plan(), true)?;
