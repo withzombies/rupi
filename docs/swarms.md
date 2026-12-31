@@ -94,6 +94,8 @@ Type and press Enter to send a user message directly to the lead. This wakes a l
 /post @lead Check the release build before reporting.
 ```
 
+Rupi asks agents to keep updates under 4 KiB. Longer model updates are delivered in full, in chunks of up to 32 KiB, using the same paging as worker reports. Each part keeps the original recipient.
+
 The lead sees every message, including direct messages. Each worker sees broadcasts and messages addressed to it. Posts are delivered between model steps. An in-flight generation or build can take time to finish before the recipient reacts. To stop a build immediately, use `/kill NAME`.
 
 You can still message a worker after it finishes. The lead sees your message at its next step. The worker reads it if the lead reassigns it during the same turn. Posting alone leaves the worker idle. To request another pass, ask `@lead` to reassign it. Rupi rejects unknown names so a typo cannot turn a direct message into a broadcast.

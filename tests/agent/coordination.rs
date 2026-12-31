@@ -507,7 +507,7 @@ async fn invalid_direct_recipients_never_turn_into_broadcasts() -> Result<()> {
                 results[2].error && results[2].content.contains("wait"),
                 "{results:?}"
             );
-            assert!(results[3].error && results[3].content.contains("4096 bytes"));
+            assert!(results[3].error && results[3].content.contains("empty"));
             return Ok(say("checked"));
         }
         let post = r.tools.iter().find(|t| t.name == "post").unwrap();
@@ -518,7 +518,7 @@ async fn invalid_direct_recipients_never_turn_into_broadcasts() -> Result<()> {
             ("post", json!({"to":["writer"], "message":"direct only"})),
             ("post", json!({"to":"all", "message":"absent"})),
             ("board", json!({"wait":-2})),
-            ("post", json!({"message":"π".repeat(2049)})),
+            ("post", json!({"message":"   "})),
         ]))
     });
     let mut session = Session::default();
@@ -534,6 +534,65 @@ async fn invalid_direct_recipients_never_turn_into_broadcasts() -> Result<()> {
             .posts
             .iter()
             .any(|p| p.from == "writer" && p.message.contains("checked"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_worker_updates_reach_the_lead_without_resending_or_splitting_unicode() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.workers = 1;
+    let body = format!("first-{}-last", "界".repeat(24000));
+    let expected = body.clone();
+    a.model = respond(move |r| {
+        if r.agent == "lead" {
+            if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"worker","task":"send findings"}]}),
+                ));
+            }
+            if format!("{:?}", r.messages).contains("Report: delivered") {
+                return Ok(say("received"));
+            }
+            return Ok(call("board", json!({"wait":1})));
+        }
+        if let Some(results) = r.messages.iter().find_map(|m| match m {
+            Message::Results(items) if items[0].name == "post" => Some(items),
+            _ => None,
+        }) {
+            assert!(results.iter().all(|r| !r.error), "{results:?}");
+            return Ok(say("delivered"));
+        }
+        Ok(calls([
+            ("post", json!({"to":"lead","message":"π".repeat(4097)})),
+            ("post", json!({"to":"lead","message":body})),
+        ]))
+    });
+    let mut session = Session::default();
+    assert_eq!(
+        a.run(&mut session, "send a long finding", Mode::Swarm)
+            .await?,
+        "received"
+    );
+    let updates: Vec<_> = session
+        .posts
+        .iter()
+        .filter(|p| p.from == "worker" && !p.message.starts_with("Report:"))
+        .collect();
+    assert!(
+        updates
+            .iter()
+            .all(|p| p.to.as_deref() == Some("lead") && p.message.len() <= 32 * 1024)
+    );
+    assert_eq!(updates[0].message, "π".repeat(4097));
+    assert_eq!(
+        updates[1..]
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<String>(),
+        expected
     );
     Ok(())
 }

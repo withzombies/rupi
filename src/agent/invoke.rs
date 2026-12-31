@@ -122,10 +122,7 @@ impl Agent {
                     to: optional_field(a, "to")?.map(str::to_owned),
                     message: field(a, "message")?.into(),
                 };
-                ensure!(
-                    !p.message.trim().is_empty() && p.message.len() <= 4096,
-                    "expected a post of 1–4096 bytes"
-                );
+                ensure!(!p.message.trim().is_empty(), "expected a nonempty post");
                 run.board.publish(self, p)
             }
             "shell_log" => run.board.jobs.log(

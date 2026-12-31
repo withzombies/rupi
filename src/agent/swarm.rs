@@ -483,11 +483,37 @@ impl Board {
                 );
             }
         }
-        agent
-            .observer
-            .board_post(&post.from, &post, PostKind::Update);
-        self.post(post);
+        self.publish_parts(
+            agent,
+            &post.from,
+            post.to.as_deref(),
+            &post.message,
+            PostKind::Update,
+        );
         Ok(receipt)
+    }
+
+    // Keep each part smaller than a board page. Validate the recipient once
+    // before delivery so a long update cannot become a partial broadcast.
+    fn publish_parts(
+        &self,
+        agent: &Agent,
+        from: &str,
+        to: Option<&str>,
+        mut rest: &str,
+        kind: PostKind,
+    ) {
+        while !rest.is_empty() {
+            let (message, tail) = rest.split_at(rest.floor_char_boundary(32 * 1024));
+            let post = Post {
+                from: from.into(),
+                to: to.map(str::to_owned),
+                message: message.into(),
+            };
+            agent.observer.board_post(from, &post, kind);
+            self.post(post);
+            rest = tail;
+        }
     }
 
     pub(super) fn deliver(&self, agent: &Agent, close: bool) {
@@ -1215,20 +1241,7 @@ impl Pool {
             board.wake.notify_waiters();
             return;
         }
-        // A long report is several complete posts, each smaller than a
-        // board page, so a following peer warning can never be clipped.
-        let mut rest = report.as_str();
-        while !rest.is_empty() {
-            let (message, tail) = rest.split_at(rest.floor_char_boundary(32 * 1024));
-            let post = Post {
-                from: name.clone(),
-                to: Some("lead".into()),
-                message: message.into(),
-            };
-            agent.observer.board_post(&name, &post, PostKind::Report);
-            board.post(post);
-            rest = tail;
-        }
+        board.publish_parts(agent, &name, Some("lead"), &report, PostKind::Report);
         agent.observer.event(&name, Event::Done);
     }
 }
