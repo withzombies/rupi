@@ -63,6 +63,15 @@ rows and totals. The last line contains the session `profile`.
   both counts. `cache_samples` shows coverage. When older Chat Completions
   captures have usage in the response, the helper recovers it locally.
   Unreported counts and unavailable timings are null.
+- `uncached` breaks down input tokens that missed the cache. `opening` covers
+  first requests, including a worker's first request in each turn. `changed`
+  counts all misses on requests with a recorded prefix change. For unchanged
+  prefixes, `prior_input` estimates the gap between the previous input size
+  and current cache hits, floored at zero. `growth` is the remaining miss
+  count, including replayed output and tool results. Matching fragments can
+  still tokenize differently. These categories describe where misses occurred
+  without assigning a cause. Incomparable history is `unclassified`.
+  Missing or invalid counts yield null and are excluded from these totals.
 - `queue_us` measures the local wait for a model slot. `first_output_us`
   measures dispatch to the first streamed text, reasoning or tool output.
   It excludes that queue wait and ignores metadata. Buffered JSON has no

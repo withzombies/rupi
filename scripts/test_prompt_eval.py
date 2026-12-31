@@ -266,6 +266,37 @@ class Replay(unittest.TestCase):
             self.invoke("--profile", "--agent", "lead")[-1]["profile"]["first_change_us"]
         )
 
+    def test_uncached_tokens_separate_history_from_growth_and_changes(self):
+        self.record(1, response(text="start"))
+        self.record(2, response(text="peer"), agent="peer")
+        self.body["messages"].append({"role": "assistant", "content": "private"})
+        self.record(3, response(text="continue"))
+        self.record(4, response(text="more"))
+        self.body["messages"][0]["content"] = "private change"
+        self.record(5, response(text="changed"))
+        self.record(6, response(text="omitted"), omitted=1)
+        self.record(7, response(text="missing"))
+        self.add_times(range(7))
+        self.db.execute(
+            "CREATE TABLE request_metrics(session_id,seq,queue_us,first_output_us,cached_tokens)"
+        )
+        for i, (size, hits) in enumerate(
+            [(100, 20), (400, 100), (160, 75), (210, 180), (300, 10), (100, 0)], 1
+        ):
+            self.db.execute("INSERT INTO inferences VALUES(?,?,?,?)", (SESSION, i, size, 10))
+            self.db.execute(
+                "INSERT INTO request_metrics VALUES(?,?,?,?,?)", (SESSION, i, 0, 0, hits)
+            )
+        self.db.commit()
+        *rows, end = self.invoke("--profile")
+        self.assertEqual(rows[2]["uncached"], {"prior_input": 25, "growth": 60})
+        self.assertEqual(rows[3]["uncached"], {"prior_input": 0, "growth": 30})
+        self.assertIsNone(rows[-1]["uncached"])
+        self.assertEqual(end["profile"]["uncached"], {
+            "opening": 380, "prior_input": 25, "growth": 90,
+            "changed": 290, "unclassified": 100
+        })
+
     def test_profile_reads_cache_usage_from_historical_streams_and_leaves_timing_unknown(self):
         self.record(
             1,

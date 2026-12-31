@@ -159,11 +159,31 @@ def operations(db, session, agent, start):
     )
 
 
+def uncached(row, sample, comparison, prior):
+    """Attribute misses by request shape. Matching JSON does not prove a token match."""
+    size, hits = sample["input_tokens"], sample["cached_tokens"]
+    if size is None or hits is None or not 0 <= hits <= size:
+        return None
+    missed = size - hits
+    if prior is None or (row["agent"] != "lead" and prior[0] != row["turn"]):
+        return {"opening": missed}
+    if comparison is None:
+        return {"unclassified": missed}
+    if comparison["changes"]:
+        return {"changed": missed}
+    _, old_size, state = prior
+    if state != "completed" or old_size is None or not 0 <= old_size <= size:
+        return {"unclassified": missed}
+    repeated = max(0, old_size - hits)
+    return {"prior_input": repeated, "growth": missed - repeated}
+
+
 def profile(db, rows, agent, fragment):
     previous, inspected = {}, {}
     states, agents = Counter(), Counter()
     samples, intervals = [], []
     duplicates = 0
+    prior_usage, misses = {}, Counter()
     for row, reply, summary in rows:
         session = summary["session"]
         states[row["state"]] += 1
@@ -183,7 +203,12 @@ def profile(db, rows, agent, fragment):
             key = (row["turn"], fn["name"], json.dumps(args, sort_keys=True))
             if inspected.setdefault(key, row["agent"]) != row["agent"]:
                 duplicates += 1
-        yield dict(summary, prefix=prefix(fragment, previous, row))
+        comparison = prefix(fragment, previous, row)
+        parts = uncached(row, sample, comparison, prior_usage.get(row["agent"]))
+        prior_usage[row["agent"]] = row["turn"], sample["input_tokens"], row["state"]
+        if parts is not None:
+            misses.update(parts)
+        yield dict(summary, prefix=comparison, uncached=parts)
     durations = overlap(intervals)
     active = sum(durations.values())
     occupied = sum(n * ns for n, ns in durations.items())
@@ -192,6 +217,7 @@ def profile(db, rows, agent, fragment):
     stats = summarize(samples)
     stats.update(
         states=states,
+        uncached=misses or None,
         requests_by_agent=agents,
         wall_us=wall,
         active_us=active // 1000,
