@@ -29,6 +29,30 @@ def prepare(body, variant):
     system, hint = body["messages"][0], body["messages"][-1]
     if system["role"] != "system" or hint["role"] != "user":
         raise ValueError("Expected a post-inspection launch")
+    if variant == "scheduled":
+        if not hint["content"].startswith("[rupi] "):
+            raise ValueError("Select a post-inspection Rupi launch hint")
+        prefix, delimiter, request = hint["content"].partition("\n\nUser request\n")
+        hint["content"] = (
+            prefix + " Schedule dependencies in this batch. Give each shared type one author. "
+            "Put exact files to change in outputs. For tests of a new interface, put its path "
+            "in inputs so they start on the first write. Use after with task names for final "
+            "integration. Test existing behavior in parallel. Keep reviews read-only."
+            + delimiter + request
+        )
+        props = batch["items"]["properties"]
+        for key, description in {
+            "after": "Wait for successful reports from these task names in this batch. Omit for independent work.",
+            "outputs": "Exact project-relative files this author will change. One writer per file. Omit for reviews.",
+            "inputs": "New files needed from other tasks in this batch. Start on their first confirmed write or edit. Use exact paths from outputs. Omit existing files.",
+        }.items():
+            props[key] = {"type": "array", "items": {"type": "string"}, "description": description}
+        fn["description"] = (
+            "Schedule independent and dependent jobs together. Use inputs for new interfaces "
+            "or after for complete reports. The board delivers updates automatically. "
+            "Use exact names and omit reuse_for in a dependency batch."
+        )
+        return limit
     prefix, sep, request = hint["content"].partition("\n\nUser request\n")
     start, match, guide = prefix.partition(" To build, fix or improve,")
     if not sep or not match or not start.startswith("[rupi] "):
@@ -114,7 +138,7 @@ def measure(reply, limit, variant):
         errors.add("shared")
     if len(tasks) > limit:
         errors.add("excess")
-    edges, paths = {}, set()
+    edges, paths, inputs = {}, {}, {}
     conflicts = authors = 0
     for task in tasks:
         if not isinstance(task, dict):
@@ -135,7 +159,13 @@ def measure(reply, limit, variant):
             after = []
         if len(after) != len(set(after)):
             errors.add("duplicate-edge")
-        edges[name] = after
+        edges[name] = list(after)
+        if variant == "scheduled":
+            needed = task.get("inputs", [])
+            if isinstance(needed, list) and all(isinstance(f, str) for f in needed):
+                inputs[name] = needed
+            else:
+                errors.add("inputs")
         outputs = task.get("outputs", [])
         if not isinstance(outputs, list) or not all(isinstance(p, str) for p in outputs):
             errors.add("outputs")
@@ -146,7 +176,13 @@ def measure(reply, limit, variant):
                 errors.add("path")
                 continue
             conflicts += path in paths
-            paths.add(path)
+            paths[path] = name
+    for name, needs in inputs.items():
+        for path in needs:
+            if path not in paths:
+                errors.add("missing-producer")
+            elif paths[path] not in edges[name]:
+                edges[name].append(paths[path])
     if not edges:
         errors.add("empty")
     if any(p not in edges for deps in edges.values() for p in deps):
@@ -158,8 +194,8 @@ def measure(reply, limit, variant):
     return batch, dict(
         n=len(edges), roots=sum(not deps for deps in edges.values()),
         dependencies=sum(map(len, edges.values())), conflicts=conflicts,
-        files=len(paths) if variant in OWNERS else None,
-        authors=authors if variant in OWNERS else None, errors=sorted(errors),
+        files=len(paths) if variant in (*OWNERS, "scheduled") else None,
+        authors=authors if variant in (*OWNERS, "scheduled") else None, errors=sorted(errors),
     )
 
 
@@ -168,7 +204,7 @@ def main():
     p.add_argument("--session-dir", type=Path, default=Path.home() / ".rupi" / "sessions")
     p.add_argument("--session", required=True)
     p.add_argument("--request", type=int, required=True)
-    p.add_argument("--variant", choices=("control", "deps", *OWNERS), required=True)
+    p.add_argument("--variant", choices=("control", "deps", "scheduled", *OWNERS), required=True)
     p.add_argument("--seed", type=int)
     p.add_argument("--live", action="store_true", help="Send one request to local Superalloy")
     p.add_argument("--port", type=int, default=8080)
@@ -181,7 +217,7 @@ def main():
     try:
         where = argparse.Namespace(
             session=args.session, request=args.request, agent="lead",
-            profile=False, details=False, tool="subagent",
+            profile=False, details=False, tool=None,
         )
         with capture["recording"](args.session_dir.resolve() / "sessions.sqlite3") as db:
             row, _, _ = next(capture["requests"](db, where))

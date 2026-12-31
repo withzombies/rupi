@@ -279,6 +279,25 @@ class Replay(unittest.TestCase):
         result = self.probe("deps", *live)
         self.assertIn("tool", json.loads(result.stdout)["score"]["errors"])
 
+    def test_workflow_probe_replays_older_launch_even_when_the_model_attempted_to_read(self):
+        self.record_launch()
+        self.db.execute("DELETE FROM requests")
+        self.body["messages"][-1]["content"]="[rupi] Inspection is over. Launch the workers."
+        self.body["tools"][0]["function"]["parameters"]["properties"].pop("shared")
+        self.record(1,response(call("read",{"path":"code.rs"})))
+        valid = [{"name":"api","task":"create","outputs":["api.rs"]},
+                 {"name":"checks","task":"cover","inputs":["api.rs"]}]
+        invalid = [{"name":"api","task":"draft","inputs":["other.rs"],"outputs":["api.rs"]},
+                   {"name":"test","task":"test","inputs":["api.rs"],"outputs":["other.rs"]}]
+        live=self.local_server(*(response(call("subagent",{"tasks":a})) for a in [valid,invalid]))
+        result=self.probe("scheduled",*live)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.sent[0]["messages"][:-1],self.body["messages"][:-1])
+        self.assertTrue(self.sent[0]["messages"][-1]["content"].startswith(self.body["messages"][-1]["content"]))
+        score=json.loads(result.stdout)["score"]
+        self.assertEqual((score["roots"],score["dependencies"],score["authors"]),(1,1,1))
+        self.assertIn("cycle",json.loads(self.probe("scheduled",*live).stdout)["score"]["errors"])
+
     def test_workflow_probe_refuses_unrelated_requests_offline(self):
         self.record(1, response(call("update_plan", {"plan": self.plan})))
         live = self.local_server()
