@@ -34,6 +34,10 @@ impl Model for StartTimes {
         assert_eq!(batch_size, 2);
         Duration::from_secs(2)
     }
+    fn worker_project_prefill_timeout(&self, batch_size: usize) -> Duration {
+        assert_eq!(batch_size, 2);
+        Duration::from_secs(4)
+    }
 
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         match r.agent {
@@ -72,7 +76,7 @@ impl Model for StartTimes {
                 }
                 // Waiting for this reply to finish before starting the next
                 // worker would deadlock the team.
-                tokio::time::timeout(Duration::from_secs(3), self.sibling.notified()).await?;
+                tokio::time::timeout(Duration::from_secs(5), self.sibling.notified()).await?;
             }
             "second" => {
                 self.second.set(tokio::time::Instant::now()).unwrap();
@@ -99,7 +103,7 @@ async fn shared_worker_prefill_ends_on_output_failure_or_timeout() -> Result<()>
         (Mode::Swarm, Project, Tool, 100),
         (Mode::Chat, Project, Failed, 100),
         (Mode::Swarm, Project, Cancelled, 100),
-        (Mode::Chat, Project, Stalled, 2000),
+        (Mode::Chat, Project, Stalled, 4000),
         (Mode::Swarm, Neither, Stalled, 0),
         (Mode::Swarm, Shared, Tool, 100),
         (Mode::Chat, Shared, Stalled, 2000),

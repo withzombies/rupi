@@ -193,6 +193,30 @@ async fn superalloy_worker_boundaries_match_the_chat_template() -> anyhow::Resul
         );
         assert_eq!(agent.model.worker_prefill_timeout(1), Duration::ZERO);
         assert_eq!(
+            agent.model.worker_project_prefill_timeout(1),
+            Duration::ZERO
+        );
+        assert_eq!(
+            agent.model.worker_project_prefill_timeout(4),
+            Duration::from_secs(if qwen { 2 } else { 4 })
+        );
+        assert_eq!(
+            agent.model.worker_project_prefill_timeout(31),
+            Duration::from_secs(if qwen { 2 } else { 4 })
+        );
+        let mut endpoint = model.endpoint.clone();
+        endpoint.stream = false;
+        assert_eq!(
+            endpoint.model(&model.id).worker_project_prefill_timeout(31),
+            Duration::ZERO
+        );
+        endpoint.stream = true;
+        endpoint.set_max_concurrency(1)?;
+        assert_eq!(
+            endpoint.model(&model.id).worker_project_prefill_timeout(31),
+            Duration::ZERO
+        );
+        assert_eq!(
             agent.model.worker_prefill_timeout(2),
             if qwen {
                 Duration::from_secs(2)

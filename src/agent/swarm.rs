@@ -1072,13 +1072,17 @@ impl Pool {
                 }
                 // The lead can supply a common prefix even in a new project.
                 // Multiple calls can reach the queue before it is drained.
-                let shared = !board.project_context.is_empty()
-                    || first.shared.is_some() && queued.iter().all(|j| j.shared == first.shared);
-                if shared
-                    && queued.len() > 1
-                    && let timeout = agent.model.worker_prefill_timeout(queued.len())
-                    && !timeout.is_zero()
+                let timeout = if queued.len() == 1 {
+                    Duration::ZERO
+                } else if !board.project_context.is_empty() {
+                    agent.model.worker_project_prefill_timeout(queued.len())
+                } else if first.shared.is_some() && queued.iter().all(|j| j.shared == first.shared)
                 {
+                    agent.model.worker_prefill_timeout(queued.len())
+                } else {
+                    Duration::ZERO
+                };
+                if !timeout.is_zero() {
                     self.prefill.get_or_init(|| Prefill {
                         first: first.name.clone(),
                         until: tokio::time::Instant::now() + timeout,

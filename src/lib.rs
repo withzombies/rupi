@@ -190,6 +190,10 @@ pub trait Model: Send + Sync {
     fn worker_prefill_timeout(&self, _batch_size: usize) -> std::time::Duration {
         std::time::Duration::ZERO
     }
+    /// A shared project reference can take longer to cache than batch instructions alone.
+    fn worker_project_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
+        self.worker_prefill_timeout(batch_size)
+    }
     async fn complete(&self, request: Request<'_>) -> anyhow::Result<Reply>;
 }
 #[derive(Clone, Debug)]

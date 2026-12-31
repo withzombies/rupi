@@ -934,6 +934,18 @@ impl Model for HttpModel {
     fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
         self.endpoint.worker_prefill_timeout(batch_size)
     }
+    fn worker_project_prefill_timeout(&self, batch_size: usize) -> Duration {
+        // A concurrent lead prefill can keep a large project checkpoint
+        // unpublished past two seconds. Release on output as usual.
+        if self.worker_roster_boundary()
+            && self.endpoint.stream
+            && batch_size.min(self.endpoint.max_concurrency().unwrap_or(1)) >= 4
+        {
+            Duration::from_secs(4)
+        } else {
+            self.worker_prefill_timeout(batch_size)
+        }
+    }
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let ep = &self.endpoint;
         let path = if ep.api == Api::OpenAi {

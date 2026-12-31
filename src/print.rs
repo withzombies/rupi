@@ -23,6 +23,9 @@ impl Model for VerboseModel {
     fn worker_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
         self.0.worker_prefill_timeout(batch_size)
     }
+    fn worker_project_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
+        self.0.worker_project_prefill_timeout(batch_size)
+    }
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::time::{Duration, Instant, sleep};

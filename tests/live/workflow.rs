@@ -356,6 +356,11 @@ impl Model for Dispatch {
             .map(Duration::from_millis)
             .unwrap_or_else(|| self.workers.worker_prefill_timeout(n))
     }
+    fn worker_project_prefill_timeout(&self, n: usize) -> Duration {
+        self.prefill_ms
+            .map(Duration::from_millis)
+            .unwrap_or_else(|| self.workers.worker_project_prefill_timeout(n))
+    }
     async fn complete(&self, mut r: Request<'_>) -> Result<Reply> {
         if r.agent != "lead" {
             r.options.prefer_direct |= self.prefer_direct;
