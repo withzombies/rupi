@@ -174,6 +174,11 @@ pub trait Model: Send + Sync {
     fn suggested_workers(&self) -> Option<usize> {
         None
     }
+    /// Send project instructions as a separate user message before a worker's
+    /// task when the provider caches prompts at message boundaries.
+    fn separate_worker_context(&self) -> bool {
+        false
+    }
     /// Maximum head start for the first worker in a batch with a shared
     /// project prefix. The other workers start as soon as it streams output.
     /// Leave this at zero for providers without prompt prefix reuse.

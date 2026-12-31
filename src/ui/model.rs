@@ -79,6 +79,9 @@ impl Model for LiveModel {
     fn suggested_workers(&self) -> Option<usize> {
         self.choice.borrow().endpoint.suggested_workers()
     }
+    fn separate_worker_context(&self) -> bool {
+        self.choice.borrow().endpoint.separate_worker_context()
+    }
     fn worker_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
         self.choice
             .borrow()

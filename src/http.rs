@@ -74,13 +74,13 @@ pub(crate) struct Profile {
     pub effort: Effort,
     pub max_tokens: u32,
     worker_ceiling: usize,
-    thinking_flag: bool,
+    qwen: bool,
 }
 
 fn superalloy_profile(id: &str) -> Option<Profile> {
     let id = id.to_ascii_lowercase();
     let model = id.rsplit('/').next()?;
-    let (effort, thinking_flag) = if id.contains("nemochonk") {
+    let (effort, qwen) = if id.contains("nemochonk") {
         (Effort::Low, false)
     } else if model == "qwen4-35b-a3b" || model.starts_with("qwen4-35b-a3b-") {
         // This model can spend more than 8K tokens before its first call.
@@ -93,7 +93,7 @@ fn superalloy_profile(id: &str) -> Option<Profile> {
         effort,
         max_tokens: 32768,
         worker_ceiling: 31,
-        thinking_flag,
+        qwen,
     })
 }
 
@@ -200,12 +200,19 @@ impl Endpoint {
         let ceiling = self.profile?.worker_ceiling;
         Some(self.max_concurrency()?.saturating_sub(1).clamp(1, ceiling))
     }
+    /// Qwen preserves consecutive user message boundaries. Superalloy can
+    /// checkpoint the common project input before the unique assignment.
+    pub fn separate_worker_context(&self) -> bool {
+        self.api == Api::OpenAi && self.profile.is_some_and(|p| p.qwen)
+    }
     /// Superalloy can share a prefix once its first prefill finishes. A
     /// simultaneous cold batch otherwise repeats the same work per stream.
     pub fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
+        // Even a pair can reuse the full project message on Qwen.
+        let threshold = if self.separate_worker_context() { 2 } else { 8 };
         if self.stream
             && self.profile.is_some()
-            && batch_size.min(self.max_concurrency().unwrap_or(1)) >= 8
+            && batch_size.min(self.max_concurrency().unwrap_or(1)) >= threshold
         {
             Duration::from_secs(2)
         } else {
@@ -590,7 +597,7 @@ impl HttpModel {
         if let Some(effort) = effort
             && effort != Effort::Default
         {
-            if open && effort == Effort::None && ep.profile.is_some_and(|p| p.thinking_flag) {
+            if open && effort == Effort::None && ep.profile.is_some_and(|p| p.qwen) {
                 // Superalloy's Qwen template rejects "none" as an effort label.
                 body["enable_thinking"] = json!(false);
             } else if open {
@@ -908,6 +915,9 @@ impl Output {
 impl Model for HttpModel {
     fn suggested_workers(&self) -> Option<usize> {
         self.endpoint.suggested_workers()
+    }
+    fn separate_worker_context(&self) -> bool {
+        self.endpoint.separate_worker_context()
     }
     fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
         self.endpoint.worker_prefill_timeout(batch_size)

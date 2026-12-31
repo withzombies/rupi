@@ -165,3 +165,29 @@ fn short_rosters_do_not_trigger_a_copy_or_rewrite() {
     input.after_join(&history);
     assert!(std::ptr::eq(input.messages(&history), history.as_slice()));
 }
+
+#[test]
+fn separate_project_survives_overflow_without_changing_the_saved_assignment() {
+    let mut history = vec![
+        Message::User("prior task".into()),
+        Message::Assistant(Reply::default()),
+        Message::User("current task".into()),
+    ];
+    let mut input = TurnInput::new(2);
+    {
+        let view = input.attach_project(&mut history, "repo rules", true);
+        assert!(matches!(&view.messages[1], Message::User(task) if task == "prior task"));
+        input.steer(view.messages, "keep changes local".into());
+        let reduced = input.reduce(view.messages);
+        let Message::User(text) = &reduced[0] else {
+            panic!()
+        };
+        assert!(text.starts_with("repo rules\n\n[End of project reference]\n[Reduced"));
+        assert!(text.contains("Task: current task"));
+        assert!(text.contains("keep changes local"));
+        assert_eq!(text.matches("repo rules").count(), 1);
+    }
+    assert_eq!(history.len(), 4);
+    assert!(matches!(&history[0], Message::User(task) if task=="prior task"));
+    assert!(matches!(&history[2], Message::User(task) if task=="current task"));
+}

@@ -540,7 +540,8 @@ impl Agent {
             &run.board.project_context
         };
         let mut input = overflow::TurnInput::new(history.len() - 1);
-        let projected = input.attach_project(history, context);
+        let separate = !run.lead() && self.model.separate_worker_context();
+        let projected = input.attach_project(history, context, separate);
         self.steps(run, projected.messages, &objective, input).await
     }
     fn worker_failure(

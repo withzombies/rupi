@@ -161,6 +161,67 @@ fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
     }
 }
 
+#[tokio::test]
+async fn only_superalloy_qwen_workers_get_a_project_cache_boundary() -> anyhow::Result<()> {
+    use std::time::Duration;
+    for (catalog, split) in [(qwen_catalog(32), true), (nemo_catalog(32), false)] {
+        let (base, handle) = server(vec![
+            catalog,
+            reply(
+                json!({"tool_calls":[{"id":"job","function":{"name":"subagent","arguments":{
+                    "tasks":[{"name":"author","task":"inspect the interface"}]
+                }}}]}),
+            ),
+            reply(json!({"content":"findings"})),
+            reply(json!({"content":"plan ready"})),
+        ]);
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("AGENTS.md"), "Keep the public API.")?;
+        let mut config = discovery::Config::default();
+        config
+            .providers
+            .insert("fixture".into(), Endpoint::new(Api::OpenAi, base, None)?);
+        let models = config.discover().await;
+        let model = &models.models[0];
+        let mut agent = Agent::new(
+            Arc::new(model.endpoint.model(&model.id)),
+            tools::Workspace::new(dir.path())?,
+        );
+        assert_eq!(agent.model.worker_prefill_timeout(1), Duration::ZERO);
+        assert_eq!(
+            agent.model.worker_prefill_timeout(2),
+            if split {
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            }
+        );
+        agent.max_steps = 2;
+        agent
+            .run(&mut Session::default(), "plan the change", Mode::Plan)
+            .await?;
+        let req = handle.join().unwrap();
+        let lead = &req[1].1["messages"][1]["content"];
+        assert!(lead.as_str().unwrap().contains("plan the change"));
+        let worker = req[2].1["messages"].as_array().unwrap();
+        let project = worker[1]["content"].as_str().unwrap();
+        assert_eq!(worker[1]["role"], "user");
+        assert!(project.contains("Keep the public API."));
+        assert_eq!(project.contains("inspect the interface"), !split);
+        if split {
+            assert!(project.ends_with("[End of project reference]"));
+            assert_eq!(worker[2]["role"], "user");
+            assert!(
+                worker[2]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("inspect the interface")
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn default_worker_limit_uses_superalloy_capacity_and_honors_explicit_overrides() {
     for (catalog, manual, limit) in [
