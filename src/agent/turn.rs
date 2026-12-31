@@ -227,7 +227,7 @@ impl TurnState<'_> {
                 }
                 self.quiet_polls = 0;
                 self.turn_input
-                    .swarm_posts(history, &run.board.pool.status(who), &posts);
+                    .swarm_posts(history, &run.board.pool.board_status(who), &posts);
                 if !integrating {
                     break;
                 }

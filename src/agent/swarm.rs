@@ -556,7 +556,7 @@ impl Run<'_> {
             .wait(self.who, &mut self.cursor, wait, observer)
             .await;
         self.last_check = self.cursor;
-        let mut result = format!("{}\n{posts}", self.board.pool.status(self.who));
+        let mut result = format!("{}\n{posts}", self.board.pool.board_status(self.who));
         if !recent.is_empty() {
             recent.reverse();
             let recap = format!(
@@ -822,9 +822,21 @@ impl Pool {
         Some(state.completed)
     }
     pub fn status(&self, who: &str) -> String {
+        self.render_status(who, false)
+    }
+    pub fn board_status(&self, who: &str) -> String {
+        self.render_status(who, true)
+    }
+    fn render_status(&self, who: &str, coordinating: bool) -> String {
         let state = self.state.lock().unwrap();
         let view = if who == "lead" {
-            Roster::Lead(self.slots(&state))
+            let mut slots = self.slots(&state);
+            if coordinating && !state.active.is_empty() && state.available(self.limit) > 0 {
+                slots.push_str(
+                    " Reuse idle owners or assign unowned work within scope before waiting.",
+                );
+            }
+            Roster::Lead(slots)
         } else {
             Roster::Board
         };
@@ -939,8 +951,8 @@ impl Pool {
             self.slots(&state)
         } else {
             let unit = if available == 1 { "worker" } else { "workers" };
-            let next = if mode.is_swarm() && available > 1 {
-                "Use as many as possible on independent work before waiting. Respect the user's scope and limits. Use subagent now for unassigned work. Give each file and check one owner."
+            let next = if mode.is_swarm() {
+                "Use as many as possible on independent work before waiting. For permitted changes, use subagent now for unowned code and tests while reviews run. Respect the user's scope and limits. Give each file and check one owner."
             } else {
                 "Use subagent for other independent work before waiting. Respect the user's scope and limits. Leave slots free if tasks overlap or depend on active work."
             };

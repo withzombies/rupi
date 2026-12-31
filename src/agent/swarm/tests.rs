@@ -16,7 +16,13 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
                 .collect();
             pool.submit(jobs, mode)
         };
+        assert!(!pool.status("lead").contains("unowned"));
         let first = start(0..5)?;
+        assert_eq!(
+            first.contains("while reviews run"),
+            mode.is_swarm(),
+            "{first}"
+        );
         assert!(first.contains("You can start 26 more workers"), "{first}");
         assert_eq!(
             first.contains("as many as possible"),
@@ -34,7 +40,9 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
         assert!(!pool.status("module-1").contains("You can start"));
         let one = start(5..30)?;
         assert!(one.contains("You can start 1 more worker."), "{one}");
+        assert_eq!(one.contains("while reviews run"), mode.is_swarm());
         let full = start(30..31)?;
+        assert!(!full.contains("while reviews run"));
         assert!(full.contains("Worker slots available: 0"), "{full}");
         assert!(!full.contains("You can start"), "{full}");
         assert!(!full.contains("as many as possible"));
@@ -43,6 +51,29 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
         pool.state.lock().unwrap().finish_assignment("module-2");
         assert!(start(31..32)?.contains("You can start 1 more worker."));
     }
+    Ok(())
+}
+
+#[test]
+fn board_only_suggests_unowned_work_to_leads_with_free_slots() -> Result<()> {
+    let pool = Pool::new(2);
+    let start = |name| {
+        pool.submit(
+            serde_json::from_value(json!([{"name":name,"task":"report"}]))?,
+            Mode::Swarm,
+        )
+    };
+    start("api")?;
+    assert!(!pool.status("lead").contains("unowned"));
+    assert!(pool.board_status("lead").contains("unowned"));
+    assert!(!pool.board_status("api").contains("unowned"));
+    start("parser")?;
+    assert!(!pool.board_status("lead").contains("unowned"));
+    pool.state.lock().unwrap().finish_assignment("api");
+    let update = pool.board_status("lead");
+    assert!(update.contains("Worker slots available: 1") && update.contains("unowned"));
+    pool.state.lock().unwrap().finish_assignment("parser");
+    assert!(!pool.board_status("lead").contains("unowned"));
     Ok(())
 }
 
