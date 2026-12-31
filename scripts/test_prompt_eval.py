@@ -304,6 +304,39 @@ class Replay(unittest.TestCase):
         self.assertEqual(control.returncode, 0, control.stderr)
         self.assertEqual(self.sent[-1], self.body)
 
+    def test_launch_format_preserves_scope_and_uses_only_the_recorded_tool(self):
+        self.body.update(reasoning_effort="low", stream_options={"include_usage": True})
+        self.record_launch()
+        tasks = [{"name": "api", "task": "private patch", "outputs": ["api.rs"]}]
+        answer = response(call("subagent", {"tasks": tasks}))
+        live = self.local_server(answer, answer, answer)
+        for mode in ("direct", "arguments", "schema"):
+            result = self.probe("control", "--launch-format", mode, *live)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private", result.stdout)
+            self.assertEqual(json.loads(result.stdout)["score"]["roots"], 1)
+            body = self.sent[-1]
+            self.assertFalse(body["enable_thinking"])
+            self.assertNotIn("reasoning_effort", body)
+            self.assertEqual(body["tools"], self.body["tools"])
+            self.assertEqual(body["max_tokens"], self.body["max_tokens"])
+            self.assertEqual(body["messages"][:-1], self.body["messages"][:-1])
+            if mode == "direct":
+                self.assertEqual(body["messages"], self.body["messages"])
+                self.assertTrue(body["stream"])
+                continue
+            self.assertTrue(body["messages"][-1]["content"].endswith(
+                "\n\nUser request\nUse two. To build, fix or improve, keep this text."))
+            self.assertIn("JSON", body["messages"][-1]["content"])
+            self.assertFalse(body["stream"])
+            self.assertNotIn("stream_options", body)
+            self.assertEqual(body["tool_choice"]["function"]["name"], "subagent")
+            if mode == "schema":
+                self.assertEqual(body["response_format"]["json_schema"]["schema"],
+                                 body["tools"][0]["function"]["parameters"])
+            else:
+                self.assertNotIn("response_format", body)
+
     def test_workflow_probe_counts_malformed_plans_without_filling_in_missing_work(self):
         self.record_launch()
         tasks = [

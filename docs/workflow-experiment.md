@@ -34,6 +34,8 @@ done
 | `owners` | Required arrays for prerequisites and owned paths |
 | `interfaces` | Same as owners, plus shared interface ownership and a final integration check |
 
+To isolate Superalloy launch time on Qwen, keep the same recorded assignment request, variant, and seed. Compare the default `--launch-format recorded` with `direct` (disable thinking), `arguments` (also ask for bare JSON arguments to the named tool), and `schema` (also constrain generation to the advertised function parameters). The last two use a buffered response so Superalloy can convert a complete object into a tool call. Compare elapsed time to a valid batch and its ready job count. Buffered requests have no stream-based time to first token. These options only affect the probe.
+
 Use `--out FILE` with a live run to retain the proposed tool arguments and measurements in a new private file. The proposal can contain private project details. It is separate from the execution plan. Check it manually for scope, task quality, overlapping responsibilities and user limits. Select the original assignment request even if the model attempted an obsolete tool.
 
 The score counts named jobs, independent roots, declared dependency edges, malformed assignments and repeated output paths. An author here means the proposed output list is nonempty. Variants without output declarations show null for author and file counts. The checker cannot establish that two paths refer to different files, that an API is compatible, or that a worker will make an edit. Use the worker trials to measure actual delivery.

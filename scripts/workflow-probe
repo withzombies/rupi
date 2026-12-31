@@ -126,6 +126,41 @@ def prepare(body, variant):
     return limit
 
 
+def launch_format(body, mode):
+    """Compare automatic, direct, or buffered argument generation on Superalloy."""
+    if mode == "recorded":
+        return
+    body.pop("reasoning_effort", None)
+    body["enable_thinking"] = False
+    if mode == "direct":
+        return
+    hint = body["messages"][-1]
+    if hint["role"] != "user" or not hint["content"].startswith("[rupi] "):
+        raise ValueError("Select a post-inspection Rupi launch hint")
+    prefix, sep, user = hint["content"].partition("\n\nUser request\n")
+    fn = body["tools"][0]["function"]
+    props = fn["parameters"]["properties"]["tasks"]["items"]["properties"]
+    instructions = (
+        " Return only the JSON arguments for subagent, with a tasks array of objects. "
+        "No prose or tool tags. Keep each task to one short sentence."
+    )
+    if all(k in props for k in ("inputs", "outputs", "after")):
+        instructions += (
+            " List every changed path exactly once in outputs. A path in inputs must appear "
+            "in another task's outputs. Use after only for a required final report."
+        )
+    hint["content"] = prefix + instructions + sep + user
+    # Superalloy converts bare JSON to a named tool only in buffered mode.
+    body["stream"] = False
+    body.pop("stream_options", None)
+    body["tool_choice"] = {"type": "function", "function": {"name": fn["name"]}}
+    if mode == "schema":
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": fn["name"], "schema": fn["parameters"]},
+        }
+
+
 def measure(reply, limit, variant):
     call = capture["single"](reply, "subagent")
     batch = capture["arguments"](call) if call else {}
@@ -205,6 +240,8 @@ def main():
     p.add_argument("--session", required=True)
     p.add_argument("--request", type=int, required=True)
     p.add_argument("--variant", choices=("control", "deps", "scheduled", *OWNERS), required=True)
+    p.add_argument("--launch-format", choices=("recorded", "direct", "arguments", "schema"),
+                   default="recorded", help="Compare Superalloy launch responses without executing them")
     p.add_argument("--seed", type=int)
     p.add_argument("--live", action="store_true", help="Send one request to local Superalloy")
     p.add_argument("--port", type=int, default=8080)
@@ -223,10 +260,13 @@ def main():
             row, _, _ = next(capture["requests"](db, where))
             body = capture["expand"](db, row)
         limit = prepare(body, args.variant)
+        launch_format(body, args.launch_format)
         if args.seed is not None:
             body["seed"] = args.seed
         data = dict(variant=args.variant, seed=args.seed, capacity=limit,
                     request_bytes=len(capture["request_bytes"](body)))
+        if args.launch_format != "recorded":
+            data["launch_format"] = args.launch_format
         if args.live:
             reply, reason, metrics = capture["infer"](body, args.port)
             proposal, score = measure(reply, limit, args.variant)
