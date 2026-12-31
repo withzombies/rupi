@@ -26,16 +26,14 @@ pub(super) struct Search {
 }
 
 impl Search {
-    pub(super) fn reconsider(
-        &mut self,
-        run: &Run<'_>,
-        step: &step::Step<'_>,
-        recent: usize,
-    ) -> Option<Finish> {
+    pub(super) fn reconsider(&mut self, run: &Run<'_>, step: &step::Step<'_>) -> Option<Finish> {
         if step.stage != Stage::Work || step.remaining <= 2 || run.board.has_queued_turn() {
             return None;
         }
-        let changes = run.board.progress.lock().unwrap().changes;
+        let (changes, found_context) = {
+            let progress = run.board.progress.lock().unwrap();
+            (progress.changes, progress.found_context)
+        };
         if self.changes != changes {
             self.changes = changes;
             self.tried = 0;
@@ -43,15 +41,10 @@ impl Search {
         let todos = run.board.todos.lock().unwrap();
         // An empty project or missing input can block even the initial
         // inspection. Don't make a short, unstarted task cycle through ideas.
-        if self.tried == DIRECTIONS.len() || (changes == 0 && todos.is_empty() && recent < 8) {
+        if self.tried == DIRECTIONS.len() || (changes == 0 && todos.is_empty() && !found_context) {
             return None;
         }
-        let open = todos
-            .iter()
-            .filter(|t| t.status != Status::Completed)
-            .take(6)
-            .map(|t| t.step.chars().take(160).collect::<String>())
-            .collect::<Vec<_>>();
+        let open = open_items(&todos);
         let (notice, suggestion) = DIRECTIONS[self.direction];
         self.direction = (self.direction + 1) % DIRECTIONS.len();
         self.tried += 1;
@@ -75,10 +68,9 @@ impl Search {
             notice,
             prompt: format!(
                 "[Persistent follow-up] Keep working within the user's scope and permissions. \
-                 Open checklist items: {}. Complete any actionable ones. Keep blocked items open and look beyond them. \
+                 Open checklist items: {open}. Complete any actionable ones. Keep blocked items open and look beyond them. \
                  {suggestion}{research} State the next task and why it helps. Track it with update_plan. \
-                 {action}{team} Avoid repeating reviews or passing checks. If nothing useful remains, explain each blocker and the alternatives you tried.",
-                json!(open)
+                 {action}{team} Avoid repeating reviews or passing checks. If nothing useful remains, explain each blocker and the alternatives you tried."
             ),
         })
     }

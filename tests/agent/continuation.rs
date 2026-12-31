@@ -224,6 +224,36 @@ async fn open_checklist_triggers_distinct_next_tasks_before_a_genuine_blocker() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_single_source_read_is_enough_to_reconsider_even_without_a_plan() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("library.rs"), "fn price() {}")?;
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.max_steps = 8;
+    a.model = respond(|r| {
+        let steps = results(&r);
+        Ok(match steps.len() {
+            0 => call("read", json!({"path":"library.rs"})),
+            1 => blocked(),
+            _ => {
+                let prompt = &steps[1].content;
+                assert!(prompt.contains("regression"), "{prompt}");
+                user_limit()
+            }
+        })
+    });
+    let answer = a
+        .run(
+            &mut Session::default(),
+            "improve and stop after verification",
+            Mode::Persistent,
+        )
+        .await?;
+    assert!(answer.starts_with("Verification done"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn rewriting_the_same_files_and_replanning_does_not_renew_the_search() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);

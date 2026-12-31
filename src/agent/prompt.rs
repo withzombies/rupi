@@ -1,6 +1,13 @@
 //! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
+pub(super) fn inspection(call: &Call) -> bool {
+    matches!(
+        call.name.as_str(),
+        "read" | "find" | "grep" | "ls" | "git_status" | "git_diff" | "bash" | "web_search"
+    )
+}
+
 /// One local reminder per assignment. A persistent lead also gets a
 /// check across assignments while the whole team is still inspecting.
 /// A shell can inspect, test or change files, so never claim nothing changed.
@@ -42,12 +49,10 @@ impl ProgressCheck {
             self.finished = true;
             return;
         }
-        match call.name.as_str() {
-            "read" | "find" | "grep" | "ls" | "git_status" | "git_diff" | "bash" | "web_search" => {
-                self.checks += 1
-            }
-            "subagent" if !result.error => self.checks = 0,
-            _ => (),
+        if inspection(call) {
+            self.checks += 1;
+        } else if call.name == "subagent" && !result.error {
+            self.checks = 0;
         }
     }
 

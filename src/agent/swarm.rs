@@ -14,6 +14,7 @@ const ROSTER_BYTES: usize = 3500;
 #[derive(Default)]
 pub(super) struct Progress {
     files: Vec<String>,
+    pub(super) found_context: bool,
     // Rewriting identical content mustn't renew a blocked search forever.
     // Keep counting new edits even beyond the six paths in the report.
     recent_changes: persistent::Recent,
@@ -97,6 +98,9 @@ impl Progress {
         call: &Call,
         result: &ToolResult,
     ) -> Option<String> {
+        self.found_context |= !result.error
+            && prompt::inspection(call)
+            && (call.name == "read" || !result.content.trim().is_empty());
         if call.name == "bash" {
             let command = call.args["command"].as_str()?;
             let status = if result.error {

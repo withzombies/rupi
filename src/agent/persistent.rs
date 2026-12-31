@@ -171,6 +171,17 @@ pub(super) enum Finish {
     },
 }
 
+fn open_items(todos: &[Todo]) -> Value {
+    Value::Array(
+        todos
+            .iter()
+            .filter(|t| t.status != Status::Completed)
+            .take(6)
+            .map(|t| Value::String(t.step.chars().take(160).collect()))
+            .collect(),
+    )
+}
+
 impl Work {
     pub(super) fn finish(
         &mut self,
@@ -224,7 +235,7 @@ impl Work {
                         "No checks recorded yet. Try a relevant permitted investigation or alternative. If even inspection is blocked, explain why before confirming."
                     );
                 }
-                if let Some(next) = self.next.reconsider(run, step, self.recent.0.len()) {
+                if let Some(next) = self.next.reconsider(run, step) {
                     // Give a swarm lead room to act before the next regroup.
                     self.solo_steps = 0;
                     return Ok(next);
@@ -358,20 +369,10 @@ impl Work {
                 Event::Next("Checking for more work · persistent mode"),
             );
         }
-        let open = run
-            .board
-            .todos
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|t| t.status != Status::Completed)
-            .take(6)
-            .map(|t| t.step.chars().take(160).collect::<String>())
-            .collect::<Vec<_>>();
+        let open = open_items(&run.board.todos.lock().unwrap());
         history.push(Message::User(format!(
             "[Persistent follow-up] Honor user constraints, including review-only scope. Finish open requirements first. \
-             Remaining checklist: {}. Choose one useful improvement. {suggestion} Update the plan with the result.",
-            json!(open)
+             Remaining checklist: {open}. Choose one useful improvement. {suggestion} Update the plan with the result."
         )));
     }
 }
