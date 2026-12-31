@@ -26,6 +26,10 @@ During ordinary work, the lead sees current worker capacity in results and board
 
 Workers with the same permissions, tools and workspace can reuse the prompt through the project instructions. Each assignment carries the worker's name and team details after those instructions. This applies to both direct workers and swarms. The dispatcher still routes messages, permissions and file ownership using the worker's assigned identity.
 
+On Superalloy, Qwen preserves separate user messages for the project and task. NemoChonk combines consecutive user messages. When workers share a project reference, Rupi uses the initial team roster as an assistant message between the common input and each worker’s task on NemoChonk. Only Rupi’s roster goes in that message. Project files, shared instructions and tasks stay in user messages. The [first worker can get a short head start](swarms.md) to let the server save the shared prefix.
+
+A worker keeps its one-time progress check in its private conversation. Later requests, retries and reassignments can reuse the earlier messages. Final reporting instructions still apply to one request, and the lead’s history never receives the worker’s reminder.
+
 When a persistent lead asks a question asynchronously, its tool definitions and instructions stay the same. The tool result tells the lead to continue independent work. Rupi rejects a second question until the first answer reaches the lead. A question never grants permission.
 
 Permission changes, new project instructions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.

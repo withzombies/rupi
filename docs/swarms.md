@@ -171,7 +171,15 @@ When a launch leaves capacity, the result tells the lead how many more workers i
 
 An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
-On streaming Superalloy, Rupi can reuse prompt processing across workers in the first batch. For Qwen4-35B-A3B, Rupi sends the project instructions as a separate user message before the assignment. This gives Superalloy a place to cache the common input. With shared instructions, one worker starts first when at least two workers and streams are available on Qwen, or eight on NemoChonk. The rest start on its first output, failure or cancellation, or after two seconds. The lead can keep working throughout. Later batches, separate worktrees and projects without shared instructions skip this wait.
+On streaming Superalloy, one worker can start first so the server can [cache the shared input](prompting.md#keeping-a-reusable-request-prefix). The lead keeps working. Other workers start on the first worker’s first output, failure or cancellation, or when the time limit expires.
+
+| Profile | Shared input | Minimum workers and streams | Maximum head start |
+|---|---|---:|---:|
+| Qwen4-35B-A3B | Project reference or common batch instructions | 2 | 2 seconds |
+| NemoChonk | Project reference | 4 | 4 seconds |
+| NemoChonk | Common batch instructions alone | 8 | 2 seconds |
+
+Later batches, separate worktrees and batches without shared input skip this wait. Rupi uses a real assignment to start the cache and sends no extra model request.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 
