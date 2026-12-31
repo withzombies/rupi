@@ -109,12 +109,21 @@ impl Ui {
                 self.note(t.response(), MUTED);
             }
         }
-        if saved
-            .turns
-            .last()
-            .is_some_and(|t| t.answer.is_some() && (t.mode.is_persistent() || t.mode == Mode::Goal))
+        if let Some(turn) = saved.turns.last().filter(|t| t.answer.is_some())
+            && (turn.mode.is_persistent() || turn.mode == Mode::Goal)
         {
             self.note(selection::ANSWER_HINT, MUTED);
+            if turn.mode == Mode::PersistentSwarm
+                && first.is_empty()
+                && saved.waiting.as_ref().is_none_or(Vec::is_empty)
+            {
+                let hint = if self.default_mode == Mode::PersistentSwarm {
+                    "  Persistent swarm idle · type continue or send a new task"
+                } else {
+                    "  Persistent swarm idle · /persistent-swarm continue"
+                };
+                self.note(hint, LILAC);
+            }
         }
         if omitted > 0 {
             self.note(

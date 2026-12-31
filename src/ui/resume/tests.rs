@@ -295,6 +295,63 @@ async fn start_persistent_swarm(
 }
 
 #[tokio::test]
+async fn a_restored_swarm_shows_how_to_continue_without_restarting_by_itself() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
+    lead.call("board", serde_json::json!({"wait":120}));
+    worker.answer("verified");
+    model.next(&mut ui).await.call(
+        "finish_persistent",
+        serde_json::json!({
+            "status":"blocked", "summary":"Done here", "evidence":"SDK missing",
+            "alternatives":"Need the target SDK"
+        }),
+    );
+    model
+        .finish(
+            &mut ui,
+            "Done here\nBlocked: SDK missing\nAlternatives: Need the target SDK",
+        )
+        .await;
+
+    for (default, first, queued) in [
+        (Mode::PersistentSwarm, "", false),
+        (Mode::Chat, "new task", false),
+        (Mode::Chat, "", true),
+        (Mode::Chat, "", false),
+    ] {
+        let mut saved = ui.journal.as_ref().unwrap().load("latest")?;
+        if queued {
+            saved.waiting = Some(vec![("other task".into(), Mode::Chat)]);
+        }
+        ui.pending.clear();
+        ui.default_mode = default;
+        ui.restore(saved, first);
+        assert_eq!(ui.mode(), default);
+        assert!(!ui.busy() && ui.edit.is_empty());
+        let shown = testing::shown(&ui);
+        if queued || !first.is_empty() {
+            assert!(!shown.contains("swarm idle"), "{shown}");
+        } else {
+            assert!(shown.contains("swarm idle"), "{shown}");
+            assert_eq!(
+                shown.contains("/persistent-swarm continue"),
+                default != Mode::PersistentSwarm
+            );
+        }
+    }
+    ui.submit("/persistent-swarm continue");
+    assert_eq!(ui.mode(), Mode::PersistentSwarm);
+    let lead = model.next(&mut ui).await;
+    assert!(lead.users.iter().any(|s| s == "inspect"));
+    assert!(lead.users.iter().any(|s| s == "continue"));
+    assert!(lead.tools.iter().any(|s| s == "subagent"));
+    assert!(ui.board.posts.is_empty());
+    ui.cancel();
+    Ok(())
+}
+
+#[tokio::test]
 async fn messages_to_idle_workers_go_to_the_lead_without_restarting_the_worker() -> Result<()> {
     let (_root, mut ui, mut model) = testing::project()?;
     let (lead, worker) = start_persistent_swarm(&mut ui, &mut model).await;
