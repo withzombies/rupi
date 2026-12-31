@@ -103,6 +103,8 @@ If assignments keep finishing without a successful file edit, **Checking progres
 
 An idle roster gives the lead time to integrate the last round. After a progress report or four lead-only work steps, Rupi shows **Planning the next swarm assignments**. The footer says **lead assigning** while the lead decides which tasks can run independently. If work must proceed serially, the lead can use `continue_solo` with a reason visible in the transcript and session journal. This leaves room for another four work steps before Rupi checks again.
 
+When the lead asks to stop on a blocker, [persistent mode](guide.md#keep-improving-a-project) checks for independent work. **Next** shows the direction in chat and the lead's activity. The lead can reuse idle workers on the same board. A worker's new file change renews the search even when the lead only coordinates. An explicit user limit takes priority.
+
 While assigning, the lead can post verified results to the board, update the plan, ask a question, wait for an external event or stop at an explicit user limit. Posting and updating the plan leave the next assignment decision open. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment.
 
 The assignment step temporarily hides the lead's file and shell tools. To verify a blocker, the lead can use `continue_solo` to get its usual tools back. If it tries to declare a blocker during assignment, Rupi returns it to those tools to reassess within the same permissions. A regular `/swarm` turn can end once the task is verified.

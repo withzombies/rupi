@@ -31,6 +31,18 @@ Both cases start with fresh copies of the same C++ bug, two workers, file writes
 
 Compare the time and tool calls to the first successful project edit with total time, total calls and both outcomes. Run both revisions with the same model, effort and server load. Include failed runs. A fast first edit can still be wrong.
 
+## Check a blocked task
+
+Run `cargo test --locked --test agent continuation::` to exercise a partially blocked checklist, repeated writes, worker reuse and twelve hours of simulated progress. The clock advances in the test. Persistent mode has no twelve-hour target.
+
+To check a local model with the same [live setup](guide.md#testing), run
+
+```sh
+cargo test --locked --test live superalloy_persistent_finds -- --ignored --nocapture
+```
+
+Three scripted calls list the project, set a checklist and try to stop because a carrier service is offline. The model takes over when Rupi asks it to look for a regression case. It must name a local task before editing, fix the fee calculation, leave the carrier check open and stop at the user's limit. The new test must fail on the old code and pass on the fix. The harness also checks the boundary independently.
+
 ## Research behind these choices
 
 | Source | What informed Rupi |

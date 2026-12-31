@@ -69,7 +69,13 @@ rupi --persistent --swarm --max-steps 80 "Improve the test diagnostics. Verify e
 
 **Persistent leads have no default step limit.** They can keep using your model and incurring costs after the initial task succeeds. Use **Esc** or `/stop` to cancel, or set `--max-steps N` before launching. Use `/goal` for a task that should end when verified. Workers and other leads default to 48 steps each.
 
-The lead treats a progress report as a chance to choose another useful improvement. It checks open tasks, looks for missing tests, reliability problems and usability gaps, and can add relevant features within your scope. With `--web`, it can research design choices and edge cases. Permissions stay in force. A model that wants to stop early must cite a user limit or explain the evidence for a blocker and which alternatives it tried. These are model judgments. You can inspect the work in Activity and steer with Enter.
+After the original task, Rupi asks the lead to propose and carry out one useful improvement at a time. The lead should name it in the checklist before starting, explain why it helps and verify the result. With `--web`, it can research design choices and edge cases. Your scope and permissions still apply. Inspect the work in Activity and steer with **Enter**.
+
+**Checking blockers** means the lead has asked to stop. When the team has found project material or has a checklist, Rupi can return a **Next** suggestion to the lead. For example, if a Linux build needs a different machine, the lead can leave that check pending and add a local regression test for the same behavior.
+
+Rupi tries up to three directions across stop requests, covering missing tests, user workflows and reliability. A fresh file edit or write by the lead or a worker renews the search. Repeating the same recent write or updating the plan alone does not. If the lead still reports that all useful work is blocked, it must explain the evidence and alternatives. A blocked run can end with open checklist items.
+
+There's no minimum runtime. A run can continue overnight while useful work remains or finish much earlier if the project is missing, the remaining work is blocked or a limit is reached. Rupi leaves room for the final report when a step limit is close.
 
 In **persistent swarm**, a worker can take another assignment on the same board. When everyone is idle, the lead plans the next round after a progress report or four solo work steps. If only the lead can proceed, it gives a reason and rechecks after a few steps. [How the swarm stays active](swarms.md#how-persistent-swarms-stay-active)
 
@@ -345,6 +351,7 @@ The live tests use the first model in the Superalloy catalog and disposable proj
 - **Swarm** runs separate four- and eight-worker projects. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping model output streams separately.
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
 - **[Fix and review](prompting.md#check-both-outcomes)** gives two persistent swarms the same bug and permissions. One must fix it and keep a regression test. The other must identify the boundary without changing files.
+- **[Blocked task](prompting.md#check-a-blocked-task)** starts a persistent lead at a blocked external check. The model has to find a local improvement and respect a one-fix limit.
 - **Plan → reviewed with auto** checks that planning leaves the files intact even with yolo permissions. In the same conversation the lead diagnoses a boundary bug, follows a reviewer's recommendation to edit two files, then stops after review. The new test must fail on the original code and pass on the fix. An independent program checks values just below, at and just above the boundary.
 
 For a separate end-to-end check across three CLI launches, run the following. **This test grants the final goal agent sandboxed Bash access** in a disposable project.
