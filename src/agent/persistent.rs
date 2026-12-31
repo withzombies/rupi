@@ -325,9 +325,23 @@ impl Work {
             return;
         }
         if self.idle == 3 || self.idle.is_multiple_of(8) {
-            history.push(Message::User(
-                "[Persistent follow-up] Avoid repeating the same calls or reports. Choose a different test, research question or concrete improvement. If all useful paths are blocked, explain the evidence and alternatives with finish_persistent.".into()
-            ));
+            // Marking an item done, reporting progress, then choosing the
+            // next task can hit the idle threshold before the first action.
+            let planned = matches!(history.last(), Some(Message::Results(rs))
+                if rs.iter().any(|r| r.name == "update_plan" && !r.error))
+                && run
+                    .board
+                    .todos
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.status == Status::InProgress);
+            let reminder = if planned {
+                "[Persistent follow-up] The plan is set. Act on the in_progress task now. Use the available tools to deliver and verify that task before replanning. Respect the user's constraints and change direction only if blocked."
+            } else {
+                "[Persistent follow-up] Avoid repeating the same calls or reports. Choose a different test, research question or concrete improvement. If all useful paths are blocked, explain the evidence and alternatives with finish_persistent."
+            };
+            history.push(Message::User(reminder.into()));
         }
         let delay = 1_000 << (self.idle - 3).min(6);
         agent.observer.event(

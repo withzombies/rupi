@@ -173,6 +173,78 @@ async fn a_read_only_swarm_suggests_investigations_without_delegating_edits() ->
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_idle_reminder_respects_a_newly_selected_swarm_task() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for selected in [true, false] {
+        let mut a = agent(&root);
+        a.workers = 1;
+        a.access = Access::Write;
+        a.max_steps = 24;
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                return Ok(say("checked"));
+            }
+            let steps = results(&r);
+            if steps.is_empty() {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"check"}]}),
+                ));
+            }
+            if !format!("{:?}", r.messages).contains("Report: checked") {
+                return Ok(call("board", json!({"wait":5})));
+            }
+            assert!(!steps.last().unwrap().error);
+            let plans = steps.iter().filter(|s| s.name == "update_plan").count();
+            let regroup = r.tools.iter().any(|t| t.name == "continue_solo");
+            Ok(match plans {
+                0 if steps.last().unwrap().name != "ls" => call("ls", json!({})),
+                0 => checklist(),
+                1 if !regroup => say("Local checks passed."),
+                1 if !selected => checklist(),
+                1 => {
+                    let mut plan = checklist();
+                    plan.calls[0].args["plan"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"step":"Exercise startup timeout", "status":"in_progress"}));
+                    plan
+                }
+                _ => {
+                    assert!(regroup && r.tools.iter().any(|t| t.name == "subagent"));
+                    let reminder = r
+                        .messages
+                        .iter()
+                        .rev()
+                        .take_while(|m| !matches!(m, Message::Results(_)))
+                        .find_map(|m| match m {
+                            Message::User(t) if t.starts_with("[Persistent follow-up]") => Some(t),
+                            _ => None,
+                        })
+                        .expect("plan, report, plan must still trigger the third idle reminder");
+                    assert_eq!(
+                        reminder.contains("Choose a different"),
+                        !selected,
+                        "{reminder}"
+                    );
+                    assert_eq!(reminder.contains("in_progress"), selected, "{reminder}");
+                    user_limit()
+                }
+            })
+        });
+        let answer = a
+            .run(
+                &mut Session::default(),
+                "improve and stop after verification",
+                Mode::PersistentSwarm,
+            )
+            .await?;
+        assert!(answer.starts_with("Verification done"), "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn open_checklist_triggers_distinct_next_tasks_before_a_genuine_blocker() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
