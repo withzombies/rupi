@@ -215,6 +215,8 @@ impl Agent {
                     result
                 }
             }
+        } else if name == "write" && !run.lead() && self.current_access() == Access::Write {
+            files.write_with_readback(a, preview).await
         } else {
             files
                 .execute_checked(name, a, preview, |control| {

@@ -763,6 +763,24 @@ impl Workspace {
                 .run(self, command, started)
                 .await;
         }
+        self.execute_file(name, args, preview, false).await
+    }
+
+    pub(crate) async fn write_with_readback(
+        &self,
+        args: &Value,
+        preview: Option<Preview>,
+    ) -> Result<String> {
+        self.execute_file("write", args, preview, true).await
+    }
+
+    async fn execute_file(
+        &self,
+        name: &str,
+        args: &Value,
+        preview: Option<Preview>,
+        readback: bool,
+    ) -> Result<String> {
         let (mut w, n, a) = (self.clone(), name.to_owned(), args.clone());
         let pending = if name == "read" {
             self.observations.as_ref().map(Observations::pending)
@@ -773,13 +791,20 @@ impl Workspace {
             w.observations = pending.clone();
         }
         let result =
-            tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await??;
+            tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview, readback).map(clip))
+                .await??;
         if let (Some(seen), Some(observed)) = (&self.observations, pending) {
             seen.publish(observed);
         }
         Ok(result)
     }
-    fn file_tool(&self, name: &str, a: &Value, preview: Option<Preview>) -> Result<String> {
+    fn file_tool(
+        &self,
+        name: &str,
+        a: &Value,
+        preview: Option<Preview>,
+        readback: bool,
+    ) -> Result<String> {
         if matches!(name, "git_status" | "git_diff") {
             return self.git_read(name, a);
         }
@@ -819,7 +844,16 @@ impl Workspace {
             return Ok(page);
         }
         if matches!(name, "write" | "edit") {
-            return self.mutate(&path, name, a, approved, None);
+            let mut result = self.mutate(&path, name, a, approved, None)?;
+            if readback
+                && name == "write"
+                && result != UNCHANGED
+                && let Some(expected) = a["content"].as_str()
+            {
+                result.push('\n');
+                result.push_str(self.compare_write(&path, expected));
+            }
+            return Ok(result);
         }
         let (dir, path) = self.locate(&path)?;
         match name {

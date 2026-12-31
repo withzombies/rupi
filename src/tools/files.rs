@@ -72,6 +72,22 @@ impl Observations {
 }
 
 impl Workspace {
+    // Reopen the published path under the same grant and mutation lock.
+    // A comparison cannot change the write outcome or grant a read
+    // observation for content the worker has never seen.
+    pub(super) fn compare_write(&self, path: &Path, expected: &str) -> &'static str {
+        match self
+            .locate(path)
+            .and_then(|(dir, rel)| read_text(dir, &rel))
+        {
+            Ok(text) if text == expected => {
+                "Read-back matched every byte immediately after writing."
+            }
+            Ok(_) => "Read-back differed. Check the current file with read.",
+            Err(_) => "Read-back unavailable. Check the current file with read.",
+        }
+    }
+
     pub(super) fn mutate(
         &self,
         path: &Path,
@@ -148,6 +164,28 @@ impl Workspace {
         }
         Ok(result)
     }
+}
+
+#[test]
+fn write_comparison_is_byte_exact_and_never_publishes_a_read() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut ws = Workspace::new(dir.path())?;
+    let seen = Observations::default();
+    ws.observations = Some(seen.clone());
+    let path = ws.root().join("module");
+    let text = "π\r\n";
+    std::fs::write(&path, text)?;
+    assert!(ws.compare_write(&path, text).contains("matched every byte"));
+    for expected in ["π\n", "π", "", "π\r\nextra"] {
+        let note = ws.compare_write(&path, expected);
+        assert!(note.contains("differed") && !note.contains('π'), "{note}");
+    }
+    assert!(!seen.saw_complete(&path, text));
+    let outside = tempfile::NamedTempFile::new()?;
+    assert!(ws.compare_write(outside.path(), "").contains("unavailable"));
+    std::fs::remove_file(&path)?;
+    assert!(ws.compare_write(&path, text).contains("unavailable"));
+    Ok(())
 }
 
 // Leave space for a cursor before clipping, including on one oversized line.

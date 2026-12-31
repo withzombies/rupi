@@ -22,7 +22,7 @@ In both modes, the lead can put common instructions in the optional `shared` fie
 
 Inspection and assignment use different tools. Some local models answer the inspection request with text saying they cannot start workers. Rupi discards that reply and switches to the assignment tool. When the budget permits, the lead can retry once if it returns only text or unavailable tools. It also gets one chance to correct a rejected assignment batch, such as two workers with the same name. A second failure of either kind ends the run with a launch error.
 
-The `subagent` tool takes a `tasks` array of `{name, task}` objects. Some models send a single task directly. Rupi accepts that form with the same fields, worker limits and permissions, including the minimum team size at swarm startup.
+The `subagent` tool takes a `tasks` array of `{name, task}` objects and optional `shared` instructions. Some models send a single task directly. Rupi accepts that form with the same fields, worker limits and permissions.
 
 For swarm follow-ups, the lead's roster shows up to six recent project files alongside the idle workers who edited or read them. The lead can reuse the name directly or add `reuse_for` to a task. For example, this assignment goes to the available editor of `src/http.rs`, then an available reader if there is no idle editor. If neither is available, Rupi uses `http-fix`.
 
@@ -41,6 +41,8 @@ During a run, the status line shows active workers out of all named workers this
 The harness enforces delegation, file ownership for edits and writes, and waiting for worker reports. The model chooses what to build and how to test it. Describe important behavior to preserve in the request and check it independently. For example, [a slow dependency can reveal a regression](evaluation.md#test-responsiveness-under-load) even when all existing tests pass.
 
 The first successful `write` or `edit` to a project file in each assignment wakes the lead with a **[Progress]** post. The lead can check integration while the worker continues. Private scratch files don't trigger a post. If an assignment fails, the report includes up to six changed paths from file tools and the last Bash command's result when available. The lead still needs to verify the files and run any missing checks.
+
+For workers with file access but no shell, Rupi immediately reopens a file after a successful `write` and compares every byte with the submitted contents. The result tells the worker whether they matched at that moment. If the file differs or the comparison fails, the worker is asked to inspect it. Explicit reads still run. This check says nothing about whether the code works or tests pass.
 
 At the step limit, Rupi asks the lead to cover the whole turn. It includes up to six paths from successful team writes and edits. A later edit can change or undo the work, so the lead still needs to check the final diff. The instruction applies only to the reporting step. A reassigned worker starts with its usual tools.
 

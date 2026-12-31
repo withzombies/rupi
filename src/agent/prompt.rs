@@ -283,10 +283,11 @@ impl Agent {
             }
             lines.push("Stage or commit only with current task authorization or standing instruction. Completed tasks grant none.".into());
         } else if has("write") {
-            lines.push(
-                "Command execution unavailable. Verify edits with read and mention unrun tests."
-                    .into(),
-            );
+            lines.push(if run.lead() {
+                "Command execution unavailable. Verify edits with read and mention unrun tests.".into()
+            } else {
+                "Command execution unavailable. Verify edits with read. Confirmed writes need no repeat read. Mention unrun tests.".into()
+            });
         }
         if has("update_plan") && run.mode == Mode::Plan && has("subagent") {
             lines.push(format!(
