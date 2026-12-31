@@ -13,6 +13,7 @@ enum FirstOutput {
 
 struct StartTimes {
     output: FirstOutput,
+    shared: bool,
     start: OnceLock<tokio::time::Instant>,
     second: OnceLock<tokio::time::Instant>,
     sibling: tokio::sync::Notify,
@@ -40,13 +41,14 @@ impl Model for StartTimes {
                 if !r.tools.iter().any(|t| t.name == "subagent") {
                     return Ok(call("ls", json!({})));
                 }
-                return Ok(call(
-                    "subagent",
-                    json!({"tasks":[
-                        {"name":"first","task":"check logic"},
-                        {"name":"second","task":"check tests"}
-                    ]}),
-                ));
+                let mut args = json!({"tasks":[
+                    {"name":"first","task":"check logic"},
+                    {"name":"second","task":"check tests"}
+                ]});
+                if self.shared {
+                    args["shared"] = json!("Check both empty and malformed inputs.");
+                }
+                return Ok(call("subagent", args));
             }
             "first" => {
                 self.start.set(tokio::time::Instant::now()).unwrap();
@@ -85,22 +87,31 @@ impl Model for StartTimes {
 #[tokio::test(start_paused = true)]
 async fn shared_worker_prefill_ends_on_output_failure_or_timeout() -> Result<()> {
     use FirstOutput::*;
-    for (mode, project, output, expected_ms) in [
-        (Mode::Chat, true, Text, 100),
-        (Mode::Swarm, true, Thinking, 100),
-        (Mode::Swarm, true, Tool, 100),
-        (Mode::Chat, true, Failed, 100),
-        (Mode::Swarm, true, Cancelled, 100),
-        (Mode::Chat, true, Stalled, 2000),
-        (Mode::Swarm, false, Stalled, 0),
+    enum Prefix {
+        Project,
+        Shared,
+        Neither,
+    }
+    use Prefix::*;
+    for (mode, prefix, output, expected_ms) in [
+        (Mode::Chat, Project, Text, 100),
+        (Mode::Swarm, Project, Thinking, 100),
+        (Mode::Swarm, Project, Tool, 100),
+        (Mode::Chat, Project, Failed, 100),
+        (Mode::Swarm, Project, Cancelled, 100),
+        (Mode::Chat, Project, Stalled, 2000),
+        (Mode::Swarm, Neither, Stalled, 0),
+        (Mode::Swarm, Shared, Tool, 100),
+        (Mode::Chat, Shared, Stalled, 2000),
     ] {
         let dir = tempfile::tempdir()?;
-        if project {
+        if matches!(prefix, Project) {
             std::fs::write(dir.path().join("AGENTS.md"), "project rules")?;
         }
         let mut a = agent(&dir);
         let model = Arc::new(StartTimes {
             output,
+            shared: matches!(prefix, Shared),
             start: OnceLock::new(),
             second: OnceLock::new(),
             sibling: Default::default(),

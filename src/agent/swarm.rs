@@ -902,13 +902,20 @@ impl Pool {
     }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
-        let mut cold = !agent.worker_worktrees && !board.project_context.is_empty();
+        let mut cold = !agent.worker_worktrees;
         loop {
             let (queued, team) = self.take_jobs(mode);
             if cold && let Some(first) = queued.front() {
                 cold = false;
-                let timeout = agent.model.worker_prefill_timeout(queued.len());
-                if queued.len() > 1 && !timeout.is_zero() {
+                // The lead can supply a common prefix even in a new project.
+                // Multiple calls can reach the queue before it is drained.
+                let shared = !board.project_context.is_empty()
+                    || first.shared.is_some() && queued.iter().all(|j| j.shared == first.shared);
+                if shared
+                    && queued.len() > 1
+                    && let timeout = agent.model.worker_prefill_timeout(queued.len())
+                    && !timeout.is_zero()
+                {
                     self.prefill.get_or_init(|| Prefill {
                         first: first.name.clone(),
                         until: tokio::time::Instant::now() + timeout,
