@@ -23,6 +23,8 @@ struct Stats {
     peak: usize,
     streaming: BTreeSet<String>,
     peak_streams: usize,
+    output_tokens: u64,
+    unmetered: usize,
     pending: BTreeMap<String, String>,
     writers: BTreeMap<String, String>,
     calls: usize,
@@ -54,6 +56,10 @@ impl Observer for Trace {
             _ => (),
         }
         match event {
+            Event::Usage { tokens, .. } => match tokens {
+                Some(n) => stats.output_tokens += n,
+                None => stats.unmetered += 1,
+            },
             Event::Start(_) => {
                 stats.active += 1;
                 stats.peak = stats.peak.max(stats.active);
@@ -108,6 +114,25 @@ impl Observer for Trace {
             _ => {}
         }
     }
+}
+
+#[test]
+fn writer_benchmark_counts_reported_output_across_lead_and_workers() {
+    let trace = Trace {
+        stats: Mutex::default(),
+        root: "/project".into(),
+    };
+    for (name, tokens) in [
+        ("lead", Some(23)),
+        ("writer", Some(32)),
+        ("other", None),
+        ("writer", Some(14)),
+    ] {
+        trace.event(name, Event::Usage { tokens, bytes: 100 });
+    }
+    let stats = trace.stats.lock().unwrap();
+    assert_eq!(stats.output_tokens, 69);
+    assert_eq!(stats.unmetered, 1);
 }
 
 #[test]
@@ -184,6 +209,29 @@ async fn superalloy_eight_writers_and_lead_integration() -> Result<()> {
     exercise_writers(&[2, 3, 5, 7, 11, 13, 17, 19]).await
 }
 
+#[tokio::test]
+#[ignore = "needs 32 Superalloy streams on localhost:8080 and a sandboxed C++ compiler"]
+async fn superalloy_31_writers_and_lead_integration() -> Result<()> {
+    exercise_writers(&(1..=31).collect::<Vec<_>>()).await
+}
+
+#[test]
+fn every_writer_gets_a_distinct_source_even_for_a_full_team() {
+    let specs = writer_specs(&(1..=31).collect::<Vec<_>>());
+    let names: BTreeSet<_> = specs.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.len(), 31);
+    assert!(!names.contains("main"));
+    assert_eq!(specs.last().unwrap().1, 31);
+}
+
+fn writer_specs(values: &[i32]) -> Vec<(String, i32)> {
+    ('a'..='z')
+        .map(|f| f.to_string())
+        .chain((1..).map(|i| format!("extra{i}")))
+        .zip(values.iter().copied())
+        .collect()
+}
+
 async fn exercise_writers(values: &[i32]) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let workspace = Workspace::new(directory.path())?;
@@ -193,7 +241,7 @@ async fn exercise_writers(values: &[i32]) -> Result<()> {
     let count = values.len();
     agent.workers = count;
     agent.max_steps = 16;
-    let specs = ('a'..='z').zip(values.iter().copied()).collect::<Vec<_>>();
+    let specs = writer_specs(values);
     let mut files = specs
         .iter()
         .map(|(f, _)| format!("{f}.cpp"))
@@ -217,15 +265,27 @@ async fn exercise_writers(values: &[i32]) -> Result<()> {
     .await
     .context("swarm took more than five minutes")??;
     {
+        let elapsed = start.elapsed().as_secs_f64();
         let stats = trace.stats.lock().unwrap();
         eprintln!(
-            "Finished in {:.1}s · peak {} workers · peak {} overlapping output streams including lead · writers {:?} · {} reports",
-            start.elapsed().as_secs_f64(),
+            "Finished in {elapsed:.1}s · peak {} workers · peak {} overlapping output streams including lead · writers {:?} · {} reports",
             stats.peak,
             stats.peak_streams,
             stats.writers,
             stats.reports.len()
         );
+        if stats.unmetered == 0 {
+            eprintln!(
+                "{} output tokens · {:.1} aggregate tok/s including launch and integration",
+                stats.output_tokens,
+                stats.output_tokens as f64 / elapsed
+            );
+        } else {
+            eprintln!(
+                "{} replies lacked token usage, rate unavailable",
+                stats.unmetered
+            );
+        }
         assert_eq!(stats.active, 0);
         assert_eq!(stats.shells, 0);
         assert_eq!(stats.peak, count);
@@ -244,6 +304,7 @@ async fn exercise_writers(values: &[i32]) -> Result<()> {
     }
     let sources = files.join(" ");
     files.push("main.cpp".into());
+    files.sort();
     assert_eq!(workspace.execute("ls", &json!({})).await?, files.join("\n"));
     // Check each definition independently, then relink the lead's program
     // with different values to distinguish real integration from a literal sum.
