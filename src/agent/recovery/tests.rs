@@ -23,6 +23,28 @@ fn malformed_and_empty_share_one_retry_until_a_valid_reply() {
 }
 
 #[test]
+fn swarm_launch_prefers_direct_calls_without_lowering_effort_for_the_work() {
+    for mode in [Mode::Swarm, Mode::PersistentSwarm] {
+        let mut policy = Recovery::default();
+        for stage in [Stage::Inspect, Stage::Assign] {
+            let step = policy.options(mode, stage, 31);
+            assert!(
+                step.require_tool && step.prefer_direct,
+                "{mode:?} {stage:?}"
+            );
+        }
+        for stage in [
+            Stage::Work,
+            Stage::Regroup,
+            Stage::Integrate,
+            Stage::SwarmReport,
+        ] {
+            assert!(!policy.options(mode, stage, 31).prefer_direct);
+        }
+    }
+}
+
+#[test]
 fn inspection_reserves_enough_steps_to_delegate_and_collect() {
     let mut policy = Recovery::default();
     let truncated = || Err(http::OutputLimit(1024).into());

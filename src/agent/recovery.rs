@@ -30,8 +30,10 @@ impl Recovery {
         StepOptions {
             require_tool: cap.is_some(),
             max_tokens: cap.map(|n| if self.truncated { n * 2 } else { n }),
+            // Inspection chooses files. Let the lead plan assignments once
+            // it has their contents, without an earlier speculative plan.
             prefer_direct: std::mem::take(&mut self.direct)
-                || stage == Stage::Assign
+                || stage.launching()
                 || (mode == Mode::Plan && !self.invalid),
         }
     }

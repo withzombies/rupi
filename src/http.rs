@@ -555,7 +555,7 @@ impl HttpModel {
             })
             .collect::<Vec<_>>();
         let mut body = json!({"model":self.id,"messages":messages,"stream":ep.stream});
-        // Short assignments and retries of incomplete steps can request a
+        // Swarm launches and retries of incomplete steps can request a
         // direct response. Always honor explicit effort choices.
         let short_named_call = r.options.require_tool
             && r.tools.len() == 1
