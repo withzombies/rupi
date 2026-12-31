@@ -51,6 +51,11 @@ impl Search {
 
         let action = if step.access == Access::Read {
             "Stay read-only. Investigate a new question and report concrete evidence."
+        } else if run.mode.is_swarm() {
+            "For requested changes, start with an unresolved finding from existing reports if available. \
+             Give one owner the whole task in named files. For example, reproduce the gap, add the missing regression to the project, \
+             implement a fix if confirmed, run the test and report the result. Skip another review round. \
+             For review-only work or questions, report evidence without editing."
         } else {
             "For requested changes, implement and verify the smallest valuable improvement now. For review-only work or questions, report evidence without editing."
         };

@@ -82,6 +82,12 @@ async fn a_persistent_swarm_keeps_choosing_independent_tasks_and_uses_worker_edi
                     !next.error && next.content.contains("idle workers"),
                     "{next:?}"
                 );
+                assert!(
+                    next.content.contains("one owner")
+                        && next.content.contains("run the test")
+                        && next.content.contains("review-only"),
+                    "{next:?}"
+                );
                 assert!(r.tools.iter().any(|t| t.name == "edit"));
             }
             return Ok(call(
@@ -191,11 +197,13 @@ async fn open_checklist_triggers_distinct_next_tasks_before_a_genuine_blocker() 
                 assert!(
                     reply.content.contains("review-only")
                         && reply.content.contains("update_plan")
+                        && reply.content.contains("completed")
                         && reply.content.contains("in_progress")
                         && reply.content.contains("pending"),
                     "{reply:?}"
                 );
                 assert!(!reply.content.contains("web_search"));
+                assert!(!reply.content.contains("one owner"));
                 call("ls", json!({}))
             }
         })

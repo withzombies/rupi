@@ -18,7 +18,8 @@ If a checklist item is blocked, keep it open and look for independent work beyon
 Repeat passing checks only for new changes or unresolved risks. Use sleep for external waits. \
 Use finish_persistent only for an explicit user limit or evidence that all useful work is blocked.";
 
-const SHOW_TASK: &str = "Before starting the improvement, call update_plan with one concrete in_progress task. Keep blocked items pending. Say why the task helps, then proceed within your permissions.";
+const SHOW_TASK: &str = "Before starting, send the full checklist with update_plan. Retain completed entries and keep blocked items pending. \
+Mark one specific new task in_progress and say why it helps.";
 
 pub(super) fn tools(stage: Stage) -> [Tool; 3] {
     let string = json!({"type":"string"});
