@@ -169,9 +169,9 @@ impl Run<'_> {
             if self.mode == Mode::Goal {
                 ts.push(Tool::new(
                     "finish_goal",
-                    "Call alone. Complete requires verification, a finished checklist and no outstanding shell checks. If a required check cannot run, report blocked. Include evidence.",
+                    "Call alone with evidence. Use complete for work verified by your tools or a worker's tools this turn, answered only for a question solved entirely from the conversation. Both require a finished checklist and no outstanding shell checks. Use blocked if a required check cannot run.",
                     json!({
-                        "status":{"type":"string","enum":["complete","blocked"]},
+                        "status":{"type":"string","enum":["complete","answered","blocked"]},
                         "summary":string,"evidence":string
                     }),
                     &["status","summary","evidence"],

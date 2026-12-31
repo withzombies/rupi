@@ -390,6 +390,54 @@ fn shared_events_match_json_and_sqlite_across_reused_call_ids() -> anyhow::Resul
 }
 
 #[test]
+fn goal_challenges_a_missing_file_claim_and_reports_blocked_at_the_limit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let claim = |id| {
+        reply(json!({"tool_calls":[{"id":id,"function":{
+            "name":"finish_goal","arguments":{"status":"complete","summary":"Created result","evidence":"Verified the file"}
+        }}]}))
+    };
+    let (url, seen) = status_server(vec![
+        models(),
+        (200, claim("first")),
+        (200, claim("second")),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(dir.path())
+        .args([
+            "--base-url",
+            &url,
+            "--no-log",
+            "--goal",
+            "--json",
+            "--access=auto",
+            "--max-steps",
+            "2",
+            "-p",
+            "Create result and verify it",
+        ])
+        .output()?;
+    seen.join().unwrap();
+    let stdout = String::from_utf8(output.stdout)?;
+    let rows: Vec<Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let decisions: Vec<_> = rows.iter().filter_map(|row| row.get("decision")).collect();
+    assert_eq!(
+        decisions,
+        [&json!("continue"), &json!({"stop":"blocked"})],
+        "{stdout}"
+    );
+    let final_row = rows.last().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert_eq!(final_row["completion"], "blocked");
+    assert_eq!(final_row["file_changes"], 0);
+    assert!(!dir.path().join("result").exists());
+    Ok(())
+}
+
+#[test]
 fn goal_cannot_report_success_with_an_open_plan_at_the_limit() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let (url, seen) = server(vec![

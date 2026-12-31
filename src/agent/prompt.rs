@@ -310,8 +310,8 @@ impl Agent {
         match run.mode {
             Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),
             Mode::Reviewed if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
-            Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete only with evidence. Otherwise use blocked and explain what remains.".into()),
-            Mode::Goal if run.lead() => lines.push("Keep going until verified or blocked. Call finish_goal with evidence.".into()),
+            Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with observed evidence, answered for conversation-only questions or blocked for unfinished work.".into()),
+            Mode::Goal if run.lead() => lines.push("Verify work with tools before finish_goal. Reserve answered for questions solved from the conversation.".into()),
             m if m.is_swarm() && stage.report() => (),
             m if m.is_swarm() && !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
             m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs promptly to affected peers. The lead sees every post. Skip routine updates.".into()),

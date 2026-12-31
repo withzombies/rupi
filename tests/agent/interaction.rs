@@ -207,7 +207,7 @@ impl Model for MidTurn {
         if r.tools.iter().any(|t| t.name == "finish_goal") {
             return Ok(call(
                 "finish_goal",
-                json!({"status":"complete","summary":answer,"evidence":"verified"}),
+                json!({"status":"answered","summary":answer,"evidence":"from the conversation"}),
             ));
         }
         Ok(say(answer))

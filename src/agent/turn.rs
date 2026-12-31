@@ -380,7 +380,7 @@ impl TurnState<'_> {
             return Ok(None);
         }
         if run.lead() && run.mode == Mode::Goal {
-            history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete or blocked.".into()));
+            history.push(Message::User("Continue toward the goal. Call finish_goal with evidence when complete, answered or blocked.".into()));
             return Ok(None);
         }
         if run.mode.is_swarm() {

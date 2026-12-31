@@ -507,6 +507,59 @@ async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Resul
     Ok(())
 }
 
+/// The initial completion is deliberately false. Only the live model can
+/// recover by doing the work and checking the result.
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model"]
+async fn superalloy_goal_recovers_from_an_unsupported_completion() -> Result<()> {
+    use rupi::{Completion, Message, Model, Reply, Request};
+
+    struct Premature(AtomicBool, Arc<dyn Model>);
+    #[async_trait::async_trait]
+    impl Model for Premature {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if self.0.swap(true, Ordering::Relaxed) {
+                return self.1.complete(r).await;
+            }
+            Ok(setup_call(
+                0,
+                "finish_goal",
+                json!({
+                    "status":"complete","summary":"Created outcome.txt","evidence":"Verified the contents"
+                }),
+            ))
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let workspace = Workspace::new(dir.path())?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    agent.model = Arc::new(Premature(AtomicBool::new(false), agent.model));
+    agent.access = Access::Write;
+    agent.max_steps = 8;
+    let mut session = Session::default();
+    let task = "Create outcome.txt containing exactly the five bytes ready with no newline. \
+                Then read it back to verify its contents.";
+    let answer = tokio::time::timeout(
+        Duration::from_secs(180),
+        agent.run(&mut session, task, Mode::Goal),
+    )
+    .await??;
+    eprintln!("Lead answer {answer:?}");
+    assert_eq!(trace.stats.lock().unwrap().shells, 0);
+    assert_eq!(session.completion, Some(Completion::Complete));
+    assert_eq!(std::fs::read(dir.path().join("outcome.txt"))?, b"ready");
+    ensure!(
+        session
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::Results(results)
+        if results.iter().any(|r| r.name == "read" && !r.error && r.content.contains("ready")))),
+        "missing read-back"
+    );
+    Ok(())
+}
+
 /// Reproduce a swarm that wrote documentation, then repeatedly reported the
 /// same defect. Hand control to the live model only at the progress check.
 #[tokio::test]

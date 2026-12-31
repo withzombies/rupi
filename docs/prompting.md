@@ -31,6 +31,17 @@ Both cases start with fresh copies of the same C++ bug, two workers, file writes
 
 Compare the time and tool calls to the first successful project edit with total time, total calls and both outcomes. Run both revisions with the same model, effort and server load. Include failed runs. A fast first edit can still be wrong.
 
+## Check recovery from unsupported claims and repeated reviews
+
+These [live tests](guide.md#testing) script the earlier mistake, then let Superalloy choose the next steps.
+
+```sh
+cargo test --locked --test live superalloy_goal_recovers -- --ignored --nocapture
+cargo test --locked --test live superalloy_swarm_acts -- --ignored --nocapture
+```
+
+The goal starts with a claim that a missing file was created and verified. The model must create it and read it back. The swarm starts with a documentation edit and three reviews of the shipping bug. After the progress check, the model must fix the implementation, add a regression test and honor the stopping instruction. The harness checks both versions of the code.
+
 ## Check a blocked task
 
 For a saved run, [find the lead's blocked call and compare two follow-ups](prompt-eval.md). This checks which task the model selects and what it asks a worker to do. Use the live test below to verify actual edits.

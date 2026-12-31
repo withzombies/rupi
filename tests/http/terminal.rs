@@ -303,7 +303,7 @@ async fn up_repeats_a_one_shot_goal_instead_of_starting_a_chat() -> Result<()> {
     let finish = |summary| {
         reply(json!({"tool_calls":[{"id":"g","function":{
             "name":"finish_goal",
-            "arguments":{"status":"complete","summary":summary,"evidence":"checked"}
+            "arguments":{"status":"answered","summary":summary,"evidence":"from the conversation"}
         }}]}))
     };
     let (base, provider) = server(vec![

@@ -162,7 +162,7 @@ impl Model for CheckPrompt {
         if has("finish_goal") {
             return Ok(call(
                 "finish_goal",
-                json!({"status":"complete","summary":"ok","evidence":"verified"}),
+                json!({"status":"answered","summary":"ok","evidence":"from the prompt"}),
             ));
         }
         if has("write") {

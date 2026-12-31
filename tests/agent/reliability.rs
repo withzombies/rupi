@@ -681,6 +681,189 @@ async fn targeted_edit_does_not_implicitly_read_the_whole_file() -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_unsupported_goal_completion_returns_to_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::Write;
+    a.max_steps = 4;
+    let steps = AtomicUsize::new(0);
+    a.model = respond(move |r| {
+        Ok(match steps.fetch_add(1, SeqCst) {
+            0 => call(
+                "finish_goal",
+                json!({"status":"complete","summary":"Created the file","evidence":"Verified it"}),
+            ),
+            1 => {
+                let Some(Message::Results(results)) = r.messages.last() else {
+                    panic!("expected a chance to verify the claim");
+                };
+                assert!(!results[0].error);
+                call("write", json!({"path":"result","content":"ready"}))
+            }
+            2 => call("read", json!({"path":"result"})),
+            _ => call(
+                "finish_goal",
+                json!({"status":"complete","summary":"Created and checked","evidence":"Read ready from result"}),
+            ),
+        })
+    });
+    let mut session = Session::default();
+    let answer = a
+        .run(
+            &mut session,
+            "Create result and verify its contents",
+            Mode::Goal,
+        )
+        .await?;
+    assert!(answer.contains("Created and checked"), "{answer}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("result"))?, "ready");
+    assert_eq!(session.completion, Some(Completion::Complete));
+    Ok(())
+}
+
+#[tokio::test]
+async fn goals_accept_a_direct_answer_without_claiming_project_verification() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::Read;
+    a.max_steps = 1;
+    a.model = respond(|r| {
+        let finish = r
+            .tools
+            .iter()
+            .find(|tool| tool.name == "finish_goal")
+            .unwrap();
+        assert!(
+            finish.schema["properties"]["status"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("answered"))
+        );
+        Ok(call(
+            "finish_goal",
+            json!({
+                "status":"answered","summary":"Four","evidence":"Two plus two equals four."
+            }),
+        ))
+    });
+    let mut s = Session::default();
+    let answer = a.run(&mut s, "What is two plus two?", Mode::Goal).await?;
+    assert!(
+        answer.contains("Four") && answer.contains("conversation"),
+        "{answer}"
+    );
+    assert_eq!(s.completion, Some(Completion::Complete));
+    Ok(())
+}
+
+#[tokio::test]
+async fn goal_evidence_requires_a_successful_observation_in_the_current_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("existing"), "ready")?;
+    for (first, status, expected) in [
+        (
+            call("read", json!({"path":"existing"})),
+            "complete",
+            Completion::Complete,
+        ),
+        (
+            call("read", json!({"path":"missing"})),
+            "complete",
+            Completion::Blocked,
+        ),
+        (
+            call("read", json!({"path":"missing"})),
+            "answered",
+            Completion::Blocked,
+        ),
+        (
+            call(
+                "update_plan",
+                json!({"plan":[{"step":"verify","status":"completed"}]}),
+            ),
+            "complete",
+            Completion::Blocked,
+        ),
+        (
+            call("write", json!({"path":"existing","content":"ready"})),
+            "complete",
+            Completion::Blocked,
+        ),
+        (
+            call(
+                "finish_goal",
+                json!({"status":"complete","summary":"done","evidence":"verified"}),
+            ),
+            "complete",
+            Completion::Blocked,
+        ),
+    ] {
+        let mut a = agent(&dir);
+        a.access = Access::Write;
+        a.max_steps = 2;
+        let step = AtomicUsize::new(0);
+        let label = format!("{:?} -> {status}", first.calls);
+        a.model = respond(move |_| {
+            if step.fetch_add(1, SeqCst) == 0 {
+                return Ok(first.clone());
+            }
+            Ok(call(
+                "finish_goal",
+                json!({"status":status,"summary":"done","evidence":"verified"}),
+            ))
+        });
+        let mut s = Session::default();
+        let answer = a.run(&mut s, "Verify the file", Mode::Goal).await?;
+        assert_eq!(s.completion, Some(expected), "{label}: {answer}");
+        if expected == Completion::Complete {
+            a.max_steps = 1;
+            let retry = a.run(&mut s, "Verify a different file", Mode::Goal).await?;
+            assert_eq!(s.completion, Some(Completion::Blocked), "{retry}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_goal_accepts_a_workers_check_but_not_just_its_claim() -> Result<()> {
+    for verify in [true, false] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("existing"), "ready")?;
+        let mut a = agent(&dir);
+        a.workers = 1;
+        a.max_steps = 4;
+        a.access = Access::Read;
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                if verify && r.messages.len() == 1 {
+                    return Ok(call("read", json!({"path":"existing"})));
+                }
+                return Ok(say("Verified ready"));
+            }
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"helper","task":"Check existing"}]}),
+                ));
+            }
+            Ok(call(
+                "finish_goal",
+                json!({"status":"complete","summary":"done","evidence":"helper verified ready"}),
+            ))
+        });
+        let mut s = Session::default();
+        let answer = a.run(&mut s, "Check existing", Mode::Goal).await?;
+        let expected = if verify {
+            Completion::Complete
+        } else {
+            Completion::Blocked
+        };
+        assert_eq!(s.completion, Some(expected), "{verify}: {answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unfinished_goal_requires_verification_or_an_explicit_blocker() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut a = agent(&temp);

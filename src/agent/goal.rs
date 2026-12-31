@@ -3,8 +3,15 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Checks {
-    failed: Mutex<HashSet<(String, String)>>,
+    actions: Mutex<Actions>,
     initial_failures: u64,
+}
+
+#[derive(Default)]
+struct Actions {
+    attempted: bool,
+    observed: bool,
+    failed: HashSet<(String, String)>,
 }
 
 impl Checks {
@@ -16,41 +23,60 @@ impl Checks {
     }
 
     pub(super) fn record(&self, who: &str, call: &Call, result: &ToolResult) {
+        // Count actual results across the team. Plans, delegation and reports
+        // alone say nothing about the state of the project.
+        let check = prompt::inspection(call)
+            || matches!(call.name.as_str(), "references" | "web_page" | "shell_log");
+        if !check && !matches!(call.name.as_str(), "write" | "edit") {
+            return;
+        }
+        let mut actions = self.actions.lock().unwrap();
+        actions.attempted = true;
+        actions.observed |= (check && !result.error) || result.changed_file();
+        // Running or failed background checks independently prevent completion.
         if call.name != "bash" || call.is_background_shell() || result.moved_to_background() {
             return;
         }
         let Some(command) = call.args["command"].as_str() else {
             return;
         };
-        let mut failed = self.failed.lock().unwrap();
         if result.error {
-            failed.insert((who.to_owned(), command.to_owned()));
+            actions.failed.insert((who.to_owned(), command.to_owned()));
         } else {
-            failed.retain(|(owner, old)| owner != who || !call.covers_shell_check(old));
+            actions
+                .failed
+                .retain(|(owner, old)| owner != who || !call.covers_shell_check(old));
         }
     }
 }
 
-fn outstanding(board: &Board) -> Option<String> {
+fn outstanding(board: &Board, status: &str) -> Option<String> {
     if board.jobs.running() > 0 {
         return Some("A background shell is still running. Wait with shell_status".into());
     }
     if board.jobs.failure_count() > board.checks.initial_failures {
         return Some("A background shell failed during this goal".into());
     }
-    if !board.checks.failed.lock().unwrap().is_empty() {
-        return Some("A foreground shell check still needs verification. Use supersedes for a different equivalent check".into());
-    }
-    let todos = board.todos.lock().unwrap();
-    todos
+    if let Some(todo) = board
+        .todos
+        .lock()
+        .unwrap()
         .iter()
         .find(|t| t.status != Status::Completed)
-        .map(|t| {
-            format!(
-                "Unfinished checklist item: {}",
-                context::excerpt(&t.step, 320)
-            )
-        })
+    {
+        return Some(format!(
+            "Unfinished checklist item: {}",
+            context::excerpt(&todo.step, 320)
+        ));
+    }
+    let actions = board.checks.actions.lock().unwrap();
+    if !actions.failed.is_empty() {
+        return Some("A foreground shell check still needs verification. Use supersedes for a different equivalent check".into());
+    }
+    if status == "answered" {
+        return actions.attempted.then(|| "Use answered only for questions solved from the conversation alone. Verify the work and cite the result with complete".into());
+    }
+    (!actions.observed).then(|| "No successful check or file change was observed this turn. Do the requested work and verify it, or check that it is already done. For a question requiring only the conversation, use answered".into())
 }
 
 pub(super) fn finish(
@@ -64,13 +90,13 @@ pub(super) fn finish(
     let summary = field(a, "summary")?;
     let evidence = field(a, "evidence")?;
     ensure!(
-        matches!(status, "complete" | "blocked")
+        matches!(status, "complete" | "answered" | "blocked")
             && !summary.trim().is_empty()
             && !evidence.trim().is_empty(),
-        "expected complete or blocked, summary and evidence"
+        "expected complete, answered or blocked, summary and evidence"
     );
-    if status == "complete"
-        && let Some(reason) = outstanding(board)
+    if status != "blocked"
+        && let Some(reason) = outstanding(board, status)
     {
         if remaining <= 1 {
             return Ok(persistent::Finish::Stop(
@@ -85,13 +111,13 @@ pub(super) fn finish(
             ),
         });
     }
-    let completion = if status == "blocked" {
-        Completion::Blocked
-    } else {
-        Completion::Complete
+    let (completion, label) = match status {
+        "blocked" => (Completion::Blocked, "blocked"),
+        "answered" => (Completion::Complete, "Answered from the conversation"),
+        _ => (Completion::Complete, "complete"),
     };
     Ok(persistent::Finish::Stop(
         completion,
-        format!("{status}: {summary}\n{evidence}"),
+        format!("{label}: {summary}\n{evidence}"),
     ))
 }

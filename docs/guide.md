@@ -63,7 +63,11 @@ Rupi instructs agents to stage or commit only when asked for the current task or
 
 The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
 
-Goal and persistent checklists belong to their objective. A same-mode `continue` or `/objective resume` restores its list, even after a separate chat. Starting another objective, revising it or clearing it retires its old list. A goal with open items gets a chance to verify them and update the list. Goal mode also checks for running background shells, background failures during the goal and failed foreground commands in this turn. A successful retry by the same agent clears a foreground failure. A different successful command leaves it unresolved unless it explicitly identifies the check it replaces. If the last step still claims completion with any of these checks outstanding, Rupi reports a blocker and exits 2 in print mode. Inspect the actual evidence. A command can exit successfully even when its output contains errors.
+Goal and persistent checklists belong to their objective. A same-mode `continue` or `/objective resume` restores its list, even after a separate chat. Starting another objective, revising it or clearing it retires its old list.
+
+In Goal mode, `finish_goal` with `complete` requires a successful check or a file change by the lead or a worker **during this turn**. A read can verify that the requested result already exists. A plan, an unsupported worker report or an identical rewrite alone is insufficient. For questions solved entirely from the conversation, the model can use `answered` without inspecting the project. Rupi labels those answers and records them as completed goals.
+
+A goal with open items gets a chance to verify them and update the list. Goal mode also checks for running background shells, background failures during the goal and failed foreground commands in this turn. A successful retry by the same agent clears a foreground failure. A different successful command leaves it unresolved unless it explicitly identifies the check it replaces. If the last step still claims completion with any of these checks outstanding, Rupi reports a blocker and exits 2 in print mode. Inspect the actual evidence. Rupi can check that a tool succeeded, but only you can judge whether the check covered everything you requested.
 
 ### Keep improving a project
 

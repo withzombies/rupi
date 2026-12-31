@@ -88,7 +88,7 @@ impl Model for Fake {
             } else {
                 call(
                     "finish_goal",
-                    json!({"status":"complete","summary":"done","evidence":"verified"}),
+                    json!({"status":"answered","summary":"done","evidence":"verified"}),
                 )
             });
         }

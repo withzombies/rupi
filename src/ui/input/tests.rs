@@ -5,10 +5,12 @@ use crate::ui::*;
 #[tokio::test]
 async fn up_and_reverse_search_recall_goal_as_a_command_and_send_just_its_argument() -> Result<()> {
     let (_root, mut ui, mut model) = testing::project()?;
+    std::fs::write(ui.settings.workspace.root().join("build.log"), "verified")?;
     ui.submit("/goal check the build");
     let request = model.next(&mut ui).await;
     assert_eq!(request.users, ["check the build"]);
-    request.call(
+    request.call("read", serde_json::json!({"path":"build.log"}));
+    model.next(&mut ui).await.call(
         "finish_goal",
         serde_json::json!({
             "status":"complete", "summary":"done", "evidence":"verified"

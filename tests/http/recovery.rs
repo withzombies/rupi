@@ -306,7 +306,8 @@ async fn overflow_never_substitutes_an_automatic_goal_reminder_for_user_steering
         }
     }
     let dir = tempfile::tempdir()?;
-    let finish = json!({"status":"complete","summary":"reported","evidence":"checked"});
+    let finish =
+        json!({"status":"answered","summary":"reported","evidence":"explained the supplied plan"});
     let (base, server) = status_server(vec![
         (200,json!({"choices":[{"message":{"content":"checking"}}]}).to_string()),
         (400,json!({"error":{"code":"context_length_exceeded"}}).to_string()),
