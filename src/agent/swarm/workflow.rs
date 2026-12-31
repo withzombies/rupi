@@ -52,20 +52,37 @@ impl State {
                 j.task.push_str(&format!("\n[Inputs] {} changed. Read the current interfaces. Their authors may still be working.",json!(j.flow.inputs)));
             }
         }
+        // The lead has one correction attempt. Identify missing declarations
+        // across the whole batch, without guessing ownership from task text.
+        let mut missing = String::new();
+        let mut listed = HashSet::new();
+        for file in jobs.iter().flat_map(|j| &j.flow.inputs) {
+            if producers.contains_key(file) || !listed.insert(file) {
+                continue;
+            }
+            if !missing.is_empty() {
+                missing.push_str(", ");
+            }
+            missing.push_str(&json!(file).to_string());
+            if missing.len() > 512 {
+                missing.truncate(missing.floor_char_boundary(512));
+                missing.push_str("… [list truncated]");
+                break;
+            }
+        }
+        ensure!(
+            missing.is_empty(),
+            "No output owner in this batch for {missing}. Add each path to exactly one writer's outputs. Omit inputs only for files already usable as-is. Adding after also waits for reports."
+        );
         let mut seen = HashSet::new();
         while seen.len() < jobs.len() {
             let before = seen.len();
             for job in jobs.iter() {
-                let mut ready = true;
-                for file in &job.flow.inputs {
-                    let author = producers.get(file).with_context(|| {
-                        format!(
-                            "No output owner for {} in this batch. Omit existing inputs.",
-                            file.display()
-                        )
-                    })?;
-                    ready &= seen.contains(author);
-                }
+                let ready = job
+                    .flow
+                    .inputs
+                    .iter()
+                    .all(|file| seen.contains(&producers[file]));
                 if ready && job.flow.after.iter().all(|name| seen.contains(name)) {
                     seen.insert(job.name.clone());
                 }

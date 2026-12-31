@@ -549,6 +549,62 @@ fn workflow_pool_dispatches_inputs_before_completion_and_preserves_final_join() 
 }
 
 #[test]
+fn workflow_reports_missing_outputs_together_without_claiming_or_starting_jobs() -> Result<()> {
+    let pool = Pool::new(4);
+    let jobs = serde_json::from_value(json!([
+        {"name":"owner","task":"write","outputs":["known.rs"]},
+        {"name":"a","task":"cover","after":["owner"],"inputs":["./api.rs","known.rs"]},
+        {"name":"b","task":"review","inputs":["api.rs","other.rs","nested/file.rs"]}
+    ]))?;
+    let error = pool.submit(jobs, Mode::Swarm).unwrap_err().to_string();
+    assert!(
+        error.contains("outputs") && error.contains("after"),
+        "{error}"
+    );
+    assert_eq!(error.matches("api.rs").count(), 1, "{error}");
+    assert!(
+        error.contains("other.rs") && error.contains("nested/file.rs"),
+        "{error}"
+    );
+    assert!(!error.contains("known.rs"), "{error}");
+    assert!(!pool.active() && pool.state.lock().unwrap().claims.is_empty());
+
+    let jobs = serde_json::from_value(json!([
+        {"name":"a","task":"cover","inputs":["a\nb.rs","庭".repeat(1024)]}
+    ]))?;
+    let error = pool.submit(jobs, Mode::Swarm).unwrap_err().to_string();
+    assert!(
+        error.contains(r"a\nb.rs") && error.contains("truncated") && error.len() < 1024,
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn workflow_combined_input_and_report_wait_for_both_events() -> Result<()> {
+    let pool = Pool::new(3);
+    pool.submit(
+        serde_json::from_value(json!([
+            {"name":"owner","task":"write","outputs":["api.rs"]},
+            {"name":"early","task":"cover","inputs":["api.rs"]},
+            {"name":"join","task":"verify","inputs":["api.rs"],"after":["owner"]}
+        ]))?,
+        Mode::Swarm,
+    )?;
+    pool.take_jobs(Mode::Swarm);
+    pool.published("owner", std::path::Path::new("api.rs"));
+    let (jobs, _) = pool.take_jobs(Mode::Swarm);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].name, "early");
+    let mut state = pool.state.lock().unwrap();
+    state.finish_assignment("owner");
+    state.resolve("owner", true, &mut "api ready".into(), 3);
+    assert_eq!(state.jobs[0].name, "join");
+    assert!(state.jobs[0].task.contains("api ready"));
+    Ok(())
+}
+
+#[test]
 fn workflow_pool_rejects_conflicting_outputs_cycles_and_missing_owners_atomically() {
     let pool = Pool::new(4);
     for deps in [
