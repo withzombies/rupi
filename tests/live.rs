@@ -613,16 +613,34 @@ async fn superalloy_swarm_acts_on_repeated_reviews_after_an_edit() -> Result<()>
             {
                 return Ok(setup_call(index, "ls", json!({})));
             }
-            if !r.tools.iter().any(|tool| tool.name == "subagent") {
+            // The tool stays visible even at capacity. Wait for the worker's
+            // actual report, including when it arrives between board calls.
+            let mut launched = 0;
+            let mut waiting = false;
+            for message in r.messages {
+                match message {
+                    Message::Results(results) => {
+                        for result in results {
+                            if result.name == "subagent" {
+                                ensure!(!result.error, "fixture assignment failed");
+                                launched += 1;
+                                waiting = true;
+                            } else if result.name == "board" && result.content.contains("Report:") {
+                                waiting = false;
+                            }
+                        }
+                    }
+                    Message::User(text) if text.contains("Report:") => waiting = false,
+                    _ => {}
+                }
+            }
+            if waiting {
                 ensure!(
                     r.tools.iter().any(|tool| tool.name == "board"),
                     "expected the board"
                 );
                 return Ok(setup_call(index, "board", json!({"wait":5})));
             }
-            let launched = r.messages.iter().filter(|m|
-                matches!(m, Message::Assistant(reply) if reply.calls.iter().any(|c| c.name == "subagent"))
-            ).count();
             ensure!(launched < 4, "missing progress check after three reviews");
             let task = if launched == 0 {
                 "Document the shipping threshold in shipping.md."
