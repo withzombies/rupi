@@ -3,7 +3,7 @@
 use super::*;
 use futures_util::stream::FuturesUnordered;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{OnceLock, Weak};
+use std::sync::Weak;
 
 mod files;
 mod workflow;
@@ -577,13 +577,18 @@ pub(super) struct Pool {
     checkouts: tokio::sync::Mutex<HashMap<String, Workspace>>,
     state: Mutex<State>,
     launch: tokio::sync::Notify,
-    prefill: OnceLock<Prefill>,
     pub owners: Owners,
 }
 
-// Give one real assignment a head start in the opening batch. Peers
-// can use its prefix as soon as the provider begins to generate.
-struct Prefill {
+struct Batch {
+    team: String,
+    report_limit: usize,
+    prefill: Option<Prefill>,
+}
+
+// A later batch can have different shared instructions even in the same
+// project. Only output from this batch's first fresh worker releases it.
+pub(super) struct Prefill {
     first: String,
     until: tokio::time::Instant,
     ready: tokio::sync::watch::Sender<bool>,
@@ -1033,29 +1038,71 @@ impl Pool {
         Some((count, reports.join("\n")))
     }
     // Snapshot names once per batch, before a fast sibling can finish.
-    fn take_jobs(&self, mode: Mode) -> (VecDeque<Job>, Arc<str>) {
+    fn take_jobs(&self, mode: Mode) -> (VecDeque<Job>, String) {
         let mut state = self.state.lock().unwrap();
         let queued = std::mem::take(&mut state.jobs);
         let team = if queued.is_empty() {
-            Arc::default()
+            String::new()
         } else if mode.is_swarm() {
-            Self::roster(&state, Roster::Assignment).into()
+            Self::roster(&state, Roster::Assignment)
         } else {
             let names = queued.iter().map(|j| j.name.as_str()).collect::<Vec<_>>();
-            format!("lead, {}", names.join(", ")).into()
+            format!("lead, {}", names.join(", "))
         };
         (queued, team)
     }
+    fn prefill(
+        &self,
+        agent: &Agent,
+        board: &Board,
+        jobs: &VecDeque<Job>,
+        opening: bool,
+    ) -> Option<Prefill> {
+        if jobs.len() < 2
+            || agent.worker_worktrees
+            || (!opening && !agent.worker_roster_boundary(board))
+        {
+            return None;
+        }
+        // Returning workers already have private histories. Neither count
+        // them towards the threshold nor wait for them to start generating.
+        let (first, count) = {
+            let state = self.state.lock().unwrap();
+            let mut fresh = jobs.iter().filter(|j| {
+                state
+                    .idle
+                    .get(&j.name)
+                    .is_none_or(|(history, _)| history.is_empty())
+            });
+            (fresh.next()?, 1 + fresh.count())
+        };
+        if count < 2 {
+            return None;
+        }
+        let timeout = if !board.project_context.is_empty() {
+            agent.model.worker_project_prefill_timeout(count)
+        } else if first.shared.is_some() && jobs.iter().all(|j| j.shared == first.shared) {
+            agent.model.worker_prefill_timeout(count)
+        } else {
+            return None;
+        };
+        (!timeout.is_zero()).then(|| Prefill {
+            first: first.name.clone(),
+            until: tokio::time::Instant::now() + timeout,
+            ready: tokio::sync::watch::channel(false).0,
+        })
+    }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
-        let mut cold = !agent.worker_worktrees;
+        let mut opening = true;
         loop {
             let (queued, mut team) = self.take_jobs(mode);
-            if cold && let Some(first) = queued.front() {
-                cold = false;
+            if !queued.is_empty() {
                 // Share one observation with the first batch only. Once
                 // workers start, any of them can change the workspace.
-                if mode.is_swarm()
+                if opening
+                    && !agent.worker_worktrees
+                    && mode.is_swarm()
                     && board.project_context.is_empty()
                     && agent.current_access() != Access::Read
                 {
@@ -1066,33 +1113,18 @@ impl Pool {
                     {
                         team = format!(
                             "{team}\nThe project root was empty at launch. For assigned new files, call write directly. Only read a teammate's file for a dependency or requested review."
-                        )
-                        .into();
+                        );
                     }
                 }
-                // The lead can supply a common prefix even in a new project.
-                // Multiple calls can reach the queue before it is drained.
-                let timeout = if queued.len() == 1 {
-                    Duration::ZERO
-                } else if !board.project_context.is_empty() {
-                    agent.model.worker_project_prefill_timeout(queued.len())
-                } else if first.shared.is_some() && queued.iter().all(|j| j.shared == first.shared)
-                {
-                    agent.model.worker_prefill_timeout(queued.len())
-                } else {
-                    Duration::ZERO
-                };
-                if !timeout.is_zero() {
-                    self.prefill.get_or_init(|| Prefill {
-                        first: first.name.clone(),
-                        until: tokio::time::Instant::now() + timeout,
-                        ready: tokio::sync::watch::channel(false).0,
-                    });
+                let batch = Arc::new(Batch {
+                    team,
+                    report_limit: (MAX / queued.len()).saturating_sub(1),
+                    prefill: self.prefill(agent, board, &queued, opening),
+                });
+                opening = false;
+                for job in queued {
+                    running.push(self.worker(agent, board, job, mode, batch.clone()))
                 }
-            }
-            let report_limit = (MAX / queued.len().max(1)).saturating_sub(1);
-            for job in queued {
-                running.push(self.worker(agent, board, job, mode, team.clone(), report_limit))
             }
             tokio::select! {
                 _=self.launch.notified()=>(),
@@ -1119,15 +1151,7 @@ impl Pool {
         Ok(worker)
     }
 
-    async fn worker(
-        &self,
-        agent: &Agent,
-        board: &Board,
-        job: Job,
-        mode: Mode,
-        team: Arc<str>,
-        report_limit: usize,
-    ) {
+    async fn worker(&self, agent: &Agent, board: &Board, job: Job, mode: Mode, batch: Arc<Batch>) {
         let name = job.name;
         let (mut history, cursor) = self
             .state
@@ -1136,6 +1160,8 @@ impl Pool {
             .idle
             .remove(&name)
             .unwrap_or_default();
+        let team = &batch.team;
+        let prefill = batch.prefill.as_ref().filter(|_| history.is_empty());
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         board
             .inbox
@@ -1184,6 +1210,7 @@ impl Pool {
         let mut progress = Progress::default();
         let run = Run {
             progress: Some(&mut progress),
+            prefill,
             owners: Some(&self.owners),
             handoffs: HashSet::new(),
             who: &name,
@@ -1197,7 +1224,7 @@ impl Pool {
             biased;
             _ = cancelled => None,
             result=async {
-                if let Some(prefill) = self.prefill.get() {
+                if let Some(prefill) = prefill {
                     prefill.wait(&name).await;
                 }
                 if agent.worker_worktrees {
@@ -1211,7 +1238,7 @@ impl Pool {
                 }
             } => Some(result),
         };
-        if let Some(prefill) = self.prefill.get() {
+        if let Some(prefill) = prefill {
             // Also release on cancellation, errors or a response without deltas.
             prefill.release(&name);
         }
@@ -1260,7 +1287,7 @@ impl Pool {
             } else {
                 state.reports.push(crate::context::with_marker(
                     &format!("[{name}] {report}"),
-                    report_limit,
+                    batch.report_limit,
                     "\n[report shortened]\n",
                 ));
             }
@@ -1285,6 +1312,7 @@ impl Pool {
 pub(super) struct InferenceEvents<'a> {
     pub board: &'a Board,
     pub agent: &'a Agent,
+    pub prefill: Option<&'a Prefill>,
     pub launching: bool,
 }
 impl Observer for InferenceEvents<'_> {
@@ -1300,7 +1328,7 @@ impl Observer for InferenceEvents<'_> {
     }
 
     fn event(&self, who: &str, event: Event<'_>) {
-        if let Some(prefill) = self.board.pool.prefill.get()
+        if let Some(prefill) = self.prefill
             && match &event {
                 Event::Delta(text) | Event::Thinking(text) => !text.is_empty(),
                 Event::Preparing(p) => p.bytes > 0 || !p.name.is_empty(),

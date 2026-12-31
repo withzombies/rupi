@@ -187,6 +187,7 @@ impl<'a> Reviewer<'a> {
             let events = swarm::InferenceEvents {
                 board,
                 agent,
+                prefill: None,
                 launching: false,
             };
             let request = sdk::infer(

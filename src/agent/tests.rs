@@ -17,6 +17,7 @@ async fn board_recap_is_scoped_bounded_and_does_not_keep_waking_waiters() {
     let mut client = Run {
         who: "client",
         progress: None,
+        prefill: None,
         board: &board,
         owners: None,
         handoffs: HashSet::new(),

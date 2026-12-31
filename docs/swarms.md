@@ -179,7 +179,9 @@ On streaming Superalloy, one worker can start first so the server can [cache the
 | NemoChonk | Project reference | 4 | 4 seconds |
 | NemoChonk | Common batch instructions alone | 8 | 2 seconds |
 
-Later batches, separate worktrees and batches without shared input skip this wait. Rupi uses a real assignment to start the cache and sends no extra model request.
+On NemoChonk with a project reference, each batch of newly ready workers can get this head start, including workers released together by a workflow dependency. New assignments may have different shared instructions and a different roster. Workers resuming an existing conversation start immediately and do not count toward the minimum. Each batch has its own deadline, so one batch can start while another is still waiting.
+
+For Qwen and for NemoChonk with only common batch instructions, the head start applies to the opening batch only. Separate worktrees and batches without shared input skip this wait. Rupi uses a real assignment to start the cache and sends no extra model request.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 

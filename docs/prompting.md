@@ -10,7 +10,7 @@ A request to fix a bug and a request to review it can look similar. File permiss
 4. **Check each assignment.** After eight inspection calls, including Git and shell calls, Rupi can suggest a focused edit, a check of one missing fact or a review answer. Successful delegation restarts the count. A persistent swarm lead can get the same one-time reminder earlier when a worker returns findings. It asks the lead to take or assign any requested change that still lacks an owner.
 5. **Check across assignments.** In a persistent swarm, short reviews can pile up even when each worker makes just a few calls. Once more assignments have finished than the size of the initial batch, Rupi shows the count and asks the lead to act on existing findings if the user requested changes. It checks again when the count doubles. With two initial workers, checks can occur at 3, 6 and 12 completions. Reusing names and overlapping assignments both count.
 
-An observed project change retires the reminder for that assignment and restarts the swarm count. Only assignments launched after the change count. Rupi lets the first verification batch finish quietly and waits for at least three new completions before checking again. Failed writes and identical rewrites do not restart the count. Each reminder appears in one model request and stays out of the saved conversation, including when the worker is reassigned.
+An observed project change retires the reminder for that assignment and restarts the swarm count. Only assignments launched after the change count. Rupi lets the first verification batch finish quietly and waits for at least three new completions before checking again. Failed writes and identical rewrites do not restart the count. Lead reminders apply to one request. Worker reminders remain in the worker's private history across reassignments.
 
 Eight calls is a tuning choice. A shell command can already have changed code, so the reminder is conditional. Read-only tools, a queued turn or the final two steps suppress it. The lead also waits for any pending user decision. Tool permissions and file ownership still apply.
 
@@ -29,6 +29,8 @@ Workers with the same permissions, tools and workspace can reuse the prompt thro
 On Superalloy, Qwen preserves separate user messages for the project and task. NemoChonk combines consecutive user messages. When workers share a project reference, Rupi uses the initial team roster as an assistant message between the common input and each worker’s task on NemoChonk. Only Rupi’s roster goes in that message. Project files, shared instructions and tasks stay in user messages. The [first worker can get a short head start](swarms.md) to let the server save the shared prefix.
 
 A worker keeps its one-time progress check in its private conversation. Later requests, retries and reassignments can reuse the earlier messages. Final reporting instructions still apply to one request, and the lead’s history never receives the worker’s reminder.
+
+When nearby grep matches have overlapping context, Rupi returns each source line once. A colon marks each match and a dash marks surrounding context. This reduces new input to the next request without changing earlier messages.
 
 When a persistent lead asks a question asynchronously, its tool definitions and instructions stay the same. The tool result tells the lead to continue independent work. Rupi rejects a second question until the first answer reaches the lead. A question never grants permission.
 

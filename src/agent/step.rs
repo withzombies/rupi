@@ -53,6 +53,7 @@ impl Step<'_> {
         let events = swarm::InferenceEvents {
             board: run.board,
             agent: self.agent,
+            prefill: run.prefill,
             launching: self.stage.launching(),
         };
         if run.mode.is_swarm() && !run.lead() {

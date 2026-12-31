@@ -11,9 +11,18 @@ enum FirstOutput {
     Stalled,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Launch {
+    Opening,
+    Dependency,
+    FollowUp,
+}
+
 struct StartTimes {
     output: FirstOutput,
     shared: bool,
+    launch: Launch,
+    resumed: OnceLock<tokio::time::Instant>,
     start: OnceLock<tokio::time::Instant>,
     second: OnceLock<tokio::time::Instant>,
     sibling: tokio::sync::Notify,
@@ -30,6 +39,10 @@ impl Observer for StartTimes {
 
 #[async_trait::async_trait]
 impl Model for StartTimes {
+    fn worker_roster_boundary(&self) -> bool {
+        self.launch != Launch::Opening
+    }
+
     fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
         assert_eq!(batch_size, 2);
         Duration::from_secs(2)
@@ -41,9 +54,20 @@ impl Model for StartTimes {
 
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         match r.agent {
-            "lead" if !batch_reports(r.messages).contains("Started") => {
+            "lead" if !batch_reports(r.messages).contains("first") => {
                 if !r.tools.iter().any(|t| t.name == "subagent") {
                     return Ok(call("ls", json!({})));
+                }
+                if self.launch == Launch::FollowUp {
+                    if batch_reports(r.messages).is_empty() {
+                        return Ok(call(
+                            "subagent",
+                            json!({"tasks":[{"name":"owner","task":"inspect"}]}),
+                        ));
+                    }
+                    if !format!("{:?}", r.messages).contains("Report: inspected") {
+                        return Ok(call("board", json!({"wait":1})));
+                    }
                 }
                 let mut args = json!({"tasks":[
                     {"name":"first","task":"check logic"},
@@ -52,7 +76,26 @@ impl Model for StartTimes {
                 if self.shared {
                     args["shared"] = json!("Check both empty and malformed inputs.");
                 }
+                if self.launch == Launch::Dependency {
+                    let tasks = args["tasks"].as_array_mut().unwrap();
+                    for t in tasks.iter_mut() {
+                        t["after"] = json!(["setup"]);
+                    }
+                    tasks.push(json!({"name":"setup","task":"identify the interface"}));
+                } else if self.launch == Launch::FollowUp {
+                    args["tasks"]
+                        .as_array_mut()
+                        .unwrap()
+                        .insert(0, json!({"name":"owner","task":"follow up"}));
+                }
                 return Ok(call("subagent", args));
+            }
+            "owner" => {
+                if format!("{:?}", r.messages).contains("follow up") {
+                    self.resumed.set(tokio::time::Instant::now()).unwrap();
+                    (r.delta)("resumed");
+                }
+                return Ok(say("inspected"));
             }
             "first" => {
                 self.start.set(tokio::time::Instant::now()).unwrap();
@@ -116,6 +159,8 @@ async fn shared_worker_prefill_ends_on_output_failure_or_timeout() -> Result<()>
         let model = Arc::new(StartTimes {
             output,
             shared: matches!(prefix, Shared),
+            launch: Launch::Opening,
+            resumed: OnceLock::new(),
             start: OnceLock::new(),
             second: OnceLock::new(),
             sibling: Default::default(),
@@ -131,6 +176,37 @@ async fn shared_worker_prefill_ends_on_output_failure_or_timeout() -> Result<()>
             .unwrap()
             .duration_since(*model.start.get().unwrap());
         assert_eq!(elapsed, Duration::from_millis(expected_ms), "{mode:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn later_project_prefill_only_waits_for_fresh_peers() -> Result<()> {
+    for launch in [Launch::Dependency, Launch::FollowUp] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("AGENTS.md"), "project rules")?;
+        let mut a = agent(&dir);
+        a.workflow = launch == Launch::Dependency;
+        let model = Arc::new(StartTimes {
+            output: FirstOutput::Text,
+            shared: true,
+            launch,
+            resumed: OnceLock::new(),
+            start: OnceLock::new(),
+            second: OnceLock::new(),
+            sibling: Default::default(),
+            input: OnceLock::new(),
+        });
+        a.model = model.clone();
+        a.run(&mut Session::default(), "check the project", Mode::Swarm)
+            .await?;
+        assert_eq!(
+            *model.second.get().unwrap() - *model.start.get().unwrap(),
+            Duration::from_millis(100)
+        );
+        if launch == Launch::FollowUp {
+            assert_eq!(model.resumed.get(), model.start.get());
+        }
     }
     Ok(())
 }

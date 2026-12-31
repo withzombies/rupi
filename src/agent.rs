@@ -343,6 +343,7 @@ impl Drop for Transcript<'_> {
 
 struct Run<'a> {
     progress: Option<&'a mut swarm::Progress>,
+    prefill: Option<&'a swarm::Prefill>,
     owners: Option<&'a Owners>,
     // Paths the lead read after their writer finished, since the last launch.
     handoffs: HashSet<PathBuf>,
@@ -491,6 +492,7 @@ impl Agent {
         let turn_start = history.len();
         let run = Run {
             progress: None,
+            prefill: None,
             owners: Some(&board.pool.owners),
             handoffs: HashSet::new(),
             mode,
