@@ -135,6 +135,7 @@ struct Counts {
     first_edit: Option<f64>,
     duplicates: usize,
     failed_tools: usize,
+    failed_reads: BTreeMap<String, usize>,
     replies: usize,
     input: u64,
     output: u64,
@@ -164,7 +165,12 @@ impl Counts {
                     }
                 }
             }
-            Event::Result(r) if r.error => self.failed_tools += 1,
+            Event::Result(r) if r.error => {
+                self.failed_tools += 1;
+                if r.name == "read" {
+                    *self.failed_reads.entry(who.into()).or_default() += 1;
+                }
+            }
             Event::Result(r) if r.changed_file() => {
                 self.first_edit.get_or_insert(t);
                 *self.edits.entry(who.into()).or_default() += 1;
@@ -432,6 +438,12 @@ fn workflow_metrics_count_confirmed_edits_and_cross_worker_inspections_only() {
     counters.track("a", &Event::Result(&r), 1.0);
     assert_eq!(counters.first_edit, Some(1.0));
     assert_eq!(counters.edits.get("a"), Some(&1));
+    r.name = "read".into();
+    r.error = true;
+    counters.track("b", &Event::Result(&r), 1.1);
+    assert_eq!(counters.failed_reads.get("b"), Some(&1));
+    assert!(!counters.failed_reads.contains_key("a"));
+    assert_eq!(counters.failed_tools, 2);
 }
 
 #[tokio::test]
