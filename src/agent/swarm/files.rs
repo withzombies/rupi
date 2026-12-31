@@ -71,6 +71,17 @@ impl Pool {
 }
 
 impl State {
+    pub(super) fn idle_editor(&self, name: &str, file: &Path) -> bool {
+        let file = file.strip_prefix(".").unwrap_or(file);
+        self.idle.contains_key(name)
+            && !self.reserved(name)
+            && self
+                .files
+                .editors
+                .iter()
+                .any(|(p, editor)| p == file && editor == name)
+    }
+
     fn known_files(&self) -> impl Iterator<Item = (&Path, &str, &'static str)> {
         // List each file once, preferring a returning editor to a reader.
         let mut seen = HashSet::new();

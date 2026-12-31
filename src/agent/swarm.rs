@@ -871,17 +871,26 @@ impl Pool {
         );
         let renamed = mode.is_swarm() && state.recover_reviewer(&mut jobs)?;
         state.validate_jobs(&mut jobs)?;
-        if jobs.iter().any(|j| !j.flow.empty()) {
+        let routes = if jobs.iter().any(|j| !j.flow.empty()) {
+            // Never substitute a name in a workflow. An independent output
+            // owner may redundantly refer to its own previous edit.
+            let independent = jobs.len() == ready;
             ensure!(
-                jobs.iter().all(|j| j.reuse_for.is_none()),
+                jobs.iter().all(|job| match &job.reuse_for {
+                    None => true,
+                    Some(file) =>
+                        independent && job.flow.uses_files() && state.idle_editor(&job.name, file),
+                }),
                 "Use exact names with workflow dependencies. Omit reuse_for in this batch."
             );
             ensure!(
                 state.waiting.len() + (jobs.len() - ready) <= self.limit,
                 "Too many waiting assignments. Let the current graph advance."
             );
-        }
-        let routes = state.reuse_workers(&mut jobs)?;
+            Vec::new()
+        } else {
+            state.reuse_workers(&mut jobs)?
+        };
         for job in &jobs {
             ensure!(
                 state.remaining.get(&job.name) != Some(&0),

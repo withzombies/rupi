@@ -660,6 +660,70 @@ fn workflow_cancellation_prunes_blocked_descendants_and_refills_available_slots(
 }
 
 #[test]
+fn workflow_output_follow_up_accepts_only_the_exact_idle_editor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let pool = Pool::new(4);
+    for (name, tool) in [("editor", "edit"), ("reader", "read")] {
+        pool.remember_file(
+            name,
+            &ws,
+            &Call {
+                id: "1".into(),
+                name: tool.into(),
+                args: json!({"path":"src/config.rs"}),
+            },
+        );
+        pool.state
+            .lock()
+            .unwrap()
+            .idle
+            .insert(name.into(), (vec![], 0));
+    }
+    pool.remember_file(
+        "reader",
+        &ws,
+        &Call {
+            id: "2".into(),
+            name: "read".into(),
+            args: json!({"path":"notes"}),
+        },
+    );
+    let follow = json!({"name":"editor","task":"test","after":[],
+        "reuse_for":"./src/config.rs","outputs":["tests/config.rs"]});
+    let submit = |tasks| pool.submit(serde_json::from_value(tasks)?, Mode::Swarm);
+    let mut wrong = follow.clone();
+    wrong["name"] = json!("reader");
+    let mut read_only = wrong.clone();
+    read_only["reuse_for"] = json!("notes");
+    let mut unknown = follow.clone();
+    unknown["reuse_for"] = json!("unknown.rs");
+    for tasks in [
+        json!([wrong]),
+        json!([read_only]),
+        json!([unknown]),
+        json!([follow, {"name":"next","task":"test","after":["editor"]}]),
+        json!([follow, {"name":"next","task":"test","inputs":["tests/config.rs"]}]),
+        json!([follow, {"name":"next","task":"test","outputs":["tests/config.rs"]}]),
+    ] {
+        assert!(submit(tasks).is_err());
+        assert!(!pool.active() && pool.state.lock().unwrap().claims.is_empty());
+    }
+    pool.spend("editor", 0);
+    assert!(submit(json!([follow])).is_err());
+    pool.spend("editor", 2);
+    let receipt = submit(json!([follow]))?;
+    assert!(receipt.starts_with("Started editor.") && !receipt.contains("reuse_for"));
+    assert_eq!(pool.remaining("editor", 48), 2);
+    assert!(submit(json!([follow])).is_err());
+    let path = std::path::Path::new("tests/config.rs");
+    pool.check_output("editor", path)?;
+    assert!(pool.check_output("reader", path).is_err());
+    assert!(pool.check_output("lead", path).is_err());
+    Ok(())
+}
+
+#[test]
 fn workflow_follow_up_counts_only_jobs_that_can_start_now() -> Result<()> {
     let pool = Pool::new(2);
     pool.submit(
