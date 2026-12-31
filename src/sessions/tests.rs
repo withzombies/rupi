@@ -732,6 +732,12 @@ fn recorded_requests_intern_repeated_text_and_copy_to_forks() -> Result<()> {
         |r| r.get(0),
     )?;
     assert!(stored < 64 * 1024);
+    let copied: usize = db.query_row(
+        "SELECT count(*) FROM request_metrics WHERE session_id=?",
+        [child.id().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(copied, 100);
     let data: String = db.query_row(
         "SELECT body FROM requests WHERE session_id=? LIMIT 1",
         [child.id().unwrap()],

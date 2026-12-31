@@ -65,3 +65,12 @@ CREATE TABLE IF NOT EXISTS requests (
     response_zlib BLOB,
     PRIMARY KEY(session_id,seq)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS request_metrics (
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    queue_us INTEGER NOT NULL,
+    first_output_us INTEGER,
+    cached_tokens INTEGER,
+    PRIMARY KEY(session_id,seq),
+    FOREIGN KEY(session_id,seq) REFERENCES requests(session_id,seq) ON DELETE CASCADE ON UPDATE CASCADE
+) WITHOUT ROWID;

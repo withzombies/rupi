@@ -20,6 +20,16 @@ pub(super) fn now() -> Result<u64> {
         .try_into()?)
 }
 
+// Optional extension of the v3 journal. Older builds can keep writing it
+// while a release is being evaluated. Read-only exports never migrate it.
+pub(super) fn has_metrics(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='request_metrics')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn connect(dir: &std::path::Path, write: bool) -> Result<Connection> {
     let path = dir.canonicalize()?.join(NAME);
     if write && !path.try_exists()? {
@@ -51,22 +61,22 @@ fn connect(dir: &std::path::Path, write: bool) -> Result<Connection> {
         version <= SCHEMA_VERSION,
         "unsupported session database version {version}"
     );
-    if write && version < SCHEMA_VERSION {
+    if write && (version < SCHEMA_VERSION || !has_metrics(&db)?) {
         // A brand-new directory can have several first writers. Serialize
         // the journal mode transition only, never a model call.
         let init = File::open(dir)?;
         init.lock()?;
         let current: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if current == SCHEMA_VERSION {
+        if current == SCHEMA_VERSION && has_metrics(&db)? {
             return Ok(db);
         }
         ensure!(
-            current < SCHEMA_VERSION,
+            current <= SCHEMA_VERSION,
             "unsupported session database version {current}"
         );
         db.execute_batch("PRAGMA journal_mode=WAL;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if current > 0 {
+        if matches!(current, 1 | 2) {
             // Historic usage cannot be matched reliably by completion order
             // when several agents ran concurrently.
             tx.execute_batch("ALTER TABLE inferences ADD COLUMN request_seq INTEGER")?;
@@ -373,6 +383,11 @@ impl Writer {
              SELECT ?,seq,turn,agent,origin,path,started_ns,body,images_omitted,
               state,status,stream,elapsed_us,truncated,response_zlib FROM requests WHERE session_id=?",
             params![id,self.id])?;
+        tx.execute(
+            "INSERT INTO request_metrics(session_id,seq,queue_us,first_output_us,cached_tokens)
+             SELECT ?,seq,queue_us,first_output_us,cached_tokens FROM request_metrics WHERE session_id=?",
+            params![id, self.id],
+        )?;
         tx.commit()?;
         Ok(Cursor::committed(id, revision))
     }

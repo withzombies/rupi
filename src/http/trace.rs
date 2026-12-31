@@ -21,10 +21,21 @@ pub struct Exchange {
     pub bytes: Vec<u8>,
     pub truncated: bool,
     pub elapsed: Duration,
+    pub metrics: RequestMetrics,
+}
+
+#[derive(Default)]
+pub struct RequestMetrics {
+    /// Time waiting on the local endpoint semaphore, charged once per call.
+    pub queue: Duration,
+    /// Since dispatch, excluding queue time. Buffered JSON has no token timing.
+    pub first_output: Option<Duration>,
+    /// An unreported cache count is distinct from zero hits.
+    pub cached_tokens: Option<u64>,
 }
 
 pub(super) struct Attempt {
-    started: Instant,
+    pub(super) started: Instant,
     done: Option<(u64, Finish)>,
     pub exchange: Exchange,
 }
@@ -49,13 +60,27 @@ impl Attempt {
     pub fn seq(&self) -> Option<u64> {
         self.done.as_ref().map(|(seq, _)| *seq)
     }
+    // Raw body recording and parsed events advance independently. Keep both
+    // on the attempt so cancellation still saves the partial observation.
+    pub fn recorder(&mut self) -> (impl FnMut(&[u8]) + '_, &mut RequestMetrics) {
+        let enabled = self.done.is_some();
+        let Exchange {
+            bytes,
+            truncated,
+            metrics,
+            ..
+        } = &mut self.exchange;
+        let record = move |data: &[u8]| {
+            if enabled {
+                let size = (MAX_CAPTURE_BYTES - bytes.len()).min(data.len());
+                bytes.extend_from_slice(&data[..size]);
+                *truncated |= size < data.len();
+            }
+        };
+        (record, metrics)
+    }
     pub fn chunk(&mut self, data: &[u8]) {
-        if self.done.is_none() {
-            return;
-        }
-        let size = (MAX_CAPTURE_BYTES - self.exchange.bytes.len()).min(data.len());
-        self.exchange.bytes.extend_from_slice(&data[..size]);
-        self.exchange.truncated |= size < data.len();
+        self.recorder().0(data)
     }
 }
 impl Drop for Attempt {

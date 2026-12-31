@@ -113,10 +113,14 @@ impl Journal {
             )?;
             ensure!(!omitted, "Cannot replay a recording with omitted images");
         }
+        let measured = database::has_metrics(&db)?;
         for seq in start..=end {
             let mut frame = frame(&db, &id, seq)?.context("Missing request in replay")?;
             if version >= 3 {
                 frame["usage"] = usage(&db, &id, seq)?.unwrap_or(Value::Null);
+            }
+            if measured {
+                frame["metrics"] = metrics(&db, &id, seq, &frame)?.unwrap_or(Value::Null);
             }
             if let Some(text) = &replacement {
                 let body = &mut frame["request"];
@@ -148,6 +152,27 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+fn metrics(db: &rusqlite::Connection, id: &str, seq: u64, frame: &Value) -> Result<Option<Value>> {
+    let mut statement = db.prepare_cached(
+        "SELECT queue_us,first_output_us,cached_tokens
+         FROM request_metrics WHERE session_id=? AND seq=?",
+    )?;
+    let rate = frame["usage"]["output_tokens"]
+        .as_f64()
+        .zip(frame["elapsed_us"].as_f64().filter(|n| *n > 0.0))
+        .map(|(tokens, us)| tokens * 1e6 / us);
+    Ok(statement
+        .query_row(params![id, seq], |row| {
+            Ok(json!({
+                "queue_us": row.get::<_, u64>(0)?,
+                "first_output_us": row.get::<_, Option<u64>>(1)?,
+                "cached_tokens": row.get::<_, Option<u64>>(2)?,
+                "output_tokens_per_second": rate
+            }))
+        })
+        .optional()?)
 }
 
 fn usage(db: &rusqlite::Connection, id: &str, seq: u64) -> Result<Option<Value>> {

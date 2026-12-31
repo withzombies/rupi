@@ -47,10 +47,11 @@ fn save(log: &Mutex<Progress>, seq: u64, exchange: Exchange) -> Result<()> {
     let mut out = ZlibEncoder::new(vec![], Compression::fast());
     out.write_all(&exchange.bytes)?;
     let compressed = out.finish()?;
-    let progress = log.lock().unwrap();
+    let mut progress = log.lock().unwrap();
     if !progress.closed {
-        let writer = &progress.writer;
-        writer.db.execute(
+        let writer = &mut progress.writer;
+        let tx = writer.db.transaction()?;
+        tx.execute(
             "UPDATE requests SET state=?,status=?,stream=?,elapsed_us=?,truncated=?,response_zlib=?
              WHERE session_id=? AND seq=?",
             params![
@@ -64,6 +65,19 @@ fn save(log: &Mutex<Progress>, seq: u64, exchange: Exchange) -> Result<()> {
                 seq
             ],
         )?;
+        let metrics = exchange.metrics;
+        tx.execute(
+            "INSERT INTO request_metrics(session_id,seq,queue_us,first_output_us,cached_tokens)
+             VALUES(?,?,?,?,?)",
+            params![
+                writer.id,
+                seq,
+                metrics.queue.as_micros() as u64,
+                metrics.first_output.map(|d| d.as_micros() as u64),
+                metrics.cached_tokens,
+            ],
+        )?;
+        tx.commit()?;
     }
     Ok(())
 }

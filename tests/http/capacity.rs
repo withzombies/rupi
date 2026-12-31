@@ -74,7 +74,21 @@ async fn discovered_capacity_is_shared_until_the_last_stream_byte() {
         providers: [("custom".into(), endpoint)].into(),
     };
     let catalog = cfg.discover().await;
-    let endpoint = &catalog.models[0].endpoint;
+    struct Queues(Arc<std::sync::Mutex<Vec<Duration>>>);
+    impl Trace for Queues {
+        fn begin(&self, _: &str, _: &str, _: &str, _: &Value) -> anyhow::Result<(u64, Finish)> {
+            let queues = self.0.clone();
+            Ok((
+                1,
+                Box::new(move |exchange| {
+                    queues.lock().unwrap().push(exchange.metrics.queue);
+                }),
+            ))
+        }
+    }
+    let queues = Arc::new(std::sync::Mutex::new(vec![]));
+    let mut endpoint = catalog.models[0].endpoint.clone();
+    endpoint.trace = Some(Arc::new(Queues(queues.clone())));
     let team = (0..8).map(|i| {
         let model = endpoint.clone().model("local");
         async move {
@@ -94,6 +108,15 @@ async fn discovered_capacity_is_shared_until_the_last_stream_byte() {
         2
     );
     assert!(catalog.models[0].limits().contains("2 parallel"));
+    let observed = queues.lock().unwrap();
+    assert_eq!(observed.len(), 8);
+    assert!(
+        observed
+            .iter()
+            .filter(|d| **d >= Duration::from_millis(50))
+            .count()
+            >= 6
+    );
 }
 
 fn nemo_catalog(slots: usize) -> String {

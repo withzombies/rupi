@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
-pub use trace::{Exchange, Finish, MAX_CAPTURE_BYTES, Trace};
+pub use trace::{Exchange, Finish, MAX_CAPTURE_BYTES, RequestMetrics, Trace};
 
 /// Protocol version used for both live and replayed Messages requests.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -435,6 +435,7 @@ impl HttpModel {
         request: &Request<'_>,
         path: &str,
         body: &Value,
+        queue: Duration,
     ) -> Result<(Response, trace::Attempt)> {
         let ep = &self.endpoint;
         let who = request.agent;
@@ -444,6 +445,9 @@ impl HttpModel {
             }
             let request = ep.client.post(format!("{}/{path}", ep.base)).json(body);
             let mut trace = trace::Attempt::new(ep, who, path, body);
+            if attempt == 0 {
+                trace.exchange.metrics.queue = queue;
+            }
             let res = ep
                 .auth(request)
                 .send()
@@ -657,7 +661,22 @@ impl Output {
             (r.delta)(s)
         }
     }
-    fn push(&mut self, api: Api, v: &Value, r: &Request<'_>) -> Result<()> {
+    fn has_output(&self) -> bool {
+        !self.reply.text.is_empty()
+            || !self.reply.reasoning.is_empty()
+            || self
+                .calls
+                .values()
+                .any(|c| !c.name.is_empty() || !c.args.is_empty())
+    }
+
+    fn push(
+        &mut self,
+        api: Api,
+        v: &Value,
+        r: &Request<'_>,
+        metrics: &mut RequestMetrics,
+    ) -> Result<()> {
         if !v["error"].is_null() {
             bail!("provider: {}", v["error"])
         }
@@ -670,13 +689,21 @@ impl Output {
             self.reply.reasoning_tokens = Some(n);
         }
         let input = match api {
-            Api::OpenAi => usage["prompt_tokens"].as_u64(),
+            Api::OpenAi => {
+                if let Some(n) = usage["prompt_tokens_details"]["cached_tokens"].as_u64() {
+                    metrics.cached_tokens = Some(n);
+                }
+                usage["prompt_tokens"].as_u64()
+            }
             Api::Anthropic => {
                 let usage = if v["type"] == "message_start" {
                     &v["message"]["usage"]
                 } else {
                     usage
                 };
+                if let Some(n) = usage["cache_read_input_tokens"].as_u64() {
+                    metrics.cached_tokens = Some(n);
+                }
                 usage["input_tokens"].as_u64().map(|n| {
                     n.saturating_add(
                         usage["cache_read_input_tokens"]
@@ -871,12 +898,15 @@ impl Model for HttpModel {
             .map_or(ep.max_tokens, |n| n.min(ep.max_tokens));
         // Acquire before serializing large transcripts and hold until the SSE
         // stream ends. Dropping a cancelled request always frees its slot.
-        let _slot = match &ep.capacity {
-            Some((_, slots)) => Some(slots.acquire().await?),
-            None => None,
+        let (_slot, queue) = match &ep.capacity {
+            Some((_, slots)) => {
+                let start = std::time::Instant::now();
+                (Some(slots.acquire().await?), start.elapsed())
+            }
+            None => (None, Duration::ZERO),
         };
         let mut body = self.body(&r, max_tokens);
-        let (mut response, mut trace) = self.send(&r, path, &body).await?;
+        let (mut response, mut trace) = self.send(&r, path, &body, queue).await?;
         // Downgrade each optional hint at most once, and only on an explicit
         // pre-generation rejection. Never change a user's effort setting.
         while matches!(response.status().as_u16(), 400 | 422)
@@ -892,7 +922,7 @@ impl Model for HttpModel {
             trace.exchange.state = "retry";
             drop(trace);
             (r.retry)()?;
-            (response, trace) = self.send(&r, path, &body).await?;
+            (response, trace) = self.send(&r, path, &body, Duration::ZERO).await?;
         }
         if !response.status().is_success() {
             let status = response.status();
@@ -928,12 +958,15 @@ impl HttpModel {
             preview: self.preview.clone(),
             ..Default::default()
         };
-        if trace.exchange.stream {
+        let streaming = trace.exchange.stream;
+        let started = trace.started;
+        let (mut record, metrics) = trace.recorder();
+        if streaming {
             let mut stream = res
                 .bytes_stream()
                 .inspect(|chunk| {
                     if let Ok(data) = chunk {
-                        trace.chunk(data)
+                        record(data)
                     }
                 })
                 .eventsource();
@@ -946,7 +979,12 @@ impl HttpModel {
                 if data.trim().is_empty() {
                     continue;
                 }
-                output.push(ep.api, &serde_json::from_str(&data)?, r)?;
+                let received = metrics.first_output.is_none().then(|| started.elapsed());
+                let result = output.push(ep.api, &serde_json::from_str(&data)?, r, metrics);
+                if received.is_some() && output.has_output() {
+                    metrics.first_output = received;
+                }
+                result?;
                 if ep.api == Api::Anthropic && output.finished {
                     break;
                 }
@@ -954,8 +992,8 @@ impl HttpModel {
             ensure!(output.finished, "incomplete provider stream")
         } else {
             let data = res.bytes().await?;
-            trace.chunk(&data);
-            output.push(ep.api, &serde_json::from_slice(&data)?, r)?
+            record(&data);
+            output.push(ep.api, &serde_json::from_slice(&data)?, r, metrics)?
         }
         output.finish(r.messages.len())
     }

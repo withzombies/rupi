@@ -23,6 +23,7 @@ fn recorded_requests_replay_system_tools_reasoning_and_results_without_running_t
     let response = sse(vec![
         json!({"choices":[{"delta":{"reasoning_content":"use file tools"}}]}),
         json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w","function":{"name":"write","arguments":"{\"path\":\"marker\",\"content\":\"original\"}"}}]},"finish_reason":"tool_calls"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":123,"prompt_tokens_details":{"cached_tokens":96},"completion_tokens":17}}),
     ]) + "data: [DONE]\n\n";
     let (base, fixture) = server(vec![
         json!({"data":[{"id":"mock"}]}).to_string(),
@@ -42,6 +43,17 @@ fn recorded_requests_replay_system_tools_reasoning_and_results_without_running_t
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["request"], sent[1].1);
     assert_eq!(frames[0]["response"], response);
+    let metrics = &frames[0]["metrics"];
+    assert_eq!(metrics["cached_tokens"], 96);
+    assert_eq!(metrics["queue_us"], 0);
+    assert!(
+        metrics["first_output_us"].as_u64().unwrap() <= frames[0]["elapsed_us"].as_u64().unwrap()
+    );
+    assert!(metrics["output_tokens_per_second"].as_f64().unwrap() > 0.0);
+    assert!(frames[1]["metrics"].is_object());
+    assert!(frames[1]["metrics"]["cached_tokens"].is_null());
+    assert!(frames[1]["metrics"]["first_output_us"].is_null());
+    assert!(frames[1]["metrics"]["output_tokens_per_second"].is_null());
     assert_eq!(frames[1]["request"], sent[2].1);
     assert_eq!(
         frames[1]["request"]["messages"][2]["reasoning_content"],
@@ -114,6 +126,9 @@ fn recorded_requests_include_failed_attempts_and_partial_streams() -> anyhow::Re
     assert_eq!(frames[0]["state"], "retry");
     assert_eq!(frames[1]["state"], "failed");
     assert_eq!(frames[1]["response"], partial);
+    assert!(frames[0]["metrics"]["first_output_us"].is_null());
+    assert_eq!(frames[1]["metrics"]["queue_us"], 0);
+    assert!(frames[1]["metrics"]["first_output_us"].is_number());
     Ok(())
 }
 
@@ -231,7 +246,12 @@ fn recorded_requests_replay_anthropic_system_and_protocol_without_credentials() 
             .output()
             .unwrap()
     };
-    let answer = json!({"content":[{"type":"text","text":"done"}]}).to_string();
+    let answer = sse(vec![
+        json!({"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":42,"cache_creation_input_tokens":8}}}),
+        json!({"type":"content_block_delta","delta":{"text":"done"}}),
+        json!({"type":"message_delta","usage":{"output_tokens":3}}),
+        json!({"type":"message_stop"}),
+    ]);
     let (url, original) = server(vec![
         json!({"data":[{"id":"mock"}],"has_more":false}).to_string(),
         answer.clone(),
@@ -264,9 +284,54 @@ fn recorded_requests_replay_anthropic_system_and_protocol_without_credentials() 
     expected["system"] = json!("try this");
     assert_eq!(sent[0].1, expected);
     assert_eq!(frame["candidate"]["response"], answer);
+    assert_eq!(frame["usage"]["input_tokens"], 62);
+    assert_eq!(frame["metrics"]["cached_tokens"], 42);
+    assert!(frame["metrics"]["first_output_us"].is_number());
     let headers = sent[0].0.to_ascii_lowercase();
     assert!(headers.starts_with("post /v1/messages "));
     assert!(headers.contains("anthropic-version: 2023-06-01"));
     assert!(!headers.contains("x-api-key") && !headers.contains("authorization"));
+    Ok(())
+}
+
+#[test]
+fn metadata_is_not_output_and_old_captures_stay_readable() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let logs = dir.path().join("logs");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .arg("--session-dir")
+            .arg(&logs)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let (url, server) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        sse(vec![
+            json!({"choices":[{"delta":{"role":"assistant","content":""}}]}),
+            json!({"choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":0}}}),
+        ]),
+    ]);
+    assert!(!run(&["--base-url", &url, "-p", "inspect"]).status.success());
+    server.join().unwrap();
+    let export = || serde_json::from_slice::<Value>(&run(&["--replay-session", "latest"]).stdout);
+    let frame = export()?;
+    assert_eq!(frame["metrics"]["cached_tokens"], 0);
+    assert!(frame["metrics"]["first_output_us"].is_null());
+    let db = rusqlite::Connection::open(logs.join("sessions.sqlite3"))?;
+    db.execute("DROP TABLE request_metrics", [])?;
+    let old = export()?;
+    assert!(old["metrics"].is_null());
+    assert_eq!(old["request"], frame["request"]);
+    assert!(db.prepare("SELECT * FROM request_metrics").is_err());
+    let (url, fixture) = super::server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        json!({"choices":[{"message":{"content":"done"}}],"usage":{"prompt_tokens_details":{"cached_tokens":33}}}).to_string(),
+    ]);
+    assert!(run(&["--base-url", &url, "-p", "second"]).status.success());
+    fixture.join().unwrap();
+    assert_eq!(export()?["metrics"]["cached_tokens"], 33);
     Ok(())
 }
