@@ -3,7 +3,7 @@
 use super::*;
 use futures_util::stream::FuturesUnordered;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Weak;
+use std::sync::{OnceLock, Weak};
 
 mod files;
 
@@ -538,8 +538,35 @@ pub(super) struct Pool {
     checkouts: tokio::sync::Mutex<HashMap<String, Workspace>>,
     state: Mutex<State>,
     launch: tokio::sync::Notify,
+    prefill: OnceLock<Prefill>,
     pub owners: Owners,
 }
+
+// Give one real assignment a head start in the opening batch. Peers
+// can use its prefix as soon as the provider begins to generate.
+struct Prefill {
+    first: String,
+    until: tokio::time::Instant,
+    ready: tokio::sync::watch::Sender<bool>,
+}
+
+impl Prefill {
+    async fn wait(&self, who: &str) {
+        if who != self.first && !*self.ready.borrow() {
+            let mut ready = self.ready.subscribe();
+            // One shared deadline, including any time spent waiting for an
+            // HTTP permit or for a provider that buffers its first reply.
+            let _ = tokio::time::timeout_at(self.until, ready.wait_for(|&done| done)).await;
+        }
+    }
+
+    fn release(&self, who: &str) {
+        if who == self.first && !*self.ready.borrow() {
+            self.ready.send_replace(true);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     active: BTreeMap<String, Activity>,
@@ -818,8 +845,20 @@ impl Pool {
     }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
+        let mut cold = !agent.worker_worktrees && !board.project_context.is_empty();
         loop {
             let queued = std::mem::take(&mut self.state.lock().unwrap().jobs);
+            if cold && let Some(first) = queued.front() {
+                cold = false;
+                let timeout = agent.model.worker_prefill_timeout(queued.len());
+                if queued.len() > 1 && !timeout.is_zero() {
+                    self.prefill.get_or_init(|| Prefill {
+                        first: first.name.clone(),
+                        until: tokio::time::Instant::now() + timeout,
+                        ready: tokio::sync::watch::channel(false).0,
+                    });
+                }
+            }
             let roster: Arc<[String]> = if mode.is_swarm() {
                 Arc::default()
             } else {
@@ -904,6 +943,9 @@ impl Pool {
             biased;
             _ = cancelled => None,
             result=async {
+                if let Some(prefill) = self.prefill.get() {
+                    prefill.wait(&name).await;
+                }
                 if agent.worker_worktrees {
                     let isolated=self.checkout(agent,&name).await?;
                     let path=isolated.workspace.root().display().to_string();
@@ -915,6 +957,10 @@ impl Pool {
                 }
             } => Some(result),
         };
+        if let Some(prefill) = self.prefill.get() {
+            // Also release on cancellation, errors or a response without deltas.
+            prefill.release(&name);
+        }
         board.inbox.cancellations.lock().unwrap().remove(&name);
         let mut report = match result {
             Some(Ok(text)) if mode.is_swarm() => format!("Report: {text}"),
@@ -1001,6 +1047,16 @@ impl Observer for InferenceEvents<'_> {
     }
 
     fn event(&self, who: &str, event: Event<'_>) {
+        if let Some(prefill) = self.board.pool.prefill.get()
+            && match &event {
+                Event::Delta(text) | Event::Thinking(text) => !text.is_empty(),
+                Event::Preparing(p) => p.bytes > 0 || !p.name.is_empty(),
+                Event::Usage { .. } => true,
+                _ => false,
+            }
+        {
+            prefill.release(who);
+        }
         // Launch is a tool-only exchange. The UI shows actual inspections
         // and assignments, never provisional text from a discarded reply.
         if self.launching && matches!(event, Event::Delta(_)) {

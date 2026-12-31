@@ -1,4 +1,124 @@
 use super::*;
+use std::{sync::OnceLock, time::Duration};
+
+#[derive(Clone, Copy)]
+enum FirstOutput {
+    Text,
+    Thinking,
+    Tool,
+    Failed,
+    Cancelled,
+    Stalled,
+}
+
+struct StartTimes {
+    output: FirstOutput,
+    start: OnceLock<tokio::time::Instant>,
+    second: OnceLock<tokio::time::Instant>,
+    sibling: tokio::sync::Notify,
+    input: OnceLock<SwarmInput>,
+}
+
+impl Observer for StartTimes {
+    fn event(&self, _: &str, event: Event<'_>) {
+        if let Event::Swarm(input) = event {
+            self.input.get_or_init(|| input);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Model for StartTimes {
+    fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
+        assert_eq!(batch_size, 2);
+        Duration::from_secs(2)
+    }
+
+    async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        match r.agent {
+            "lead" if !batch_reports(r.messages).contains("Started") => {
+                if !r.tools.iter().any(|t| t.name == "subagent") {
+                    return Ok(call("ls", json!({})));
+                }
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[
+                        {"name":"first","task":"check logic"},
+                        {"name":"second","task":"check tests"}
+                    ]}),
+                ));
+            }
+            "first" => {
+                self.start.set(tokio::time::Instant::now()).unwrap();
+                // Some providers start by opening an empty reasoning block.
+                (r.thinking)("");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                match self.output {
+                    FirstOutput::Text => (r.delta)("started"),
+                    FirstOutput::Thinking => (r.thinking)("starting"),
+                    FirstOutput::Tool => (r.progress)(ToolProgress {
+                        name: "read",
+                        bytes: 1,
+                        added: 1,
+                    }),
+                    FirstOutput::Failed => anyhow::bail!("provider error"),
+                    FirstOutput::Cancelled => {
+                        self.input.get().unwrap().cancel("first").unwrap();
+                        return std::future::pending().await;
+                    }
+                    FirstOutput::Stalled => (),
+                }
+                // Waiting for this reply to finish before starting the next
+                // worker would deadlock the team.
+                tokio::time::timeout(Duration::from_secs(3), self.sibling.notified()).await?;
+            }
+            "second" => {
+                self.second.set(tokio::time::Instant::now()).unwrap();
+                self.sibling.notify_one();
+            }
+            _ => (),
+        }
+        Ok(say("done"))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_worker_prefill_ends_on_output_failure_or_timeout() -> Result<()> {
+    use FirstOutput::*;
+    for (mode, project, output, expected_ms) in [
+        (Mode::Chat, true, Text, 100),
+        (Mode::Swarm, true, Thinking, 100),
+        (Mode::Swarm, true, Tool, 100),
+        (Mode::Chat, true, Failed, 100),
+        (Mode::Swarm, true, Cancelled, 100),
+        (Mode::Chat, true, Stalled, 2000),
+        (Mode::Swarm, false, Stalled, 0),
+    ] {
+        let dir = tempfile::tempdir()?;
+        if project {
+            std::fs::write(dir.path().join("AGENTS.md"), "project rules")?;
+        }
+        let mut a = agent(&dir);
+        let model = Arc::new(StartTimes {
+            output,
+            start: OnceLock::new(),
+            second: OnceLock::new(),
+            sibling: Default::default(),
+            input: OnceLock::new(),
+        });
+        a.model = model.clone();
+        a.observer = model.clone();
+        a.run(&mut Session::default(), "check the project", mode)
+            .await?;
+        let elapsed = model
+            .second
+            .get()
+            .unwrap()
+            .duration_since(*model.start.get().unwrap());
+        assert_eq!(elapsed, Duration::from_millis(expected_ms), "{mode:?}");
+    }
+    Ok(())
+}
 
 const TEAM_SIZE: usize = 16;
 struct Ring(tokio::sync::Barrier);

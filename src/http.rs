@@ -185,6 +185,18 @@ impl Endpoint {
         let ceiling = self.profile?.worker_ceiling;
         Some(self.max_concurrency()?.saturating_sub(1).clamp(1, ceiling))
     }
+    /// Superalloy can share a prefix once its first prefill finishes. A
+    /// simultaneous cold batch otherwise repeats the same work per stream.
+    pub fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
+        if self.stream
+            && self.profile.is_some()
+            && batch_size.min(self.max_concurrency().unwrap_or(1)) >= 8
+        {
+            Duration::from_secs(2)
+        } else {
+            Duration::ZERO
+        }
+    }
     pub fn api(&self) -> Api {
         self.api
     }
@@ -842,6 +854,9 @@ impl Output {
 impl Model for HttpModel {
     fn suggested_workers(&self) -> Option<usize> {
         self.endpoint.suggested_workers()
+    }
+    fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
+        self.endpoint.worker_prefill_timeout(batch_size)
     }
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let ep = &self.endpoint;

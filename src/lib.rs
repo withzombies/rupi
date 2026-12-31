@@ -174,6 +174,12 @@ pub trait Model: Send + Sync {
     fn suggested_workers(&self) -> Option<usize> {
         None
     }
+    /// Maximum head start for the first worker in a batch with a shared
+    /// project prefix. The other workers start as soon as it streams output.
+    /// Leave this at zero for providers without prompt prefix reuse.
+    fn worker_prefill_timeout(&self, _batch_size: usize) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     async fn complete(&self, request: Request<'_>) -> anyhow::Result<Reply>;
 }
 #[derive(Clone, Debug)]

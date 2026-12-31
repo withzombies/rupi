@@ -79,6 +79,12 @@ impl Model for LiveModel {
     fn suggested_workers(&self) -> Option<usize> {
         self.choice.borrow().endpoint.suggested_workers()
     }
+    fn worker_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
+        self.choice
+            .borrow()
+            .endpoint
+            .worker_prefill_timeout(batch_size)
+    }
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
         let messages = self.messages(&request);
         if request.agent == "lead" {

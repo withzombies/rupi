@@ -230,6 +230,17 @@ async fn nemo_swarm_can_have_31_workers_and_a_lead_in_flight() -> anyhow::Result
         );
         assert_eq!(agent.workers, 31);
         assert!(choice.limits().contains("31 workers by default"));
+        assert_eq!(
+            agent.model.worker_prefill_timeout(31),
+            Duration::from_secs(2)
+        );
+        assert_eq!(agent.model.worker_prefill_timeout(2), Duration::ZERO);
+        let mut buffered = choice.endpoint.clone();
+        buffered.stream = false;
+        assert_eq!(
+            buffered.model(&choice.id).worker_prefill_timeout(31),
+            Duration::ZERO
+        );
         agent.max_steps = 6;
         let result = agent
             .run(
