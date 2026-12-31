@@ -388,3 +388,65 @@ async fn waiting_requires_a_step_for_delegation_and_does_not_block_an_idle_lead(
     }
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn join_retires_long_rosters_only_in_the_final_model_input() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.workers = 6;
+    a.max_steps = 16;
+    struct Poller;
+    #[async_trait::async_trait]
+    impl Model for Poller {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent != "lead" {
+                tokio::time::sleep(std::time::Duration::from_secs(4000)).await;
+                return Ok(say(&format!("verified by {}", r.agent)));
+            }
+            if r.messages.len() == 1 {
+                let tasks = (0..6)
+                    .map(|n| {
+                        json!({
+                            "name":format!("worker-{n}"),
+                            "task":format!("review module {n} {}", "and verify behavior ".repeat(5))
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(call("subagent", json!({"tasks":tasks})));
+            }
+            let active = r.tools.iter().any(|t| t.name == "board");
+            let mut snapshots = 0;
+            for m in r.messages {
+                if let Message::Results(rs) = m {
+                    for result in rs.iter().filter(|t| t.name == "board") {
+                        assert_eq!(result.content.contains("Worker slots available"), active);
+                        snapshots += 1;
+                    }
+                }
+            }
+            if active {
+                return Ok(call("board", json!({"wait":120})));
+            }
+            assert!(snapshots >= 10);
+            let text = format!("{:?}", r.messages);
+            for n in 0..6 {
+                assert!(text.contains(&format!("verified by worker-{n}")));
+                assert!(text.contains(&format!("review module {n}")));
+            }
+            Ok(if r.tools.is_empty() {
+                say("all reports received")
+            } else {
+                call("ls", json!({}))
+            })
+        }
+    }
+    a.model = Arc::new(Poller);
+    let mut session = Session::default();
+    let answer = a
+        .run(&mut session, "review all modules", Mode::Swarm)
+        .await?;
+    assert_eq!(answer, "all reports received");
+    let transcript = format!("{:?}", session.messages);
+    assert!(transcript.matches("Worker slots available").count() >= 10);
+    Ok(())
+}

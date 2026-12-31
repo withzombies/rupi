@@ -14,6 +14,7 @@ pub(super) struct TurnInput {
     task_index: usize,
     project: Option<Header>,
     steering: Vec<usize>,
+    swarm_posts: Vec<usize>,
     reduced: Option<Reduced>,
 }
 
@@ -53,7 +54,7 @@ impl Drop for Projected<'_> {
 struct Reduced {
     messages: Vec<Message>,
     copied: usize,
-    reduced_at: usize,
+    overflow_at: Option<usize>,
 }
 
 impl TurnInput {
@@ -62,6 +63,7 @@ impl TurnInput {
             task_index,
             project: None,
             steering: Vec::new(),
+            swarm_posts: Vec::new(),
             reduced: None,
         }
     }
@@ -115,16 +117,71 @@ impl TurnInput {
             || self
                 .reduced
                 .as_ref()
-                .is_some_and(|r| !persistent || r.reduced_at == history.len())
+                .and_then(|r| r.overflow_at)
+                .is_some_and(|at| !persistent || at == history.len())
         {
             return false;
         }
         self.reduced = Some(Reduced {
             messages: self.reduce(history),
             copied: history.len(),
-            reduced_at: history.len(),
+            overflow_at: Some(history.len()),
         });
         true
+    }
+
+    pub fn swarm_posts(&mut self, history: &mut Vec<Message>, status: &str, posts: &str) {
+        self.swarm_posts.push(history.len());
+        history.push(Message::User(format!("[Swarm posts] {status}\n{posts}")));
+    }
+
+    /// The integration tool set starts a new prefix anyway. Retire only
+    /// generated activity snapshots, once, after every worker has finished.
+    pub fn after_join(&mut self, history: &[Message]) {
+        if self.reduced.is_some() {
+            // Overflow recovery has already remapped the message indexes.
+            return;
+        }
+        let mut lines = Vec::new();
+        for (i, message) in history.iter().enumerate().skip(self.task_index + 1) {
+            match message {
+                Message::User(s) if self.swarm_posts.binary_search(&i).is_ok() => {
+                    if let Some(end) = s.find('\n') {
+                        lines.push((i, None, end));
+                    }
+                }
+                Message::Results(batch) => {
+                    // check_board always puts the roster on its own first
+                    // line. Preserve every byte after it, including recaps.
+                    for (slot, result) in batch.iter().enumerate() {
+                        if result.name == "board"
+                            && !result.error
+                            && let Some(end) = result.content.find('\n')
+                        {
+                            lines.push((i, Some(slot), end));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lines.iter().map(|(_, _, end)| end).sum::<usize>() < 4096 {
+            return;
+        }
+        let mut messages = history.to_vec();
+        for (i, slot, end) in lines {
+            let text = match (&mut messages[i], slot) {
+                (Message::User(s), None) => s,
+                (Message::Results(batch), Some(slot)) => &mut batch[slot].content,
+                _ => unreachable!(),
+            };
+            text.replace_range(..end, "[Swarm posts]");
+        }
+        self.reduced = Some(Reduced {
+            messages,
+            copied: history.len(),
+            overflow_at: None,
+        });
     }
 
     pub fn steer(&mut self, history: &mut Vec<Message>, message: String) {

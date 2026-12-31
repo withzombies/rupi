@@ -100,3 +100,68 @@ fn reduction_preserves_an_outstanding_question_until_its_answer_arrives() {
         "{reduced}"
     );
 }
+
+#[test]
+fn after_join_only_obsolete_generated_rosters_leave_the_lead_request() {
+    let roster = format!(
+        "Worker slots available: 1. Active: [{}]. Idle: [].",
+        "busy ".repeat(470)
+    );
+    let post = "#7 qa: verified\n#8 api: failed\nsecond line";
+    let board = |name: &str, error| ToolResult {
+        id: name.into(),
+        name: name.into(),
+        content: format!("{roster}\n{post}"),
+        error,
+    };
+    let mut history = vec![
+        Message::Results(vec![board("board", false)]),
+        Message::User("task".into()),
+    ];
+    let mut input = TurnInput::new(1);
+    input.steer(
+        &mut history,
+        format!("[Swarm posts] {roster}\nReal user input"),
+    );
+    history.push(Message::Results(vec![
+        board("board", false),
+        board("board", true),
+        board("read", false),
+    ]));
+    input.swarm_posts(&mut history, &roster, post);
+
+    let original = json!(history);
+    assert_eq!(json!(input.messages(&history)), original);
+    input.after_join(&history);
+    let joined = input.messages(&history);
+    assert_eq!(json!(joined[..3]), json!(history[..3]));
+    let Message::Results(results) = &joined[3] else {
+        panic!()
+    };
+    assert_eq!(results[0].id, "board");
+    assert!(!results[0].content.contains("busy"));
+    assert!(results[0].content.ends_with(post));
+    assert_eq!(results[1].content, board("board", true).content);
+    assert!(results[1].error);
+    assert_eq!(results[2].content, board("read", false).content);
+    assert!(
+        matches!(&joined[4],Message::User(text) if text.ends_with(post) && !text.contains("busy"))
+    );
+    assert_eq!(json!(history), original);
+
+    // The projection must stay append-only through later verification.
+    let prefix = json!(joined);
+    history.push(Message::User("final verification".into()));
+    let later = input.messages(&history);
+    assert_eq!(json!(later[..5]), prefix);
+    assert_eq!(json!(later[5]), json!(history[5]));
+}
+
+#[test]
+fn short_rosters_do_not_trigger_a_copy_or_rewrite() {
+    let mut history = vec![Message::User("task".into())];
+    let mut input = TurnInput::new(0);
+    input.swarm_posts(&mut history, "Active: [dev]. Idle: [].", "hello");
+    input.after_join(&history);
+    assert!(std::ptr::eq(input.messages(&history), history.as_slice()));
+}

@@ -187,6 +187,7 @@ impl TurnState<'_> {
                 );
             }
             run.board.join_workers(&*agent.observer).await;
+            self.turn_input.after_join(history);
         }
         if run.mode.is_swarm() {
             // Once only the final report remains there is no step
@@ -209,10 +210,8 @@ impl TurnState<'_> {
                     break;
                 }
                 self.quiet_polls = 0;
-                history.push(Message::User(format!(
-                    "[Swarm posts] {}\n{posts}",
-                    run.board.pool.status(who)
-                )));
+                self.turn_input
+                    .swarm_posts(history, &run.board.pool.status(who), &posts);
                 if !integrating {
                     break;
                 }
