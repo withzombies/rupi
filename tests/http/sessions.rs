@@ -497,11 +497,7 @@ fn resumed_requests_preserve_prefixes_and_reflect_current_permissions_and_rules(
     // Restart the actual CLI against the same journal after every operation.
     // Visit every combination, including a no-op restart and a return to a
     // previous setup. Compare the provider's requests, not the prompt builder.
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    let catalog = json!({"data":[{"id":"fixture"}]}).to_string();
-    let states = [
+    check_restarts(&[
         ("initial", 2, "write"),
         ("initial", 2, "write"),
         ("updated", 2, "write"),
@@ -512,14 +508,60 @@ fn resumed_requests_preserve_prefixes_and_reflect_current_permissions_and_rules(
         ("updated", 2, "read"),
         ("initial", 2, "read"),
         ("initial", 2, "write"),
-    ];
+    ]);
+}
+
+#[test]
+fn seeded_restarts_keep_the_transcript_and_rebuild_only_changed_instructions() {
+    for seed in [7, 23, 73] {
+        random_restarts(seed, 12);
+    }
+}
+
+#[test]
+#[ignore = "starts 256 CLI processes against one SQLite journal"]
+fn sustained_restarts() {
+    random_restarts(20261231, 256);
+}
+
+type Setup = (&'static str, u32, &'static str);
+
+fn random_restarts(seed: u64, turns: usize) {
+    // Use a reproducible sequence of operations, including restoring old
+    // configurations in a different order and restarting without a change.
+    eprintln!("restart seed {seed}");
+    let mut rng = seed;
+    let mut state = ("initial", 2, "write");
+    let mut states = vec![state];
+    while states.len() < turns {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let index = (rng >> 8) as usize;
+        match rng % 5 {
+            0 => state.0 = ["initial", "updated", "unicode 🐈"][index % 3],
+            1 => state.1 = [1, 2, 8, 31][index % 4],
+            2 => state.2 = if state.2 == "write" { "read" } else { "write" },
+            3 => state = states[index % states.len()],
+            _ => (),
+        }
+        states.push(state);
+    }
+    check_restarts(&states)
+}
+
+fn check_restarts(states: &[Setup]) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let catalog = json!({"data":[{"id":"fixture"}]}).to_string();
     let (base, handle) = server(
         states
             .iter()
             .flat_map(|_| [catalog.clone(), reply(json!({"content":"noted"}))])
             .collect(),
     );
-    for (turn, (rule, workers, access)) in states.into_iter().enumerate() {
+    for (turn, (rule, workers, access)) in states.iter().copied().enumerate() {
         std::fs::write(root.join("AGENTS.md"), format!("project-rule-{rule}")).unwrap();
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
         command
@@ -545,7 +587,10 @@ fn resumed_requests_preserve_prefixes_and_reflect_current_permissions_and_rules(
     let mut headers = std::collections::HashMap::new();
     let mut instructions = std::collections::HashMap::new();
     let mut history = vec![];
-    for (turn, (pair, (rule, workers, access))) in requests.chunks_exact(2).zip(states).enumerate()
+    for (turn, (pair, (rule, workers, access))) in requests
+        .chunks_exact(2)
+        .zip(states.iter().copied())
+        .enumerate()
     {
         let request = &pair[1].1;
         let messages = request["messages"].as_array().unwrap();
