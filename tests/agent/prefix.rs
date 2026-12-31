@@ -252,6 +252,21 @@ async fn only_the_opening_batch_gets_a_confirmed_empty_workspace_hint() -> Resul
 
 #[tokio::test]
 async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope() -> Result<()> {
+    check_reassignment(false).await?;
+    check_reassignment(true).await
+}
+
+async fn check_reassignment(roster: bool) -> Result<()> {
+    struct WithRoster(Arc<dyn Model>);
+    #[async_trait::async_trait]
+    impl Model for WithRoster {
+        fn worker_roster_boundary(&self) -> bool {
+            true
+        }
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            self.0.complete(request).await
+        }
+    }
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("AGENTS.md"), "project guidance")?;
     let mut a = agent(&root);
@@ -263,7 +278,14 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
             assert_eq!(history.matches("project guidance").count(), 1);
             assert_eq!(history.matches("initial scope only").count(), 1);
             assert!(r.system.contains("file locations") && r.system.contains("short excerpts"));
-            let wire = json!([prefix(&r), r.messages[0]]);
+            let n = if roster { 3 } else { 1 };
+            let wire = json!([prefix(&r), r.messages[..n]]);
+            if roster {
+                assert!(
+                    matches!(&r.messages[1], Message::Assistant(m) if m.text == "[Team] Active: [dev]. Idle: [].")
+                );
+                assert!(matches!(&r.messages[2], Message::User(s) if s.contains("check first")));
+            }
             if let Some(previous) = first.get() {
                 assert_eq!(previous, &wire);
                 assert!(
@@ -295,6 +317,9 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
             call("board", json!({"wait":1}))
         })
     });
+    if roster {
+        a.model = Arc::new(WithRoster(a.model));
+    }
     assert_eq!(
         a.run(&mut Session::default(), "review", Mode::Swarm)
             .await?,

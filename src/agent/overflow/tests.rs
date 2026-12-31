@@ -167,6 +167,46 @@ fn short_rosters_do_not_trigger_a_copy_or_rewrite() {
 }
 
 #[test]
+fn worker_roster_is_context_not_a_previous_answer_on_overflow() {
+    let shared = format!("{}\nkeep this constraint", "scope ".repeat(100));
+    let mut history = vec![
+        Message::User(shared.clone()),
+        Message::Assistant(Reply {
+            text: "[Team] old".into(),
+            ..Default::default()
+        }),
+        Message::User("first job".into()),
+    ];
+    let mut first = TurnInput::new(2);
+    first.worker_roster = true;
+    {
+        let view = first.attach_project(&mut history, "repo rules", false);
+        let reduced = first.reduce(view.messages);
+        let Message::User(text) = &reduced[0] else {
+            panic!()
+        };
+        assert!(text.contains(&shared) && text.contains("Task: first job"));
+        assert!(text.contains("[Team] old") && !text.contains("Last answer"));
+    }
+    history.push(Message::Assistant(Reply {
+        text: "first report".into(),
+        ..Default::default()
+    }));
+    history.push(Message::User("new job\n[Team] new".into()));
+    let mut next = TurnInput::new(4);
+    next.worker_roster = true;
+    let view = next.attach_project(&mut history, "repo rules", false);
+    let reduced = next.reduce(view.messages);
+    let Message::User(text) = &reduced[0] else {
+        panic!()
+    };
+    assert_eq!(text.matches("repo rules").count(), 1);
+    assert!(!text.contains("[Team] old"));
+    assert!(text.contains("Task: new job\n[Team] new"));
+    assert!(text.contains("Last answer: first report"));
+}
+
+#[test]
 fn separate_project_survives_overflow_without_changing_the_saved_assignment() {
     let mut history = vec![
         Message::User("prior task".into()),

@@ -17,6 +17,9 @@ impl Model for VerboseModel {
     fn separate_worker_context(&self) -> bool {
         self.0.separate_worker_context()
     }
+    fn worker_roster_boundary(&self) -> bool {
+        self.0.worker_roster_boundary()
+    }
     fn worker_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
         self.0.worker_prefill_timeout(batch_size)
     }

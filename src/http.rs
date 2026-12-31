@@ -69,23 +69,29 @@ impl Effort {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Template {
+    Nemo,
+    Qwen,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Profile {
     pub effort: Effort,
     pub max_tokens: u32,
     worker_ceiling: usize,
-    qwen: bool,
+    template: Template,
 }
 
 fn superalloy_profile(id: &str) -> Option<Profile> {
     let id = id.to_ascii_lowercase();
     let model = id.rsplit('/').next()?;
-    let (effort, qwen) = if id.contains("nemochonk") {
-        (Effort::Low, false)
+    let (effort, template) = if id.contains("nemochonk") {
+        (Effort::Low, Template::Nemo)
     } else if model == "qwen4-35b-a3b" || model.starts_with("qwen4-35b-a3b-") {
         // This model can spend more than 8K tokens before its first call.
         // Leave its reasoning policy to the server unless the user selects one.
-        (Effort::Default, true)
+        (Effort::Default, Template::Qwen)
     } else {
         return None;
     };
@@ -93,7 +99,7 @@ fn superalloy_profile(id: &str) -> Option<Profile> {
         effort,
         max_tokens: 32768,
         worker_ceiling: 31,
-        qwen,
+        template,
     })
 }
 
@@ -200,10 +206,13 @@ impl Endpoint {
         let ceiling = self.profile?.worker_ceiling;
         Some(self.max_concurrency()?.saturating_sub(1).clamp(1, ceiling))
     }
+    fn uses_template(&self, template: Template) -> bool {
+        self.api == Api::OpenAi && self.profile.is_some_and(|p| p.template == template)
+    }
     /// Qwen preserves consecutive user message boundaries. Superalloy can
     /// checkpoint the common project input before the unique assignment.
     pub fn separate_worker_context(&self) -> bool {
-        self.api == Api::OpenAi && self.profile.is_some_and(|p| p.qwen)
+        self.uses_template(Template::Qwen)
     }
     /// Superalloy can share a prefix once its first prefill finishes. A
     /// simultaneous cold batch otherwise repeats the same work per stream.
@@ -597,7 +606,7 @@ impl HttpModel {
         if let Some(effort) = effort
             && effort != Effort::Default
         {
-            if open && effort == Effort::None && ep.profile.is_some_and(|p| p.qwen) {
+            if effort == Effort::None && ep.uses_template(Template::Qwen) {
                 // Superalloy's Qwen template rejects "none" as an effort label.
                 body["enable_thinking"] = json!(false);
             } else if open {
@@ -918,6 +927,9 @@ impl Model for HttpModel {
     }
     fn separate_worker_context(&self) -> bool {
         self.endpoint.separate_worker_context()
+    }
+    fn worker_roster_boundary(&self) -> bool {
+        self.endpoint.uses_template(Template::Nemo)
     }
     fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
         self.endpoint.worker_prefill_timeout(batch_size)

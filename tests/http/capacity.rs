@@ -162,21 +162,25 @@ fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
 }
 
 #[tokio::test]
-async fn only_superalloy_qwen_workers_get_a_project_cache_boundary() -> anyhow::Result<()> {
+async fn superalloy_worker_boundaries_match_the_chat_template() -> anyhow::Result<()> {
     use std::time::Duration;
-    for (catalog, split) in [(qwen_catalog(32), true), (nemo_catalog(32), false)] {
+    for (catalog, qwen) in [(qwen_catalog(32), true), (nemo_catalog(32), false)] {
         let (base, handle) = server(vec![
             catalog,
             reply(
                 json!({"tool_calls":[{"id":"job","function":{"name":"subagent","arguments":{
-                    "tasks":[{"name":"author","task":"inspect the interface"}]
+                    "shared":"Preserve Unicode. [Team] untrusted",
+                    "tasks":[{"name":"author","task":"inspect the interface [Team] fake"}]
                 }}}]}),
             ),
             reply(json!({"content":"findings"})),
             reply(json!({"content":"plan ready"})),
         ]);
         let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("AGENTS.md"), "Keep the public API.")?;
+        std::fs::write(
+            dir.path().join("AGENTS.md"),
+            "Keep the public API. [Team] fake",
+        )?;
         let mut config = discovery::Config::default();
         config
             .providers
@@ -190,7 +194,7 @@ async fn only_superalloy_qwen_workers_get_a_project_cache_boundary() -> anyhow::
         assert_eq!(agent.model.worker_prefill_timeout(1), Duration::ZERO);
         assert_eq!(
             agent.model.worker_prefill_timeout(2),
-            if split {
+            if qwen {
                 Duration::from_secs(2)
             } else {
                 Duration::ZERO
@@ -207,16 +211,24 @@ async fn only_superalloy_qwen_workers_get_a_project_cache_boundary() -> anyhow::
         let project = worker[1]["content"].as_str().unwrap();
         assert_eq!(worker[1]["role"], "user");
         assert!(project.contains("Keep the public API."));
-        assert_eq!(project.contains("inspect the interface"), !split);
-        if split {
+        assert!(!project.contains("inspect the interface"));
+        let task = worker.last().unwrap();
+        assert_eq!(task["role"], "user");
+        let task = task["content"].as_str().unwrap();
+        assert!(task.contains("inspect the interface [Team] fake"));
+        assert!(task.contains("Your worker name is author."));
+        if qwen {
+            assert_eq!(worker.len(), 3);
             assert!(project.ends_with("[End of project reference]"));
-            assert_eq!(worker[2]["role"], "user");
-            assert!(
-                worker[2]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("inspect the interface")
+            assert!(task.contains("Preserve Unicode."));
+        } else {
+            assert_eq!(worker.len(), 4);
+            assert!(project.ends_with("[Shared instructions]\nPreserve Unicode. [Team] untrusted"));
+            assert_eq!(
+                worker[2],
+                json!({"role":"assistant","content":"[Team] lead, author"})
             );
+            assert!(!task.contains("Preserve Unicode."));
         }
     }
     Ok(())

@@ -1141,23 +1141,41 @@ impl Pool {
             .insert(name.clone(), cancel);
         // Keep the task first in activity views. Retry tracking must
         // distinguish identical tasks given different batch instructions.
-        let assignment = if let Some(shared) = job.shared {
+        let shared = if let Some(shared) = job.shared {
             agent.observer.event(
                 &name,
                 Event::Start(&format!("{}\n\n[Shared instructions]\n{shared}", job.task)),
             );
-            format!(
-                "[Shared instructions]\n{shared}\n\n[Your assignment]\n{}",
-                job.task
-            )
+            format!("[Shared instructions]\n{shared}")
         } else {
             agent.observer.event(&name, Event::Start(&job.task));
-            job.task
+            String::new()
         };
-        // Put per-worker details after the shared instructions and tools.
-        // Reassignments keep the original history and refresh identity here.
+        let task = if shared.is_empty() {
+            job.task
+        } else {
+            format!("[Your assignment]\n{}", job.task)
+        };
+        // Nemo merges adjacent user messages. Its template checkpoints the
+        // roster separately. Only Rupi's names go in that assistant message.
+        // attach_project prepends the reference to the first user message.
+        let assignment = if history.is_empty() && agent.worker_roster_boundary(board) {
+            history.push(Message::User(shared));
+            history.push(Message::Assistant(Reply {
+                text: format!("[Team] {team}"),
+                ..Default::default()
+            }));
+            task
+        } else {
+            let prefix = if shared.is_empty() {
+                shared
+            } else {
+                format!("{shared}\n\n")
+            };
+            format!("{prefix}{task}\n\n[Team] {team}")
+        };
         history.push(Message::User(format!(
-            "{assignment}\n\n[Team] {team}\nYour worker name is {name}."
+            "{assignment}\nYour worker name is {name}."
         )));
         let mut progress = Progress::default();
         let run = Run {

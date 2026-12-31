@@ -179,6 +179,11 @@ pub trait Model: Send + Sync {
     fn separate_worker_context(&self) -> bool {
         false
     }
+    /// Place the initial team roster between shared worker context and the
+    /// individual assignment when the chat template merges adjacent users.
+    fn worker_roster_boundary(&self) -> bool {
+        false
+    }
     /// Maximum head start for the first worker in a batch with a shared
     /// project prefix. The other workers start as soon as it streams output.
     /// Leave this at zero for providers without prompt prefix reuse.

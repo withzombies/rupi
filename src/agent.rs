@@ -527,6 +527,11 @@ impl Agent {
         }
         result
     }
+    fn worker_roster_boundary(&self, board: &Board) -> bool {
+        !self.worker_worktrees
+            && !board.project_context.is_empty()
+            && self.model.worker_roster_boundary()
+    }
     async fn turn(&self, run: Run<'_>, history: &mut Vec<Message>) -> Result<String> {
         let Some(Message::User(text) | Message::UserImages { text, .. }) = history.last() else {
             bail!("expected a user task at the start of a turn");
@@ -540,7 +545,8 @@ impl Agent {
             &run.board.project_context
         };
         let mut input = overflow::TurnInput::new(history.len() - 1);
-        let separate = !run.lead() && self.model.separate_worker_context();
+        input.worker_roster = !run.lead() && self.worker_roster_boundary(run.board);
+        let separate = !run.lead() && !input.worker_roster && self.model.separate_worker_context();
         let projected = input.attach_project(history, context, separate);
         self.steps(run, projected.messages, &objective, input).await
     }

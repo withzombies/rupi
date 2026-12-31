@@ -348,6 +348,9 @@ impl Model for Dispatch {
     fn separate_worker_context(&self) -> bool {
         self.workers.separate_worker_context()
     }
+    fn worker_roster_boundary(&self) -> bool {
+        self.workers.worker_roster_boundary()
+    }
     fn worker_prefill_timeout(&self, n: usize) -> Duration {
         self.prefill_ms
             .map(Duration::from_millis)
