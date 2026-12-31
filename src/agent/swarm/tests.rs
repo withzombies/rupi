@@ -548,6 +548,40 @@ fn workflow_cancellation_prunes_blocked_descendants_and_refills_available_slots(
 }
 
 #[test]
+fn workflow_follow_up_counts_only_jobs_that_can_start_now() -> Result<()> {
+    let pool = Pool::new(2);
+    pool.submit(
+        serde_json::from_value(json!([
+            {"name":"slow","task":"keep running"}
+        ]))?,
+        Mode::Swarm,
+    )?;
+    pool.take_jobs(Mode::Swarm);
+    let ack = pool.submit(
+        serde_json::from_value(json!([
+            {"name":"api","task":"write","outputs":["api.rs"]},
+            {"name":"tests","task":"cover","inputs":["api.rs"]}
+        ]))?,
+        Mode::Swarm,
+    )?;
+    assert!(
+        ack.contains("Started api.") && ack.contains("Waiting: [tests]"),
+        "{ack}"
+    );
+    assert_eq!(pool.take_jobs(Mode::Swarm).0.len(), 1);
+    assert!(
+        pool.submit(
+            serde_json::from_value(json!([
+                {"name":"extra","task":"overflow"}
+            ]))?,
+            Mode::Swarm
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn workflow_queued_jobs_obey_capacity_even_when_an_input_is_ready() -> Result<()> {
     let pool = Pool::new(2);
     pool.submit(

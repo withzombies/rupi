@@ -80,6 +80,47 @@ async fn workflow_read_only_launch_rejects_hidden_file_claims() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workflow_claim_is_effective_before_the_owners_first_write() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.workflow = true;
+    a.workers = 2;
+    a.access = Access::Write;
+    a.max_steps = 10;
+    a.model = respond(|r| {
+        let h = format!("{:?}", r.messages);
+        match r.agent {
+            "lead" if !h.contains("Started peer") => Ok(call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"peer","task":"check inputs"},
+                    {"name":"owner","task":"add module","outputs":["./module.rs"],"after":["peer"]}
+                ]}),
+            )),
+            "peer" if !r.messages.iter().any(|m| matches!(m, Message::Results(_))) => {
+                Ok(call("write", json!({"path":"module.rs","content":"wrong"})))
+            }
+            "peer" => {
+                assert!(h.contains("owned by owner"), "{h}");
+                Ok(say("checked"))
+            }
+            "owner" if !h.contains("Wrote") => {
+                Ok(call("write", json!({"path":"module.rs","content":"right"})))
+            }
+            "owner" => Ok(say("implemented")),
+            "lead" => Ok(say("done")),
+            _ => panic!(),
+        }
+    });
+    a.run(&mut Session::default(), "build", Mode::Swarm).await?;
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("module.rs"))?,
+        "right"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn workflow_releases_tests_on_write_and_integrates_both_reports() -> Result<()> {
     #[derive(Default)]
     struct ModelPair(tokio::sync::Notify);

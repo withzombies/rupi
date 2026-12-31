@@ -31,6 +31,13 @@ impl Run<'_> {
             return Ok(Claim::Unchanged);
         }
 
+        // A named output can belong to a worker that has not run yet.
+        // Check it before acquiring the lock for in-flight file operations.
+        if self.mode.is_swarm()
+            && let Ok(file) = path.strip_prefix(files.root())
+        {
+            self.board.pool.check_output(self.who, file)?;
+        }
         let mut claims = owners.lock().unwrap();
         let Some(owner) = claims.get(&path) else {
             // Reserve before dispatch so two concurrent first writes cannot win.

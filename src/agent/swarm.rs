@@ -828,8 +828,11 @@ impl Pool {
     }
     pub fn submit(&self, mut jobs: Vec<Job>, mode: Mode) -> Result<String> {
         let mut state = self.state.lock().unwrap();
+        // A queued consumer needs a bounded place in the graph, but reserves
+        // a model stream only when all its prerequisites have arrived.
+        let ready = jobs.iter().filter(|j| j.flow.ready()).count();
         ensure!(
-            jobs.len() <= state.available(self.limit),
+            jobs.len() <= self.limit && ready <= state.available(self.limit),
             "worker limit {}. {} No assignments started. Reduce the batch or wait for a report.",
             self.limit,
             self.slots(&state)
@@ -841,7 +844,7 @@ impl Pool {
                 "Use exact names with workflow dependencies. Omit reuse_for in this batch."
             );
             ensure!(
-                state.waiting.len() + jobs.iter().filter(|j| !j.flow.ready()).count() <= self.limit,
+                state.waiting.len() + (jobs.len() - ready) <= self.limit,
                 "Too many waiting assignments. Let the current graph advance."
             );
         }

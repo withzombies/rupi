@@ -138,6 +138,16 @@ impl State {
 }
 
 impl Pool {
+    pub(in crate::agent) fn check_output(&self, who: &str, file: &std::path::Path) -> Result<()> {
+        if let Some(owner) = self.state.lock().unwrap().claims.get(file) {
+            ensure!(
+                owner == who,
+                "file owned by {owner} in the workflow. Coordinate with the lead."
+            );
+        }
+        Ok(())
+    }
+
     pub(in crate::agent) fn published(&self, who: &str, file: &std::path::Path) {
         let mut state = self.state.lock().unwrap();
         if state.claims.get(file).is_none_or(|n| n != who) {
