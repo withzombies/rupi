@@ -172,7 +172,7 @@ impl Agent {
         } else if self.workers == 1 {
             "For changes, assign the unblocked implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate constraints. Trust existing code over stale docs. For example, one worker fixes the behavior while another adds a failing test. For review-only work or questions, request findings without edits. Put common requirements once in shared."
+            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate constraints. Trust existing code over stale docs. For example, one worker implements missing behavior while another adds a failing test. For review-only work or questions, request findings without edits. Put common requirements once in shared."
         };
         let parallel = if self.file_workflow(access) {
             " Use as many as possible within the user's scope and limits. Avoid duplicate work."
