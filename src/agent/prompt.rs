@@ -293,9 +293,7 @@ impl Agent {
             });
         }
         if has("ask_user_async") {
-            lines.push("Prefer ask_user_async when you can work on unrelated parts while the decision is pending.".into());
-        } else if run.lead() && run.board.decision.pending() && !stage.report() {
-            lines.push("A decision is pending. Continue only independent work. If none remains, wait with sleep.".into());
+            lines.push("Use ask_user_async when independent work remains. Until the answer arrives, do only independent work. Do not ask another question or assume an answer. Use sleep if there is nothing else to do.".into());
         }
         if has("web_search") {
             lines.push(

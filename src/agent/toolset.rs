@@ -198,7 +198,9 @@ impl Run<'_> {
                 &[],
             ));
         }
-        if agent.observer.can_ask() && (!self.lead() || !self.board.decision.pending()) {
+        // Pending questions change the turn state, not the available capabilities.
+        // invoke checks for duplicates, including calls in the same model reply.
+        if agent.observer.can_ask() {
             let question = Tool::new(
                 "ask_user",
                 "Ask a blocking question. Recommend one safe option and briefly explain why in the question. Never use this to grant permission.",

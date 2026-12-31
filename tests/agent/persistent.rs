@@ -578,6 +578,7 @@ async fn async_decision_allows_independent_work_and_wakes_the_lead_once() -> Res
         a.access = Access::Write;
         a.max_steps = 4;
         a.observer = Arc::new(Delayed(timeout));
+        let first = std::sync::OnceLock::new();
         a.model = respond(move |r| {
             let count = r
                 .messages
@@ -586,6 +587,7 @@ async fn async_decision_allows_independent_work_and_wakes_the_lead_once() -> Res
                 .count();
             Ok(match count {
                 0 => {
+                    first.set(prefix::prefix(&r)).unwrap();
                     assert!(r.tools.iter().any(|t| t.name == "ask_user_async"));
                     call(
                         "ask_user_async",
@@ -594,7 +596,7 @@ async fn async_decision_allows_independent_work_and_wakes_the_lead_once() -> Res
                 }
                 1 => {
                     assert_eq!(start.elapsed().as_secs(), 0);
-                    assert!(!r.tools.iter().any(|t| t.name.starts_with("ask_user")));
+                    assert_eq!(first.get().unwrap(), &prefix::prefix(&r));
                     call("write", json!({"path":"independent","content":"ready"}))
                 }
                 2 => {
@@ -628,6 +630,90 @@ async fn async_decision_allows_independent_work_and_wakes_the_lead_once() -> Res
         assert!(d.path().join("independent").exists());
         assert_eq!(start.elapsed().as_secs(), if timeout { 60 } else { 5 });
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_questions_keep_the_work_prefix_but_cannot_open_duplicate_prompts() -> Result<()> {
+    #[derive(Default)]
+    struct Delayed(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl Observer for Delayed {
+        fn can_ask(&self) -> bool {
+            true
+        }
+        async fn ask(&self, _: &str, question: &str, _: &[String]) -> Option<String> {
+            self.0.lock().unwrap().push(question.to_owned());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Some("Local".into())
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    let observer = Arc::new(Delayed::default());
+    a.observer = observer.clone();
+    a.max_steps = 6;
+    let work = std::sync::OnceLock::new();
+    a.model = respond(move |r| {
+        let results = r
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Results(rs) => Some(rs),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if results.len() < 5 {
+            let prefix = prefix::prefix(&r);
+            assert_eq!(work.get_or_init(|| prefix.clone()), &prefix);
+        }
+        let args = |q| json!({"question":q,"options":["Local","Remote"],"recommended":1});
+        let wait = || call("sleep", json!({"duration_ms":120000,"next":"Check answer"}));
+        let answers = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::User(s) if s.starts_with("[Question response]")))
+            .count();
+        Ok(match results.len() {
+            0 => calls([
+                ("ask_user_async", args("First?")),
+                ("ask_user", args("Duplicate?")),
+            ]),
+            1 => {
+                assert!(!results[0][0].error && results[0][1].error);
+                calls([
+                    ("ask_user", args("Retry?")),
+                    ("ask_user_async", args("Retry async?")),
+                ])
+            }
+            2 => {
+                assert!(
+                    results[1]
+                        .iter()
+                        .all(|v| v.error && v.content.contains("already pending"))
+                );
+                assert_eq!(answers, 0);
+                wait()
+            }
+            3 => {
+                assert_eq!(answers, 1);
+                call("ask_user_async", args("Second?"))
+            }
+            4 => {
+                assert!(!results[3][0].error);
+                wait()
+            }
+            5 => {
+                assert_eq!(answers, 2);
+                assert!(r.tools.is_empty());
+                say("done")
+            }
+            _ => unreachable!(),
+        })
+    });
+    a.run(&mut Session::default(), "work", Mode::Persistent)
+        .await?;
+    assert_eq!(*observer.0.lock().unwrap(), ["First?", "Second?"]);
     Ok(())
 }
 
