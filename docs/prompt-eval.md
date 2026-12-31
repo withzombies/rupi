@@ -38,8 +38,95 @@ REQUEST=6
 Use `--session-dir DIR` if Rupi recorded the session outside
 `~/.rupi/sessions`. Interactive runs log by default. For a one-shot run use
 `rupi --log -p 'your task'`. This helper targets Chat Completions captures in
-SQLite schema 2 or 3. Version 2 leaves token counts unknown. Older JSONL
-sessions have no captured HTTP exchanges, even after import.
+SQLite schema 2 or 3. Version 2 lacks a reliable link to the usage table.
+Older JSONL sessions have no captured HTTP exchanges, even after import.
+
+## Profile a session offline
+
+```sh
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --profile > profile.jsonl
+tail -1 profile.jsonl
+```
+
+Each request gets a `metrics` object and a `prefix` comparison with the
+preceding request from that agent. Add `--agent lead` to restrict both the
+rows and totals. The last line contains the session `profile`.
+
+- `prefix.shared_messages` counts identical leading messages, even if the
+  tools changed. Appending messages preserves the earlier history.
+  `changes` identifies the first differing field in each changed component.
+  For example, `tools[18].function.parameters.properties.tasks.maxItems`
+  means a schema limit changed. These are request differences. Tokenization,
+  server eviction and concurrent prefills can also affect cache reuse.
+  Comparisons skip omitted images.
+- `cached_fraction` divides total hits by total input for requests reporting
+  both counts. `cache_samples` shows coverage. When older Chat Completions
+  captures have usage in the response, the helper recovers it locally.
+  Unreported counts and unavailable timings are null.
+- `queue_us` measures the local wait for a model slot. `first_output_us`
+  measures dispatch to the first streamed text, reasoning or tool output.
+  It excludes that queue wait and ignores metadata. Buffered JSON has no
+  first-output timing. `elapsed_us` includes prefill and generation.
+  Each distribution includes sample count, total and nearest-rank p50/p95.
+- `output_tokens_per_second` uses the time from the first request start
+  through the last observed end. `active_output_tokens_per_second` excludes
+  gaps. Concurrent time counts once. `concurrency_us` gives the duration at
+  each positive number of simultaneous HTTP requests. `mean_active_requests`
+  is the time-weighted average during those intervals. Missing end times
+  are excluded from overlap. Check `states` and `output_samples` before
+  comparing partial sessions.
+- `first_change_us` starts at the first request and ends at the first
+  recorded effective file edit. Shell effects and proposed writes do not
+  count. Older operations have no timestamp. `repeated_cross_agent_inspections`
+  counts proposals for the same read, grep, find or ls with identical
+  arguments from another agent in the same turn. A repeat may be warranted
+  after a file changes.
+
+## Benchmark a set of decisions
+
+Pick request numbers from one session and record the expected next action
+for each. This example checks one exact tool call, one tool choice and an
+exact text reply. Replace the numbers and expectations with your own.
+
+```json
+[
+  {"request": 4, "expect": {"tool": "read", "arguments": {"path": "src/lib.rs"}}},
+  {"request": 8, "expect": {"tool": "update_plan"}},
+  {"request": 9, "expect": {"text": "ready"}}
+]
+```
+
+Save this array as `cases.json` and a complete replacement system prompt as
+`candidate.txt`. Preview the pairs offline, then run them on an idle local
+Superalloy instance.
+
+```sh
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --benchmark cases.json \
+  --system candidate.txt --seeds 7 23
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --benchmark cases.json \
+  --system candidate.txt --seeds 7 23 --live > comparison.jsonl
+tail -1 comparison.jsonl
+```
+
+The helper checks every case in one SQLite snapshot before sending anything.
+Each seed receives both prompts, alternating which runs first. Both variants
+use the same history and tools. For a suite of blocked stops you can use
+`--follow-up` instead. If a recorded follow-up is missing, supply `--baseline`
+as well. Each case scores one response. Use the single-request `--next`
+option separately to explore a second step.
+
+A tool expectation requires a single call to the named advertised tool
+with a call ID and a JSON object. Supplied arguments must match exactly,
+ignoring object key order. Omitting arguments tests tool selection only.
+A text expectation requires an exact answer with no tool calls.
+
+The last line reports passes, improvements, regressions and per-variant
+metrics. `paired_delta` measures candidate minus baseline for pairs that
+reported both values. A negative latency delta means the candidate was
+faster. A live run exits 1 after printing the report if any candidate
+missed its expected action. Input or transport errors exit 2. The benchmark
+never executes generated actions. Verify the resulting project separately
+in an end-to-end trial.
 
 ## Compare two follow-ups
 

@@ -14,6 +14,8 @@ For a local model, use a disposable checkout and `rupi --persistent --swarm --ma
 
 For a quick check without a model, run `cargo test --locked --test http both_dialects_resume`. It drives four CLI launches through both OpenAI and Anthropic fixtures. A planning worker tries to write a file, a swarm worker writes a draft under auto, a reviewer requests a revision and a resumed goal reads it back. The test checks each permission change on the wire and the actual files on disk.
 
+The normal HTTP suite also restarts the CLI with three reproducible seeds, varying project rules, worker limits and access. For a longer check, run `cargo test --locked --test http sustained_restarts -- --ignored`. It compares the actual provider requests across 256 launches on one journal.
+
 In a disposable checkout with a known bug, start `rupi --provider superalloy` and try the following turns. Substitute your own task and test command.
 
 ```text
@@ -63,7 +65,7 @@ Use a project and prompt that go together. This example assumes an existing C++ 
 
 To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt unchanged. To isolate the cost of reasoning on a supported model, repeat with `--effort none`. Inspect correctness as well as elapsed time. A passing example project doesn't establish compatibility with all of nginx.
 
-To test a prompt revision at a specific decision, [replay the recorded request](guide.md#replaying-model-requests) from the same checkout with `--session-dir "$run/logs"`. This preserves the original observations and tool results. The [prompt evaluation walkthrough](prompt-eval.md) shows how to find one decision and compare prompts on Superalloy. Run the complete task again to measure whether the change improves the final outcome.
+To test a prompt revision at a specific decision, [replay the recorded request](guide.md#replaying-model-requests) from the same checkout with `--session-dir "$run/logs"`. This preserves the original observations and tool results. [Profile the saved session](prompt-eval.md#profile-a-session-offline) to locate changes to the prompt prefix and measure worker overlap. Then [benchmark selected decisions](prompt-eval.md#benchmark-a-set-of-decisions) against the same seeds on Superalloy. Run the complete task again to measure whether the change improves the final outcome.
 
 For a comparison across CLIs, see the [paired local trials](harness-evaluation.md). They include the fixture checks and cache observations for each run.
 

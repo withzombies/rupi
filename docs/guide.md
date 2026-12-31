@@ -382,6 +382,8 @@ rupi --replay-session latest --replay-request 2 > request.json
 
 These inspection commands work offline. Each line of `trace.jsonl` describes one inference attempt in dispatch order, including retries, workers and reviews. The `request` object contains the actual model ID, system prompt, tool schemas, message history, tool results and generation settings sent on that step. It reflects any context reduction and any prior reasoning sent to the model. The `response` string contains the captured JSON or server-sent events. Selecting just one request exports its JSON body.
 
+On newer captures, `metrics` includes local slot wait (`queue_us`), time to the first streamed output (`first_output_us`), provider-reported `cached_tokens` and output tokens per second over the HTTP attempt. Unavailable measurements are null. The optional SQLite table `request_metrics` joins `requests` on `(session_id, seq)`. Older builds can continue writing the same database. [Profile a saved run](prompt-eval.md#profile-a-session-offline) to inspect cache misses and concurrent throughput without sending any requests.
+
 To test a change, save the **entire replacement system prompt** in `candidate.txt`. This example holds every other input fixed and sends only request 2 to a local inference server.
 
 ```sh
