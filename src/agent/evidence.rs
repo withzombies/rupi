@@ -75,6 +75,32 @@ impl Evidence {
     }
 }
 
+const MIN_REFERENCE: usize = 512;
+
+// A project excerpt can stop in the middle of a line. Only omit whole
+// lines after confirming that the entire visible excerpt still matches.
+fn continuation(project: &str, path: &str, text: &str) -> Option<String> {
+    if project.len() < MIN_REFERENCE {
+        return None;
+    }
+    let file = std::path::Path::new(path).file_name()?.to_str()?;
+    let (before, _) = project.rsplit_once(&Workspace::excerpt_marker(file))?;
+    let head = &text[..text.ceil_char_boundary(MIN_REFERENCE)];
+    let excerpt = &before[before.find(head)?..];
+    if !text.starts_with(excerpt) {
+        return None;
+    }
+    let start = excerpt.rfind('\n')? + 1;
+    if start < MIN_REFERENCE {
+        return None;
+    }
+    let line = text[..start].lines().count() + 1;
+    Some(format!(
+        "[Read matched the project reference up to this point. Continuing from line {line}]\n{}",
+        &text[start..]
+    ))
+}
+
 #[derive(Default)]
 struct Visible<'a> {
     project: &'a str,
@@ -84,7 +110,7 @@ struct Visible<'a> {
 }
 
 impl<'a> Visible<'a> {
-    fn observe(&mut self, call: &'a Call, result: &'a ToolResult) -> Option<&'static str> {
+    fn observe(&mut self, call: &'a Call, result: &'a ToolResult) -> Option<String> {
         if result.id != call.id || result.name != call.name {
             return None;
         }
@@ -92,7 +118,7 @@ impl<'a> Visible<'a> {
         let text = result.content.as_str();
         let complete = || {
             !result.error
-                && text.len() >= 512
+                && text.len() >= MIN_REFERENCE
                 && !text.contains("[continue with ")
                 && !text.contains("[result_page ")
                 && !text.ends_with("[truncated at 50 KiB]")
@@ -109,17 +135,26 @@ impl<'a> Visible<'a> {
             }
             "read" if complete() && call.args.as_object()?.len() == 1 => {
                 let path = path?;
-                match self.files.get(path) {
-                    Some(Some((source, prior))) if *prior == text => Some(*source),
+                let source = match self.files.get(path) {
+                    Some(Some((source, prior))) if *prior == text => *source,
                     None if self.project.contains(text) => {
                         self.files.insert(path, Some(("project reference", text)));
-                        Some("project reference")
+                        "project reference"
                     }
-                    _ => {
+                    prior => {
+                        let replacement = if prior.is_none() {
+                            continuation(self.project, path, text)
+                        } else {
+                            None
+                        };
                         self.files.insert(path, Some(("read", text)));
-                        None
+                        return replacement;
                     }
-                }
+                };
+                Some(format!(
+                    "Read back successfully. Lines match the earlier {source} ({} bytes of line content).",
+                    text.len()
+                ))
             }
             "read" | "write" | "edit" => {
                 self.files.insert(path?, None);
@@ -132,7 +167,13 @@ impl<'a> Visible<'a> {
                     return None;
                 }
                 let prior = self.searches.insert(key, text)?;
-                (prior == text).then_some("result for the same arguments")
+                (prior == text).then(|| {
+                    format!(
+                        "Fresh {} matches the earlier result for the same arguments ({} bytes).",
+                        call.name,
+                        text.len()
+                    )
+                })
             }
             _ => None,
         }
@@ -155,25 +196,14 @@ pub(super) fn worker_view(history: &[Message], project: &str) -> Option<Vec<Mess
             continue;
         };
         for (slot, (call, result)) in reply.calls.iter().zip(results).enumerate() {
-            let Some(source) = visible.observe(call, result) else {
+            let Some(replacement) = visible.observe(call, result) else {
                 continue;
             };
             let messages = view.get_or_insert_with(|| history.to_vec());
             let Message::Results(batch) = &mut messages[index + 1] else {
                 unreachable!()
             };
-            batch[slot].content = if call.name == "read" {
-                format!(
-                    "Read back successfully. Lines match the earlier {source} ({} bytes of line content).",
-                    result.content.len()
-                )
-            } else {
-                format!(
-                    "Fresh {} matches the earlier {source} ({} bytes).",
-                    call.name,
-                    result.content.len()
-                )
-            };
+            batch[slot].content = replacement;
         }
     }
     view

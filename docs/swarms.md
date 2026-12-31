@@ -151,7 +151,7 @@ The footer sums output tokens across the team and divides by elapsed turn time, 
 | Team board and task list | Fresh home directory per shell with `--sandbox` |
 | Model endpoint, inference slots and enabled web search | A worker's individual tool results until it reports or posts |
 
-Workers still perform every permitted inspection against the current workspace. For results of at least 512 bytes, the model can receive a short confirmation when a fresh line read matches a visible write, read or project reference, or when the same `ls`, `find` or `grep` returns identical output. The full result stays in the worker's history and observer events. Explicit paging, errors and partial results stay visible. Use `read` with `byte_offset: 0` for exact bytes, including line endings.
+Workers still perform every permitted inspection against the current workspace. For results of at least 512 bytes, the model can receive a short confirmation when a fresh line read matches a visible write, read or project reference, or when the same `ls`, `find` or `grep` returns identical output. If the first read matches an entire visible project excerpt, the model gets the remaining text starting at the first line that was cut or omitted. The full result stays in the worker's history and observer events. Explicit paging, errors and partial results stay visible. Use `read` with `byte_offset: 0` for exact bytes, including line endings.
 
 The first successful `write` or `edit` reserves a file for its author until the team is idle. A worker that read an older version cannot blindly replace a sibling's work.
 

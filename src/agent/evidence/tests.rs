@@ -88,3 +88,43 @@ fn a_change_back_to_visible_project_text_is_still_a_change() {
         assert!(worker_view(&history, &project).is_none());
     }
 }
+
+#[test]
+fn a_project_excerpt_can_only_replace_exact_complete_visible_lines() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let opening = "A heading with 🦀 and some text.\n".repeat(50);
+    let last = format!(
+        "Start the final paragraph {}\nDo not lose this ending.",
+        "京".repeat(900)
+    );
+    let whole = format!("{opening}{last}");
+    std::fs::write(dir.path().join("README.md"), &whole)?;
+    let project = ws.project_context().0;
+    assert!(project.contains(&opening) && project.contains("Excerpt ends here"));
+    let pair = |text: &str| exchange("read", json!({"path":"./README.md"}), text);
+    let mut history = vec![Message::User(project.clone())];
+    history.extend(pair(&whole));
+    let view = worker_view(&history, &project).expect("omit the repeated lines");
+    let Message::Results(batch) = &view[2] else {
+        panic!()
+    };
+    let continued = &batch[0].content;
+    assert!(continued.contains("project reference") && continued.contains("line 51"));
+    assert_eq!(continued.split_once('\n').unwrap().1, last);
+    assert!(matches!(&history[2], Message::Results(r) if r[0].content == whole));
+    assert!(worker_view(&history[1..], &project).is_none());
+
+    history.extend(pair(&whole));
+    history.extend(pair(&whole.replace("ending.", "new ending.")));
+    let extended = worker_view(&history, &project).unwrap();
+    assert_eq!(json!(view), json!(extended[..3]));
+    assert!(matches!(&extended[4], Message::Results(r) if r[0].content.contains("earlier read")));
+    assert!(matches!(&extended[6], Message::Results(r) if r[0].content.contains(&opening)));
+
+    // Even a small difference in the visible excerpt must show in full.
+    let mut changed = vec![Message::User(project.clone())];
+    changed.extend(pair(&whole.replace("final paragraph", "changed paragraph")));
+    assert!(worker_view(&changed, &project).is_none());
+    Ok(())
+}

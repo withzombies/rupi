@@ -461,6 +461,9 @@ impl Workspace {
         }
         (sections.join("\n\n"), inventory.join("\n"))
     }
+    pub(crate) fn excerpt_marker(name: &str) -> String {
+        format!("\n[Excerpt ends here. Read {name} for the rest.]")
+    }
     fn include_document(
         &self,
         name: &str,
@@ -507,7 +510,7 @@ impl Workspace {
                 info.push_str(" · scan capped at 256 KiB");
             }
             if !content.is_empty() {
-                content.push_str(&format!("\n[Excerpt ends here. Read {name} for the rest.]"));
+                content.push_str(&Self::excerpt_marker(name));
             }
         }
         if !content.is_empty() {
