@@ -246,6 +246,8 @@ Jobs use the current host or sandbox settings and any configured Bash deadline. 
 | m, r, x | Message a swarm member, retry an active model request in Agents or stop a shell in Jobs. Retry and stop require confirmation. |
 | `/help`, `/quit` | See all shortcuts or exit. |
 
+Use **Alt-R** or `/answer` to read the last completed answer from the beginning, even after resuming a session. The answer stays in place while other work continues. Use **↑/↓** to scroll, **PgUp/PgDn** to page through wrapped text, **Home/End** to jump, **c** to copy the whole answer and **Esc** to return to your draft or previous view.
+
 Output uses normal terminal selection. **Ctrl-C** copies an editor selection. With nothing selected it cancels a run or clears a draft. **Ctrl-V** pastes from the local clipboard. Cmd-C and Cmd-V work through the terminal or when forwarded to rupi. Large pastes fold into a marker and expand at submission.
 
 On a phone, use `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.

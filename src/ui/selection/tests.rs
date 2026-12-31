@@ -2,6 +2,112 @@ use super::*;
 use crate::ui::testing::{copied, key, render, ui};
 
 #[test]
+fn reading_the_previous_answer_keeps_a_pending_approval_and_its_return_position() {
+    let mut u = ui();
+    u.submit("/answer");
+    assert!(u.panel == Panel::None && u.hint.contains("No answer"));
+    u.last_answer = "Opening\n".to_owned() + &"body\n".repeat(50) + "Evidence";
+    key(&mut u, K::Char('r'), Mod::ALT);
+    assert!(render(&mut u, 40, 9).contains("Opening"));
+    key(&mut u, K::End, Mod::NONE);
+    assert!(render(&mut u, 40, 9).contains("Evidence"));
+    let mut approval = testing::approval(&mut u, "lead", "Run checks?");
+    assert!(u.approving());
+    key(&mut u, K::F(2), Mod::NONE);
+    key(&mut u, K::Char('r'), Mod::ALT);
+    assert!(u.panel == Panel::None && u.hint.contains("question"));
+    assert!(approval.try_recv().is_err());
+    key(&mut u, K::F(2), Mod::NONE);
+    key(&mut u, K::Esc, Mod::NONE);
+    assert!(!approval.try_recv().unwrap());
+    assert!(render(&mut u, 40, 9).contains("Evidence"));
+    key(&mut u, K::Char('r'), Mod::ALT);
+    assert!(u.panel == Panel::None);
+}
+
+#[test]
+fn last_answer_reader_starts_at_the_top_and_pages_across_a_single_long_line() {
+    let mut u = ui();
+    u.note("unrelated tool output", MUTED);
+    let answer = format!(
+        "BEGIN {} END-雪",
+        (0..90)
+            .map(|n| format!("[{n:02}] evidence "))
+            .collect::<String>()
+    );
+    u.last_answer = answer.clone();
+    u.submit("/answer");
+    let mut screen = render(&mut u, 32, 8);
+    assert!(
+        screen.contains("Last answer") && screen.contains("BEGIN"),
+        "{screen}"
+    );
+    assert!(!screen.contains("unrelated") && !screen.contains("END-雪"));
+    // A subsequent completion should not move or replace the open answer.
+    u.last_answer = "new result".into();
+    for _ in 0..40 {
+        if screen.contains("END-雪") {
+            break;
+        }
+        key(&mut u, K::PageDown, Mod::NONE);
+        screen.push_str(&render(&mut u, 32, 8));
+    }
+    for n in 0..90 {
+        assert!(screen.contains(&format!("[{n:02}]")), "skipped result {n}");
+    }
+    assert!(screen.contains("END-雪"));
+    key(&mut u, K::Home, Mod::NONE);
+    assert!(render(&mut u, 78, 12).contains("BEGIN"));
+    key(&mut u, K::End, Mod::NONE);
+    assert!(render(&mut u, 78, 12).contains("END-雪"));
+    key(&mut u, K::Char('c'), Mod::NONE);
+    assert_eq!(copied(&mut u), answer);
+    key(&mut u, K::Esc, Mod::NONE);
+    assert!(u.panel == Panel::None);
+}
+
+#[tokio::test]
+async fn long_persistent_finish_is_readable_in_activity_and_after_resume() -> Result<()> {
+    let (_root, mut u, mut model) = testing::project()?;
+    let evidence = (0..180)
+        .map(|n| format!("check-{n:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    u.submit("/persistent check and stop after verification");
+    model.next(&mut u).await.call("finish_persistent", serde_json::json!({
+        "status":"user_limit", "limit":"stop after verification", "summary":"All done", "evidence":evidence
+    }));
+    let answer = format!("All done\nUser limit reached: stop after verification\n{evidence}");
+    model.finish(&mut u, &answer).await;
+    let shown = testing::shown(&u);
+    assert_eq!(shown.matches("check-060").count(), 1);
+    u.open(Panel::Agents);
+    let lead = u.agent_lines().unwrap().join("\n");
+    assert!(
+        lead.contains("check-060") && !lead.contains("lines omitted"),
+        "{lead}"
+    );
+    assert!(shown.contains("/answer"));
+    u.edit = editor("unsent draft");
+    key(&mut u, K::Char('r'), Mod::ALT);
+    assert!(render(&mut u, 38, 10).contains("All done"));
+    key(&mut u, K::Char('q'), Mod::NONE);
+    assert!(u.panel == Panel::Agents);
+    assert_eq!(u.edit.lines(), ["unsent draft"]);
+    let saved = u.journal.as_ref().unwrap().load("latest")?;
+    u.pending.clear();
+    u.restore(saved, "");
+    assert!(testing::shown(&u).contains("/answer"));
+    u.submit("/answer");
+    assert!(render(&mut u, 40, 9).contains("All done"));
+    key(&mut u, K::End, Mod::NONE);
+    assert!(render(&mut u, 40, 9).contains("check-179"));
+    key(&mut u, K::Char('x'), Mod::CONTROL);
+    assert_eq!(copied(&mut u), answer);
+    Ok(())
+}
+
+#[test]
 fn copy_mode_freezes_logical_lines_and_supports_unicode_ranges() {
     let mut u = ui();
     u.scrollback.push(&[

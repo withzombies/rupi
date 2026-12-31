@@ -233,6 +233,10 @@ impl Ui {
             self.toggle_activity();
             return true;
         }
+        if alt && key.code == K::Char('r') {
+            self.read_answer();
+            return true;
+        }
         let toggle = match key.code {
             K::F(1) => Some(Panel::Help),
             K::Char('a') if alt => Some(Panel::Agents),

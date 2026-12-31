@@ -105,6 +105,7 @@ impl Ui {
             _ if !arg.is_empty() => return false,
             "/stop" if self.busy() => self.cancel(),
             _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
+            "/answer" => self.read_answer(),
             "/select" => self.select_output(),
             "/activity" => self.toggle_activity(),
             "/jobs" => self.open(Panel::Jobs),

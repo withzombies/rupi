@@ -109,6 +109,13 @@ impl Ui {
                 self.note(t.response(), MUTED);
             }
         }
+        if saved
+            .turns
+            .last()
+            .is_some_and(|t| t.answer.is_some() && (t.mode.is_persistent() || t.mode == Mode::Goal))
+        {
+            self.note(selection::ANSWER_HINT, MUTED);
+        }
         if omitted > 0 {
             self.note(
                 format!("  {omitted} image(s) omitted · reattach if needed"),

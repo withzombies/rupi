@@ -38,6 +38,10 @@ impl Member {
         self.shell = None;
         self.phase = Phase::Working;
         let action = self.action.take();
+        if turn::supplies_answer(result) {
+            // finish_turn adds the unabridged report once it is accepted.
+            return None;
+        }
         let color = if result.error { Color::LightRed } else { MUTED };
         self.transcript.extend(
             activity::excerpt(&result.content)

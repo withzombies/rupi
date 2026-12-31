@@ -3,6 +3,10 @@
 use super::*;
 use tokio::sync::watch;
 
+pub(super) fn supplies_answer(result: &ToolResult) -> bool {
+    !result.error && matches!(result.name.as_str(), "finish_goal" | "finish_persistent")
+}
+
 /// One owner for everything that can affect a running agent. Taking it
 /// closes the update stream, including any buffered completion messages.
 pub(super) struct Running {
@@ -116,8 +120,7 @@ impl Ui {
         // regular step-limit report has already streamed to the transcript.
         let finish_tool = matches!(
             session.messages.iter().rev().nth(1),
-            Some(Message::Results(rs)) if matches!(rs.as_slice(), [r]
-                if !r.error && matches!(r.name.as_str(), "finish_goal" | "finish_persistent"))
+            Some(Message::Results(rs)) if matches!(rs.as_slice(), [r] if supplies_answer(r))
         );
         self.session = session;
         self.recount();
@@ -138,7 +141,17 @@ impl Ui {
             End::Stopped
         });
         match result {
-            Ok(s) if finish_tool => self.note(s, MINT),
+            Ok(_) if finish_tool => {
+                // Use the complete answer for both views. Tool results may be
+                // shortened before they even reach the activity panel.
+                let lead = self.members.entry("lead".into()).or_default();
+                for text in self.last_answer.lines() {
+                    let line = Line::from(text.to_owned()).fg(MINT);
+                    lead.transcript.push(line.clone());
+                    self.pending.push(line);
+                }
+                self.note(selection::ANSWER_HINT, MUTED);
+            }
             Err(e) => {
                 self.last_error = clean(&format!("{e:#}"));
                 self.note(format!("  ! {e:#}"), Color::LightRed);

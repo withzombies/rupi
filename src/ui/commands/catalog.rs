@@ -65,6 +65,7 @@ const SHORTCUTS: &[Entry] = &[
     ),
     ("Ctrl-T", "Toggle display of provider thinking blocks."),
     ("Ctrl-O", "Activity · 1 Agents  2 Jobs  3 Board · Esc back"),
+    ("Alt-R", "Read the last complete answer from the start."),
     ("Alt-T / Alt-M", "Task list or model picker."),
     (
         "Activity",
@@ -128,6 +129,7 @@ const ALWAYS: &[Entry] = &[
         "/copy",
         "Copy last answer · code for first fenced block · error, prompt or draft",
     ),
+    ("/answer", "Read the last complete answer · Alt-R"),
     ("/select", "Freeze output and select text to copy"),
     ("/help", "Show commands and keys"),
 ];

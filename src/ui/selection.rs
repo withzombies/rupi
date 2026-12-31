@@ -7,7 +7,9 @@ use ratatui::{
     style::Style,
     widgets::Paragraph,
 };
-use ratatui_textarea::CursorMove as Move;
+use ratatui_textarea::{CursorMove as Move, Scrolling};
+
+pub(super) const ANSWER_HINT: &str = "  /answer or Alt-R · read in full";
 
 #[derive(Default)]
 pub(super) struct Scrollback {
@@ -29,15 +31,60 @@ impl Scrollback {
 pub(super) struct Selection {
     area: TextArea<'static>,
     back: Bookmark,
+    reading: bool,
 }
 impl Selection {
     fn text(&self) -> String {
+        if self.reading {
+            return self.area.lines().join("\n");
+        }
         input::selected_text(&self.area)
             .unwrap_or_else(|| self.area.lines()[self.area.cursor().0].clone())
+    }
+
+    fn scroll_answer(&mut self, code: K) {
+        match code {
+            K::Up | K::Char('k') => self.area.scroll((-1, 0)),
+            K::Down | K::Char('j') => self.area.scroll((1, 0)),
+            K::PageUp | K::Char('u') => self.area.scroll(Scrolling::PageUp),
+            K::PageDown | K::Char(' ') => self.area.scroll(Scrolling::PageDown),
+            K::Home | K::Char('g') => {
+                self.area.move_cursor(Move::Top);
+                self.area.move_cursor(Move::Head);
+            }
+            K::End | K::Char('G') => {
+                self.area.move_cursor(Move::Bottom);
+                self.area.move_cursor(Move::End);
+            }
+            _ => (),
+        }
     }
 }
 
 impl Ui {
+    // Snapshot the complete answer independently of scrollback and tool
+    // previews. A queued turn may finish while the user is still reading.
+    pub(super) fn read_answer(&mut self) {
+        if !self.inputs.is_empty() {
+            self.hint = "Answer the question first".into();
+            return;
+        }
+        if self.last_answer.is_empty() {
+            self.hint = "No answer yet".into();
+            return;
+        }
+        let mut area = TextArea::from(self.last_answer.split('\n'));
+        area.set_wrap_mode(ratatui_textarea::WrapMode::WordOrGlyph);
+        area.set_cursor_style(Style::default());
+        area.set_cursor_line_style(Style::default());
+        self.selection = Some(Selection {
+            area,
+            back: self.bookmark(),
+            reading: true,
+        });
+        self.open(Panel::Select);
+    }
+
     pub(super) fn agent_lines(&self) -> Option<Vec<String>> {
         let m = self.members.values().nth(self.index)?;
         Some(
@@ -75,12 +122,18 @@ impl Ui {
         self.selection = Some(Selection {
             area,
             back: self.bookmark(),
+            reading: false,
         });
         self.open(Panel::Select);
     }
     pub(super) fn select_key(&mut self, k: KeyEvent) {
         let s = self.selection.as_mut().unwrap();
-        match k.code {
+        let code = if s.reading && k.code == K::Char('r') && k.modifiers.contains(Mod::ALT) {
+            K::Esc
+        } else {
+            k.code
+        };
+        match code {
             K::Esc | K::Char('q') => {
                 let snapshot = self.selection.take().unwrap();
                 self.return_to(snapshot.back);
@@ -92,6 +145,7 @@ impl Ui {
                     Err(e) => e.to_string(),
                 };
             }
+            code if s.reading => s.scroll_answer(code),
             K::Char('a') => s.area.select_all(),
             K::Char('v') => {
                 if s.area.is_selecting() {
@@ -138,6 +192,19 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui) {
         Length(if f.area().width < 64 { 2 } else { 1 }),
     ])
     .areas(f.area());
+    if s.reading {
+        f.render_widget(" Last answer".fg(MINT).bold(), title);
+        f.render_widget(&s.area, body);
+        let keys = if !ui.hint.is_empty() {
+            ui.hint.as_str()
+        } else if f.area().width < 64 {
+            " ↑↓ scroll · PgUp/PgDn\n c copy all · q back"
+        } else {
+            " ↑↓ scroll   PgUp/PgDn   Home/End   c copy all   Esc back"
+        };
+        f.render_widget(Paragraph::new(keys).fg(MUTED), hint);
+        return;
+    }
     f.render_widget(
         format!(
             " Copy text  ·  {}/{}",
