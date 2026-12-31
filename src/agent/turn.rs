@@ -46,8 +46,36 @@ impl Agent {
                 notified_of_join: false,
                 retried_launch: false,
                 retried_assignment: false,
+                plan_draft: None,
             };
             for budget in (1..=limit).rev() {
+                // A self-review consumes a normal step. Keep the provisional
+                // answer out of the conversation and the approval flow.
+                if let Some(draft) = turn.plan_draft.take()
+                    && !run.board.has_messages()
+                    // Like a final report, the last available review must
+                    // close admission before starting its model request.
+                    && ((budget > 1 && run.board.remaining_requests(self) > 1)
+                        || run.board.seal_if_empty())
+                {
+                    let checked = review::plan(
+                        self,
+                        &run,
+                        &turn.files,
+                        turn.turn_input.messages(history),
+                        draft,
+                    )
+                    .await;
+                    if let Some(reply) = checked
+                        && run.board.seal_if_empty()
+                    {
+                        self.observer.event(who, Event::Delta(&reply.text));
+                        let answer = reply.text.clone();
+                        history.push(Message::Assistant(reply));
+                        return Ok(answer);
+                    }
+                    continue;
+                }
                 let remaining = turn.advance(self, &run, history, budget)?;
                 let (step, reminder) = turn.prepare(self, &mut run, history, remaining).await;
                 let final_swarm_report = step.stage == Stage::SwarmReport;
@@ -120,6 +148,7 @@ struct TurnState<'a> {
     notified_of_join: bool,
     retried_launch: bool,
     retried_assignment: bool,
+    plan_draft: Option<Reply>,
 }
 
 impl TurnState<'_> {
@@ -475,8 +504,16 @@ impl TurnState<'_> {
             }
             return Ok(None);
         }
+        if run.proposes_plan(agent) && remaining > 1 && run.board.remaining_requests(agent) > 0 {
+            history.pop();
+            self.plan_draft = Some(reply);
+            return Ok(None);
+        }
         if run.lead() && !run.board.seal_if_empty() {
             return Ok(None);
+        }
+        if run.proposes_plan(agent) {
+            agent.observer.event(who, Event::Delta(&reply.text));
         }
         Ok(Some(reply.text))
     }

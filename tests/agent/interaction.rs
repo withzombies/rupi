@@ -14,6 +14,9 @@ impl Observer for Questions {
 #[async_trait::async_trait]
 impl Model for Questions {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+        if r.tools.is_empty() {
+            return Ok(say("Choose blue."));
+        }
         assert!(r.tools.iter().any(|t| t.name == "ask_user"));
         Ok(match r.messages.last().unwrap() {
             Message::Results(v) if v[0].name == "ask_user" => {

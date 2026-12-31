@@ -1313,7 +1313,7 @@ pub(super) struct InferenceEvents<'a> {
     pub board: &'a Board,
     pub agent: &'a Agent,
     pub prefill: Option<&'a Prefill>,
-    pub launching: bool,
+    pub suppress_text: bool,
 }
 impl Observer for InferenceEvents<'_> {
     fn reserve_request(&self) -> Result<()> {
@@ -1338,9 +1338,9 @@ impl Observer for InferenceEvents<'_> {
         {
             prefill.release(who);
         }
-        // Launch is a tool-only exchange. The UI shows actual inspections
-        // and assignments, never provisional text from a discarded reply.
-        if self.launching && matches!(event, Event::Delta(_)) {
+        // The UI shows actual launches and the accepted proposal, never
+        // provisional text from a discarded reply or a superseded draft.
+        if self.suppress_text && matches!(event, Event::Delta(_)) {
             return;
         }
         if let Event::Preparing(p) = &event

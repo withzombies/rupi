@@ -188,6 +188,17 @@ struct Scripted(mpsc::UnboundedSender<Inference>);
 #[async_trait::async_trait]
 impl Model for Scripted {
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+        // Existing UI scripts supply the approved text. Echo it for the
+        // private review pass. Terminal tests drive both responses separately.
+        if let [.., Message::Assistant(draft), Message::User(check)] = request.messages
+            && check.starts_with("[rupi plan self-review]")
+        {
+            assert!(request.tools.is_empty());
+            return Ok(Reply {
+                text: draft.text.clone(),
+                ..Default::default()
+            });
+        }
         let (reply, response) = oneshot::channel();
         let results = request
             .messages

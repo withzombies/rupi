@@ -140,6 +140,8 @@ pub struct Agent {
     pub worker_worktrees: bool,
     /// Enable event-driven dependencies for swarm assignments in the shared workspace.
     pub workflow: bool,
+    /// Use the read-only plan tools for a diff review instead of proposing work.
+    pub diff_review: bool,
     pub lsp_socket: Option<PathBuf>,
     pub model: Arc<dyn Model>,
     pub workspace: Workspace,
@@ -182,6 +184,12 @@ struct Board {
     completion: Mutex<Option<Completion>>,
 }
 impl Board {
+    fn remaining_requests(&self, agent: &Agent) -> usize {
+        agent.max_requests.map_or(usize::MAX, |limit| {
+            limit.saturating_sub(self.requests.load(Ordering::Relaxed))
+        })
+    }
+
     fn reserve_request(&self, agent: &Agent) -> Result<()> {
         if let Some(limit) = agent.max_requests {
             self.requests
@@ -357,6 +365,9 @@ impl Run<'_> {
     fn lead(&self) -> bool {
         self.who == "lead"
     }
+    fn proposes_plan(&self, agent: &Agent) -> bool {
+        self.lead() && self.mode == Mode::Plan && !agent.diff_review
+    }
 }
 impl Agent {
     pub fn new(model: Arc<dyn Model>, workspace: Workspace) -> Self {
@@ -370,6 +381,7 @@ impl Agent {
             queued_turn: None,
             worker_worktrees: false,
             workflow: false,
+            diff_review: false,
             lsp_socket: None,
             max_steps: usize::MAX,
             max_requests: None,

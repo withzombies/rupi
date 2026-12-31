@@ -225,6 +225,10 @@ async fn plan_can_inspect_git_with_no_shell() -> Result<()> {
     let mut a = agent(&d);
     a.access = Access::All;
     a.model = respond(|r| {
+        if r.tools.is_empty() {
+            assert!(format!("{:?}", r.messages).contains("preexisting"));
+            return Ok(say("inspected"));
+        }
         if let Some(Message::Results(results)) = r.messages.last() {
             assert!(!results[0].error);
             assert!(results[0].content.contains("preexisting"));
@@ -486,6 +490,10 @@ async fn web_guidance_targets_design_decisions_for_leads_and_workers() -> Result
     a.access = Access::All;
     a.search = Some(Arc::new(EchoSearch));
     a.model = respond(|r| {
+        if r.tools.is_empty() {
+            assert_eq!(r.agent, "lead");
+            return Ok(say(&batch_reports(r.messages)));
+        }
         let web = r.tools.iter().find(|t| t.name == "web_search").unwrap();
         let hint = r
             .system

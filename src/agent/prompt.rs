@@ -218,8 +218,12 @@ impl Agent {
             )
         } else if matches!(stage, Stage::Assign | Stage::Regroup) {
             self.assignment_prompt(stage, access)
-        } else if run.lead() && run.mode == Mode::Plan && stage.report() {
-            "You are rupi. Give your plan now. State any assumptions you could not check.".into()
+        } else if run.lead() && run.mode == Mode::Plan && self.diff_review {
+            "You are rupi, a read-only diff reviewer. Report concrete findings and missing coverage with file and line evidence.".into()
+        } else if run.proposes_plan(self) && stage.report() {
+            "You are rupi. Give the complete proposal now using only the available evidence.".into()
+        } else if run.proposes_plan(self) {
+            "You are rupi. Inspect relevant code and nearby tests before planning.".into()
         } else if stage == Stage::FinishGoal {
             "You are rupi. This is the final step. Report only verified results.".into()
         } else if run.lead()
@@ -342,7 +346,7 @@ impl Agent {
         }
         if has("update_plan") && run.mode == Mode::Plan && has("subagent") {
             lines.push(format!(
-                "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request ({}).",
+                "Use update_plan for complex work. Use subagent for independent investigations or on request ({}).",
                 self.worker_limit_hint()
             ));
         } else if has("update_plan") {
@@ -354,7 +358,9 @@ impl Agent {
                 ));
             }
         }
-        if has("wait_for_workers") {
+        if has("wait_for_workers") && run.mode == Mode::Plan {
+            lines.push("Use wait_for_workers for pending findings.".into());
+        } else if has("wait_for_workers") {
             lines.push("Call wait_for_workers before running checks that depend on their files. Verify integration.".into());
         }
         if has("ask_user") {
@@ -382,7 +388,13 @@ impl Agent {
             }
         }
         match run.mode {
-            Mode::Plan => lines.push("Plan only. Once you have the evidence, list concrete changes and checks briefly.".into()),
+            Mode::Plan if run.proposes_plan(self) => lines.push(
+                "Plan only. State the outcome, constraints and current behavior. Number concrete tasks in execution order. \
+                 Give each task affected files or symbols, dependencies and a testable acceptance check. Identify parallel work and integration points. \
+                 For fixes start with a failing regression test. Include verification and relevant rollback steps. Label assumptions and recommend defaults for open decisions. \
+                 Incorporate feedback. Keep small plans short.".into()
+            ),
+            Mode::Plan => lines.push("Plan only. Report findings without implementing changes.".into()),
             Mode::Reviewed if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with observed evidence, answered for conversation-only questions or blocked for unfinished work.".into()),
             Mode::Goal if run.lead() => lines.push("Verify work with tools before finish_goal. Reserve answered for questions solved from the conversation.".into()),

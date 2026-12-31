@@ -379,7 +379,9 @@ async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (base, provider) = server(vec![
         json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"content":"initial rough draft"})),
         reply(json!({"content":"First proposal"})),
+        reply(json!({"content":"revision rough draft"})),
         reply(json!({"content":"Revised proposal"})),
         reply(
             json!({"tool_calls":[{"id":"w","function":{"name":"write","arguments":{"path":"approved.txt","content":"works"}}}]}),
@@ -405,9 +407,24 @@ async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     terminal.quit().await?;
     let requests = provider.join().unwrap();
     for (i, (_, body)) in requests.iter().enumerate().skip(1) {
-        assert_eq!(can_write(body), i >= 3);
+        if matches!(i, 2 | 4) {
+            assert!(body.get("tools").is_none());
+            assert!(body["messages"].to_string().contains("self-review"));
+        } else {
+            assert_eq!(can_write(body), i >= 5);
+        }
     }
-    assert_approval(&requests[3].1, "Revised proposal");
+    assert!(
+        requests[4].1["messages"]
+            .to_string()
+            .contains("keep it small")
+    );
+    assert_approval(&requests[5].1, "Revised proposal");
+    assert!(
+        !requests[5].1["messages"]
+            .to_string()
+            .contains("rough draft")
+    );
     Ok(())
 }
 
@@ -421,6 +438,7 @@ async fn approval_keeps_the_complete_plan_when_the_provider_rejects_the_history(
     );
     let (base, provider) = status_server(vec![
         (200, json!({"data":[{"id":"mock"}]}).to_string()),
+        (200, reply(json!({"content":"draft migration"}))),
         (200, reply(json!({"content":plan}))),
         (
             400,
@@ -441,7 +459,7 @@ async fn approval_keeps_the_complete_plan_when_the_provider_rejects_the_history(
     terminal.expect("Implemented with the full plan")?;
     terminal.quit().await?;
     let requests = provider.join().unwrap();
-    for (_, request) in &requests[2..] {
+    for (_, request) in &requests[3..] {
         let messages = request["messages"].as_array().unwrap();
         let complete = messages
             .iter()
@@ -463,6 +481,7 @@ async fn a_saved_proposal_can_be_reviewed_and_approved_after_relaunching_rupi() 
     let models = json!({"data":[{"id":"mock"}]}).to_string();
     let (base, provider) = server(vec![
         models.clone(),
+        reply(json!({"content":"draft parser"})),
         reply(json!({"content":"Use the existing parser"})),
         models,
         reply(json!({"content":"Parser updated"})),
@@ -488,7 +507,12 @@ async fn a_saved_proposal_can_be_reviewed_and_approved_after_relaunching_rupi() 
     second.quit().await?;
 
     let requests = provider.join().unwrap();
-    assert_approval(&requests[3].1, "Use the existing parser");
+    assert_approval(&requests[4].1, "Use the existing parser");
+    assert!(
+        !requests[4].1["messages"]
+            .to_string()
+            .contains("draft parser")
+    );
     Ok(())
 }
 

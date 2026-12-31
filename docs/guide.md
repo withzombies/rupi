@@ -51,6 +51,10 @@ Use `rupi --workflow` for a swarm that can queue a test writer until an interfac
 | Reviewed | A separate reviewer can suggest one follow-up after each answer. The lead carries it out. Repeated advice ends the loop. |
 | Swarm | Named workers and the lead coordinate through a shared message board. The lead integrates and checks the results. |
 
+Use `/plan` or `--plan` to turn a request into ordered tasks. For a broad change, Rupi looks for relevant code and tests, names the files or symbols each task touches, and explains dependencies, parallel work and how to verify each result. It calls out assumptions and recommends defaults for open decisions.
+
+When a step and a model request remain, the lead checks its draft once against your request and the evidence it collected. This extra call has no tools. Only the resulting proposal is offered for approval. If the check fails, you get the draft marked **unreviewed**. At the step or request limit, Rupi returns the available plan without an extra call. The local request log can still contain the draft. `/review` remains a read-only diff review.
+
 When an interactive plan finishes, **Plan ready** appears beneath the answer. Press **Enter** on **Implement now** to start work immediately in Chat mode. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and asks again. **Esc** dismisses the prompt without starting a turn.
 
 **F2** switches between the decision and your draft. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.

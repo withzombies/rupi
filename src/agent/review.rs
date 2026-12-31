@@ -2,6 +2,74 @@
 //! review must never replay the work it was reviewing.
 use super::*;
 
+/// Check the draft once using the same evidence, without exposing tools or
+/// dispatching anything the provider returns. Steering supersedes the draft.
+pub(super) async fn plan(
+    agent: &Agent,
+    run: &Run<'_>,
+    files: &Workspace,
+    history: &[Message],
+    mut draft: Reply,
+) -> Option<Reply> {
+    let mut messages = observable(history);
+    messages.push(Message::Assistant(Reply {
+        text: draft.text.clone(),
+        ..Default::default()
+    }));
+    messages.push(Message::User(
+        "[rupi plan self-review] Check the preceding draft against the user's request, latest feedback and observed evidence. \
+         Correct missing requirements, unsupported file names, unsafe ordering, overlapping ownership and weak acceptance tests. \
+         Keep the original scope. Return only the complete, ready-to-approve plan, even if unchanged. Do not describe the review or execute anything.".into()
+    ));
+    let system = agent.prompt(run, &[], Stage::Report, Access::Read) + &files.nested_context();
+    let events = swarm::InferenceEvents {
+        board: run.board,
+        agent,
+        prefill: None,
+        suppress_text: true,
+    };
+    agent.observer.event(
+        run.who,
+        Event::Next("Checking the plan against the request and evidence"),
+    );
+    let request = sdk::infer(
+        &*agent.model,
+        &events,
+        run.who,
+        &system,
+        &messages,
+        &[],
+        StepOptions {
+            prefer_direct: true,
+            ..Default::default()
+        },
+    );
+    let result = tokio::select! {
+        biased;
+        _ = run.board.steering() => return None,
+        result = request => result,
+    };
+    match result {
+        Ok(reply) if reply.calls.is_empty() && !reply.text.trim().is_empty() => Some(reply),
+        _ => {
+            draft
+                .text
+                .push_str("\n\n[unreviewed · plan self-review failed]");
+            Some(draft)
+        }
+    }
+}
+
+fn observable(history: &[Message]) -> Vec<Message> {
+    let mut messages = history.to_vec();
+    for message in &mut messages {
+        if let Message::Assistant(reply) = message {
+            reply.reasoning = String::new();
+        }
+    }
+    messages
+}
+
 enum Decision {
     Recommend { action: String, reason: String },
     Stop(Completion, String),
@@ -164,12 +232,7 @@ impl<'a> Reviewer<'a> {
         // The reviewer starts a separate conversation. Give it the lead's
         // observable actions, results and answers. Keep prior reasoning on
         // the lead's own thread for subsequent implementation steps.
-        let mut messages = input.messages(history).to_vec();
-        for message in &mut messages {
-            if let Message::Assistant(reply) = message {
-                reply.reasoning = String::new();
-            }
-        }
+        let mut messages = observable(input.messages(history));
         messages.push(Message::User(format!(
             "Original request: {objective}\nIf asked to keep going, what should the agent do next?"
         )));
@@ -188,7 +251,7 @@ impl<'a> Reviewer<'a> {
                 board,
                 agent,
                 prefill: None,
-                launching: false,
+                suppress_text: false,
             };
             let request = sdk::infer(
                 &*agent.model,

@@ -275,6 +275,7 @@ impl Ui {
         let mut agent = self
             .settings
             .agent(provider, Arc::new(Bridge(tx.clone(), recorder.clone())));
+        agent.diff_review = purpose == Purpose::DiffReview;
         self.session.begin_task(mode, task);
         if let Some(workspace) = turn.workspace.take() {
             agent.workspace = *workspace;

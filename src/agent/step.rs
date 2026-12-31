@@ -54,7 +54,7 @@ impl Step<'_> {
             board: run.board,
             agent: self.agent,
             prefill: run.prefill,
-            launching: self.stage.launching(),
+            suppress_text: self.stage.launching() || run.proposes_plan(self.agent),
         };
         if run.mode.is_swarm() && !run.lead() {
             run.board.pool.activity(run.who, None);
