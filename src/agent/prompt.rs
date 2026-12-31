@@ -126,12 +126,13 @@ impl Agent {
     /// The last message after inspection, including an output-limit retry.
     pub(super) fn launch_hint(&self) -> String {
         let access = self.current_access();
+        let shared = "Workers do not see your conversation. Put exact requested signatures, constraints and checks once in shared.";
         if self.file_workflow(access) {
             return format!(
                 "[rupi] Inspection is over. Call subagent now with up to {n} workers. Use as many as possible within the user's scope and limit. For a broad change, aim for {n} concrete deliverables. \
                  For changes, start unblocked implementation and runnable tests now. Authors inspect and edit their own files. Keep uncertain parts in separate tasks alongside them. Give each file one author. List exact project-relative files to change in outputs. Schedule dependent tasks in this call too. \
                  For tests of a new interface, put its path from outputs in inputs to start on the first change. For final integration, put prerequisite names in after. Omit dependencies for independent work. \
-                 For a review or question, request findings only. Keep tasks brief, one sentence each. Put common constraints once in shared. Use short names by component. The names lead, review, you and all are reserved.",
+                 For a review or question, request findings only. Keep tasks brief, one sentence each. {shared} Use short names by component. The names lead, review, you and all are reserved.",
                 n = self.workers
             );
         }
@@ -140,7 +141,8 @@ impl Agent {
             self.worker_limit_hint()
         );
         if self.workers > 1 {
-            hint.push_str(" Give shared constraints once in shared.");
+            hint.push(' ');
+            hint.push_str(shared);
         }
         hint.push_str(" Keep tasks brief and use project-relative paths.");
         if self.workers > 1 {
@@ -166,18 +168,18 @@ impl Agent {
             Access::Ask | Access::All => "inspect, implement and run checks",
         };
         let split = if self.file_workflow(access) {
-            "For changes, put most workers on implementation and tests. Start unblocked work while others investigate constraints. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. Put common acceptance criteria in shared. For review-only requests or questions, request findings without edits."
+            "For changes, put most workers on implementation and tests. Start unblocked work while others investigate constraints. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. Put exact interfaces and acceptance criteria in shared. For review-only requests or questions, request findings without edits."
         } else if access == Access::Read {
             "Assign distinct questions and combine the evidence yourself."
         } else if self.workers == 1 {
-            "For changes, assign the unblocked implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
+            "For changes, assign the unblocked implementation now with exact interfaces and acceptance criteria. Own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a fix and its failing test. Keep tasks under 20 words. Put common acceptance criteria in shared. For review-only requests or questions, findings only."
+            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a fix and its failing test. Keep tasks under 20 words. Put exact interfaces and acceptance criteria in shared. For review-only requests or questions, findings only."
         };
         let parallel = if self.file_workflow(access) {
             " Use as many as possible within the user's scope and limits. Avoid duplicate work."
         } else if self.workers > 1 {
-            " Use as many as possible on independent work. Aim for one useful assignment per worker in one batch for broad tasks. Scale down for narrow tasks. Respect user limits and avoid duplicate work."
+            " Use as many as possible on independent work. For broad tasks aim for one useful assignment per worker in one batch. Fewer for narrow tasks. Respect user limits and avoid duplicate work."
         } else {
             ""
         };

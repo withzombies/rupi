@@ -372,6 +372,11 @@ async fn swarm_checks_the_split_in_the_launch_call_even_without_inspection() -> 
             }
             if access != Access::Read {
                 assert!(r.system.contains("acceptance criteria") && r.system.contains("shared"));
+                assert!(r.system.contains("exact interfaces"));
+                if inspect {
+                    assert!(matches!(r.messages.last(), Some(Message::User(hint))
+                        if hint.contains("exact requested signatures") && hint.contains("shared")));
+                }
             }
             assert_eq!(
                 r.messages.iter().any(|m| matches!(m, Message::Results(rs)

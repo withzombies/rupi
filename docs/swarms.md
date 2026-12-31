@@ -44,7 +44,7 @@ See [the comparison harness](workflow-experiment.md) to replay assignments from 
 
 ## What happens on a turn
 
-For swarms, persistent swarms and workflows, the assignment prompt asks the lead to check the split once for missed requirements, dependencies and overlapping ownership. This adds no separate review call or approval step.
+For swarms, persistent swarms and workflows, the assignment prompt asks the lead to check the split once for missed requirements, dependencies and overlapping ownership. Workers cannot see the lead’s conversation, so the lead should pass along exact interfaces and acceptance criteria. This adds no separate review call or approval step.
 
 1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. Rupi asks it to identify the requested outcomes, constraints and acceptance checks against the code and nearby tests. Empty projects go straight to delegation.
 2. **Assign work.** The lead chooses a team size from one worker up to the configured limit and calls `subagent` with named tasks. For changes, Rupi asks the lead to start independent implementation and regression tests while other workers investigate blockers. Each author inspects their own files. You can specify the split or request a review without edits. The call returns immediately. Workers share the project and keep separate transcripts. Each worker gets its own assignment and a snapshot of active and idle names. The board shows current tasks and progress. Only the lead can start workers.
