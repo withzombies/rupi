@@ -361,10 +361,7 @@ impl TurnState<'_> {
                 self.stage = Stage::Assign;
                 agent.launch_hint()
             } else {
-                format!(
-                    "[rupi] The subagent tool is available now. Call subagent with {}. Return a single tool call with a tasks array of name and task pairs.",
-                    agent.worker_limit_hint()
-                )
+                agent.launch_retry_hint()
             };
             history.push(Message::User(next));
             return Ok(None);
@@ -490,8 +487,15 @@ impl TurnState<'_> {
             let outcome = if let Some(read) = reads.pop_front() {
                 read
             } else if !step.allows(&call.name) {
-                Err(anyhow::anyhow!(if self.stage.launching() {
-                    agent.launch_hint()
+                // Keep a result for every stale call, but give the recovery
+                // instruction once. Inspection already ends in a launch hint.
+                Err(anyhow::anyhow!(if self.stage == Stage::Assign
+                    && index + 1 == reply.calls.len()
+                    && !reply.calls.iter().any(|c| c.name == "subagent")
+                {
+                    agent.launch_retry_hint()
+                } else if self.stage.launching() {
+                    "Tool unavailable during subagent launch.".to_owned()
                 } else if self.stage == Stage::Regroup {
                     prompt::REGROUP_HINT.to_owned()
                 } else {

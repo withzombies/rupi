@@ -96,6 +96,64 @@ async fn plan_to_swarm_discards_stale_read_only_replies_and_bounds_launch_retrie
     Ok(())
 }
 
+#[tokio::test]
+async fn stale_reads_get_individual_errors_and_one_brief_launch_correction() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("api.rs"), "fn existing() {}")?;
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.workers = 31;
+    a.model = respond(|r| {
+        if r.agent != "lead" {
+            return Ok(say("finished"));
+        }
+        if !r.options.require_tool {
+            return Ok(say("integrated"));
+        }
+        if !r.tools.iter().any(|t| t.name == "subagent") {
+            return Ok(call("read", json!({"path":"api.rs"})));
+        }
+        match r.messages.last().unwrap() {
+            Message::User(_) => Ok(calls(std::array::from_fn::<_, 4, _>(|_| {
+                ("read", json!({"path":"api.rs"}))
+            }))),
+            Message::Results(v) => {
+                assert_eq!(v.len(), 4);
+                for (result, id) in v.iter().zip(["id", "id-1", "id-2", "id-3"]) {
+                    assert_eq!(result.id, id);
+                    assert!(result.error && result.name == "read");
+                }
+                let bytes = v.iter().map(|r| r.content.len()).sum::<usize>();
+                assert!(bytes < 384, "stale reads repeated {bytes} bytes");
+                assert_eq!(
+                    v.iter()
+                        .filter(|r| r.content.contains("31 workers"))
+                        .count(),
+                    1
+                );
+                assert!(
+                    v.last()
+                        .unwrap()
+                        .content
+                        .contains("subagent tool is available now")
+                );
+                Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"api","task":"fix api.rs"}]}),
+                ))
+            }
+            _ => panic!("missing launch guidance"),
+        }
+    });
+    let mut session = Session::default();
+    assert_eq!(
+        a.run(&mut session, "fix api.rs", Mode::Swarm).await?,
+        "integrated"
+    );
+    assert_eq!(session.posts.len(), 1);
+    Ok(())
+}
+
 struct ExistingProject {
     truncate_first: bool,
 }

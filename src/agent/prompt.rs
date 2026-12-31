@@ -101,6 +101,13 @@ impl Agent {
         }
     }
 
+    pub(super) fn launch_retry_hint(&self) -> String {
+        format!(
+            "[rupi] The subagent tool is available now. Call subagent with {}. Return a single tool call with a tasks array of name and task pairs.",
+            self.worker_limit_hint()
+        )
+    }
+
     /// The last message after inspection, including an output-limit retry.
     pub(super) fn launch_hint(&self) -> String {
         let task = if self.current_access() == Access::Read {
