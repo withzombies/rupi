@@ -69,6 +69,8 @@ Rupi instructs agents to stage or commit only when asked for the current task or
 
 The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
 
+For a goal with several deliverables, Rupi asks the lead to put a short checklist in the same batch as its first useful action. The lead should order tasks by dependency, give each outcome an acceptance check and look once for gaps or duplicate work. Simple goals can go straight to work. This guidance adds no separate planning request or approval step.
+
 Goal and persistent checklists belong to their objective. A same-mode `continue` or `/objective resume` restores its list, even after a separate chat. Starting another objective, revising it or clearing it retires its old list.
 
 In Goal mode, `finish_goal` with `complete` requires a successful check or a file change by the lead or a worker **during this turn**. A read can verify that the requested result already exists. A plan, an unsupported worker report or an identical rewrite alone is insufficient. For questions solved entirely from the conversation, the model can use `answered` without inspecting the project. Rupi labels those answers and records them as completed goals.

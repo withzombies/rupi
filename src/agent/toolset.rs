@@ -185,8 +185,13 @@ impl Run<'_> {
                 ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
                     json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
             }
+            let plan = if self.mode == Mode::Goal {
+                "For complex goals, order tasks by dependencies. Include an acceptance check for each outcome. Check once for missed requirements and duplicate work. Start useful work in the same batch. Send the full list with at most one step in progress."
+            } else {
+                "Track multi-step work. Send the full ordered list with at most one step in progress."
+            };
             ts.push(Tool::new(
-                "update_plan","Track multi-step work. Send the full ordered list with at most one step in progress.",
+                "update_plan", plan,
                 json!({"plan":{"type":"array","items":{
                     "type":"object","properties":{"step":string,"status":{"type":"string","enum":["pending","in_progress","completed"]}},
                     "required":["step","status"]

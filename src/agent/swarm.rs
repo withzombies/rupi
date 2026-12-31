@@ -978,7 +978,7 @@ impl Pool {
                 )
             };
             format!(
-                "Started {names}.{rename}{reused} {} Share decisions via post. Reuse idle owners. Do independent work before waiting on a dependency. Verify the integrated result yourself. {capacity}",
+                "Started {names}.{rename}{reused} {} Share decisions via post. Reuse idle owners for gaps. Skip repeat reviews unless requested or justified by new evidence. Do independent work before waiting on a dependency. Verify the integrated result yourself. {capacity}",
                 Self::roster(&state, Roster::Launch)
             )
         } else {

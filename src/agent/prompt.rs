@@ -166,18 +166,18 @@ impl Agent {
             Access::Ask | Access::All => "inspect, implement and run checks",
         };
         let split = if self.file_workflow(access) {
-            "For changes, put most workers on implementation and tests. Start unblocked work while others investigate constraints. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. State common requirements once in shared. For review-only requests or questions, request findings without edits."
+            "For changes, put most workers on implementation and tests. Start unblocked work while others investigate constraints. Give each shared type one author. Schedule independent work and its consumers together. Use outputs for files to change, inputs to wait for a file change and after to wait for reports. Put common acceptance criteria in shared. For review-only requests or questions, request findings without edits."
         } else if access == Access::Read {
             "Assign distinct questions and combine the evidence yourself."
         } else if self.workers == 1 {
             "For changes, assign the unblocked implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a missing fix and its failing test. Keep tasks under 20 words. Put background in shared. For review-only work or questions, request findings without edits. Put common requirements once in shared."
+            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a fix and its failing test. Keep tasks under 20 words. Put common acceptance criteria in shared. For review-only requests or questions, findings only."
         };
         let parallel = if self.file_workflow(access) {
             " Use as many as possible within the user's scope and limits. Avoid duplicate work."
         } else if self.workers > 1 {
-            " Use as many as possible on independent work. For broad tasks, aim for one useful assignment per worker in one batch. Use fewer for narrow or serial tasks. Respect user limits and avoid duplicate work."
+            " Use as many as possible on independent work. Aim for one useful assignment per worker in one batch for broad tasks. Scale down for narrow tasks. Respect user limits and avoid duplicate work."
         } else {
             ""
         };
@@ -192,7 +192,7 @@ impl Agent {
             );
         }
         format!(
-            "You are rupi, the swarm lead. Call subagent once now with {count}. They can {abilities}.{parallel} {split} Integrate and verify."
+            "You are rupi, the swarm lead. Check the split once for missing requirements, dependencies and overlapping owners. Call subagent once now with {count}. They can {abilities}.{parallel} {split} Integrate and verify."
         )
     }
 
@@ -214,7 +214,7 @@ impl Agent {
                 )
             };
             format!(
-                "You are rupi, the swarm lead. {plan} Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection."
+                "You are rupi, the swarm lead. Identify the requested outcomes, constraints and acceptance checks. {plan} Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection."
             )
         } else if matches!(stage, Stage::Assign | Stage::Regroup) {
             self.assignment_prompt(stage, access)
@@ -253,6 +253,15 @@ impl Agent {
             };
             format!(
                 "You are rupi, the swarm lead. Assignments constrain only their workers. Coordinate via post. Limit subagent to the latest slot count. One owner per file and check. {next} Use board(wait=120) for dependencies. Inspect only the missing evidence. Test for regressions."
+            )
+        } else if run.mode == Mode::Goal {
+            let action = if has("write") {
+                "Implement requested changes. Keep reviews and questions read-only."
+            } else {
+                "Inspect relevant code and report evidence briefly."
+            };
+            format!(
+                "You are rupi. For multi-part goals start with update_plan and targeted reads together. {action}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
@@ -350,7 +359,9 @@ impl Agent {
                 self.worker_limit_hint()
             ));
         } else if has("update_plan") {
-            lines.push("Track complex work with update_plan.".into());
+            if run.mode != Mode::Goal {
+                lines.push("Track complex work with update_plan.".into());
+            }
             if !run.mode.is_swarm() && has("subagent") {
                 lines.push(format!(
                     "Use subagent for independent files ({}). Keep working.",
@@ -397,7 +408,7 @@ impl Agent {
             Mode::Plan => lines.push("Plan only. Report findings without implementing changes.".into()),
             Mode::Reviewed if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
             Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with observed evidence, answered for conversation-only questions or blocked for unfinished work.".into()),
-            Mode::Goal if run.lead() => lines.push("Verify work with tools before finish_goal. Reserve answered for questions solved from the conversation.".into()),
+            Mode::Goal if run.lead() => lines.push("Verify before finish_goal. Reserve answered for conversation-only questions.".into()),
             m if m.is_swarm() && stage.report() => (),
             m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs promptly to affected peers. The lead sees every post. Skip routine updates.".into()),
             _ => (),

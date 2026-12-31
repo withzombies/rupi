@@ -29,6 +29,69 @@ async fn plan_denies_even_forged_child_writes() {
     assert_eq!(out.matches("denied").count(), 2);
     assert!(!d.path().join("a").exists());
 }
+
+#[tokio::test]
+async fn goal_prepares_a_checklist_alongside_work_without_a_planning_turn() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("contract"), "preserve empty keys")?;
+    let mut a = agent(&d);
+    a.access = Access::Write;
+    a.max_steps = 3;
+    a.max_requests = Some(3);
+    let opening = std::sync::OnceLock::new();
+    a.model = respond(move |r| {
+        let results = r
+            .messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(_)))
+            .count();
+        if results == 2 {
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "finish_goal");
+            assert!(!r.system.contains("update_plan"));
+            return Ok(call(
+                "finish_goal",
+                json!({
+                    "status":"complete","summary":"Checked the contract","evidence":"Empty keys are preserved"
+                }),
+            ));
+        }
+        assert_eq!(opening.get_or_init(|| r.system.to_owned()), r.system);
+        let plan = r.tools.iter().find(|t| t.name == "update_plan").unwrap();
+        let role = r.system.lines().next().unwrap();
+        assert!(
+            role.contains("multi-part goals")
+                && role.contains("update_plan")
+                && role.contains("targeted reads together"),
+            "{role}"
+        );
+        for part in ["acceptance", "dependencies", "requirements"] {
+            assert!(plan.description.contains(part), "{}", plan.description);
+        }
+        assert!(r.tools.iter().any(|t| t.name == "edit"));
+        if results == 0 {
+            return Ok(calls([
+                (
+                    "update_plan",
+                    json!({"plan":[{"step":"Check empty keys","status":"in_progress"}]}),
+                ),
+                ("read", json!({"path":"contract"})),
+            ]));
+        }
+        assert!(matches!(r.messages.last(), Some(Message::Results(rs)) if
+            rs.len() == 2 && !rs[0].error && rs[1].content == "preserve empty keys"));
+        Ok(call(
+            "update_plan",
+            json!({"plan":[{"step":"Check empty keys","status":"completed"}]}),
+        ))
+    });
+    let mut s = Session::default();
+    a.run(&mut s, "Verify the key contract", Mode::Goal).await?;
+    assert_eq!(s.completion, Some(Completion::Complete));
+    assert_eq!(s.todos[0].status, Status::Completed);
+    Ok(())
+}
+
 #[tokio::test]
 async fn goal_requires_explicit_completion() {
     let d = tempfile::tempdir().unwrap();

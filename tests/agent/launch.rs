@@ -337,6 +337,61 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
 }
 
 #[tokio::test]
+async fn swarm_checks_the_split_in_the_launch_call_even_without_inspection() -> Result<()> {
+    for (mode, workflow, inspect, access) in [
+        (Mode::Swarm, false, false, Access::Write),
+        (Mode::Swarm, false, true, Access::Read),
+        (Mode::PersistentSwarm, false, true, Access::All),
+        (Mode::PersistentSwarm, true, true, Access::Write),
+    ] {
+        let root = tempfile::tempdir()?;
+        if inspect {
+            std::fs::write(root.path().join("contract"), "keep empty keys")?;
+        }
+        let mut a = agent(&root);
+        a.access = access;
+        a.workflow = workflow;
+        a.max_steps = if inspect { 3 } else { 2 };
+        a.max_requests = Some(a.max_steps + 1); // one worker report
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                assert!(!r.system.contains("Check the split"));
+                return Ok(say("Empty keys are preserved"));
+            }
+            if r.tools.is_empty() {
+                return Ok(say("verified"));
+            }
+            if r.tools.iter().any(|t| t.name == "read") {
+                assert!(inspect && r.system.contains("acceptance"), "{}", r.system);
+                return Ok(call("read", json!({"path":"contract"})));
+            }
+            assert_eq!(r.tools.len(), 1);
+            assert_eq!(r.tools[0].name, "subagent");
+            for part in ["Check the split", "requirements", "dependencies", "owners"] {
+                assert!(r.system.contains(part), "{}", r.system);
+            }
+            if access != Access::Read {
+                assert!(r.system.contains("acceptance criteria") && r.system.contains("shared"));
+            }
+            assert_eq!(
+                r.messages.iter().any(|m| matches!(m, Message::Results(rs)
+                if rs[0].content == "keep empty keys")),
+                inspect
+            );
+            Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"keys","task":"Check empty keys"}]}),
+            ))
+        });
+        let answer = a
+            .run(&mut Session::default(), "Check empty keys", mode)
+            .await?;
+        assert_eq!(answer, "verified");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("README"), "modules")?;
@@ -411,6 +466,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             if r.tools.iter().any(|t| t.name == "board") {
                 let history = batch_reports(r.messages);
                 assert!(history.contains("before waiting"));
+                assert!(history.contains("repeat reviews") && history.contains("new evidence"));
                 assert!(history.contains("as many as possible"));
                 assert!(!history.contains("board(wait=120)"));
                 assert!(history.contains(&format!("You can start {} more workers", limit - 2)));
