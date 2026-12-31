@@ -6,6 +6,7 @@ import http.client
 import json
 import math
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 import time
@@ -72,6 +73,31 @@ def rolling(rows, seconds):
     return span(rows, *best[1:]) if best else None
 
 
+def busy_minutes(rows, target):
+    """60-second observations on a 10-second grid, including initial prefill."""
+    rates = []
+    end = 0
+    next_at = rows[0]["ts"]
+    total = 0
+    for i, row in enumerate(rows):
+        if row["ts"] < next_at:
+            continue
+        next_at += 10 * (1 + int((row["ts"] - next_at) // 10))
+        while end < len(rows) and rows[end]["ts"] - row["ts"] < 60:
+            end += 1
+        if end == len(rows):
+            break
+        total += 1
+        if span(rows, i, end)["mean_active"] >= 24:
+            rates.append((rows[end][DECODE] - row[DECODE]) / (rows[end]["ts"] - row["ts"]))
+    return dict(
+        min_mean_active=24, all_windows=total, windows=len(rates),
+        median_tps=round(median(rates), 3) if rates else None,
+        at_90_percent=sum(r >= target * 0.9 for r in rates),
+        at_target=sum(r >= target for r in rates),
+    )
+
+
 def report(data, target):
     rows = data.get("metrics") if isinstance(data, dict) else data
     validate(rows)
@@ -100,6 +126,7 @@ def report(data, target):
         whole=span(rows, 0, len(rows) - 1),
         best_10s=rolling(rows, 10),
         best_60s=rolling(rows, 60),
+        busy_minutes=busy_minutes(rows, target),
         target_tps=target,
         sample_seconds_at_target=round(reached, 6),
         max_sample_gap_s=round(largest, 6),

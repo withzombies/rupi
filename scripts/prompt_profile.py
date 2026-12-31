@@ -186,6 +186,7 @@ def uncached(row, sample, comparison, prior):
 
 def profile(db, rows, agent, fragment):
     previous, inspected = {}, {}
+    openings = {}
     states, agents = Counter(), Counter()
     samples, intervals = [], []
     duplicates = 0
@@ -195,6 +196,8 @@ def profile(db, rows, agent, fragment):
         states[row["state"]] += 1
         agents[row["agent"]] += 1
         sample = summary["metrics"]
+        if row["agent"] not in ("lead", "review"):
+            openings.setdefault((row["turn"], row["agent"]), sample)
         samples.append(sample)
         start = row["started_ns"]
         intervals.append((start, start + (row["elapsed_us"] or 0) * 1000))
@@ -223,6 +226,14 @@ def profile(db, rows, agent, fragment):
     stats = summarize(samples)
     stats.update(
         states=states,
+        worker_startup=dict(
+            attempts=len(openings),
+            first_output_us=distribution(s["first_output_us"] for s in openings.values()),
+            including_queue_us=distribution(
+                s["first_output_us"] + s["queue_us"] for s in openings.values()
+                if s["first_output_us"] is not None and s["queue_us"] is not None
+            ),
+        ),
         uncached=misses or None,
         requests_by_agent=agents,
         wall_us=wall,

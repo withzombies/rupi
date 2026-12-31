@@ -25,6 +25,18 @@ def sample(ts, tokens, prefill=0, active=0):
 
 
 class Rates(unittest.TestCase):
+    def test_busy_windows_report_coverage_and_ignore_short_tails(self):
+        rows = [sample(t, min(t, 60) * 400, active=24) for t in range(0, 90, 10)]
+        info = report(rows, 400)["busy_minutes"]
+        self.assertEqual(info["windows"], 3)
+        self.assertEqual(info["at_90_percent"], 1)
+        self.assertEqual(info["at_target"], 1)
+        self.assertAlmostEqual(info["median_tps"], 333.333, places=3)
+        rows = [sample(t, 500 * t, active=23) for t in range(100)]
+        info = report(rows, 400)["busy_minutes"]
+        self.assertEqual(info["windows"], 0)
+        self.assertIsNone(info["median_tps"])
+
     def test_short_peak_cannot_pass_a_minute(self):
         rows = [sample(0, 800), sample(10, 5800, 0, 30), sample(12, 6000)]
         info = report(rows, 400)

@@ -347,6 +347,21 @@ class Replay(unittest.TestCase):
         )
         self.db.commit()
 
+    def test_profile_distinguishes_worker_startup_from_later_turns_and_queueing(self):
+        for i, who in enumerate(("lead", "api", "api", "test", "api"), 1):
+            self.record(i, response(text="ok"), agent=who)
+        self.add_times([1,2,3,4,5])
+        self.db.execute("UPDATE requests SET turn=3 WHERE seq=5")
+        self.db.execute("CREATE TABLE request_metrics(session_id,seq,queue_us,first_output_us,cached_tokens)")
+        self.db.executemany("INSERT INTO request_metrics VALUES(?,?,?,?,?)", [
+            (SESSION,1,0,999,0),(SESSION,2,10,100,0),(SESSION,3,0,800,0),(SESSION,5,5,50,0)])
+        self.db.commit()
+        startup=self.invoke("--profile")[-1]["profile"]["worker_startup"]
+        self.assertEqual(startup["attempts"],3)
+        self.assertEqual(startup["first_output_us"]["samples"],2)
+        self.assertEqual(startup["first_output_us"]["p95"],100)
+        self.assertEqual(startup["including_queue_us"]["p95"],110)
+
     def test_profile_identifies_changed_schema_and_measures_overlapping_attempts(self):
         read = response(call("read", {"path": "private"}))
         self.body["tools"][2]["function"]["parameters"] = {"properties": {"tasks": {"maxItems": 6}}}
