@@ -24,6 +24,8 @@ Inspection and assignment use different tools. Some local models answer the insp
 
 The `subagent` tool takes a `tasks` array of `{name, task}` objects and optional `shared` instructions. Some models send a single task directly. Rupi accepts that form with the same fields, worker limits and permissions.
 
+Use unique worker names of up to 48 ASCII letters, digits, hyphens or underscores. Rupi reserves `lead`, `review`, `you` and `all`. Spaces in a new label such as `response review` become hyphens. Use the name in the launch result for posts and follow-ups. If a correction would collide with another name in the batch or an existing worker, Rupi rejects the batch before starting any of its tasks.
+
 For swarm follow-ups, the lead's roster shows up to six recent project files alongside the idle workers who edited or read them. The lead can reuse the name directly or add `reuse_for` to a task. For example, this assignment goes to the available editor of `src/http.rs`, then an available reader if there is no idle editor. If neither is available, Rupi uses `http-fix`. When the names differ, the launch result shows the requested name followed by the running worker, such as `http-fix → transport`. Send posts to `transport`.
 
 ```json
@@ -128,6 +130,8 @@ Workers report their checkout paths. Inspect each with `git -C PATH status --sho
 Rupi defaults to eight active workers. For NemoChonk on Superalloy’s OpenAI-compatible API, Rupi uses the advertised stream count minus one for the lead, with a minimum of one worker and a maximum of 31. A single stream serves the worker and lead in turn. Without capacity information, the default stays at eight. Check `rupi --provider superalloy --models` for the detected limit.
 
 The lead sees the effective worker limit during the first inspection, at launch, on a retry and when a persistent swarm regroups. With 32 NemoChonk streams it sees “You have 31 workers.” Pass `--workers 12` and it sees “You have 12 workers.” For broad work, Rupi asks the lead to split the request before launch and aim for one useful assignment per worker in a single batch. The lead chooses the actual team size. Each file and check should have one owner.
+
+For implementation requests, the lead is prompted to put most workers on code and runnable tests. Reviewers can investigate separate risks at the same time. The lead handles repository-wide checks by default. Workers can inspect individual patches with `git_diff` and a project-relative `path` when the project is the repository root. Review-only requests still ask workers for findings without edits.
 
 When a launch leaves capacity, the result tells the lead how many more workers it can start. For example, starting five of 31 leaves room for 26. The lead can assign other independent tasks before waiting. It can also leave slots free for narrow work, dependent steps or a smaller team requested by the user.
 
