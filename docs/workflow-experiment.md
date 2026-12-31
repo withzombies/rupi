@@ -1,0 +1,53 @@
+# Compare worker scheduling on a fixed plan
+
+This experiment asks whether starting dependent work on completion helps coding tasks. A dispatcher uses ordinary Rupi workers, the local Superalloy provider and a recorded plan. It takes the model's planning time and the lead's decisions out of each comparison. The model still chooses every worker action. The normal CLI and interactive modes are unchanged.
+
+| Trial | Worker tools | When the next assignment starts |
+|---|---|---|
+| `board` | Swarm tools including posts and the board | As soon as a slot is available |
+| `direct` | Ordinary background workers | As soon as a slot is available |
+| `workflow` | Ordinary background workers | When all declared prerequisites have finished successfully and a slot is available |
+
+The two direct trials isolate dependency scheduling. Comparing the board with ordinary workers also changes their prompts and tool lists. In all three trials, the dispatcher listens for completion events. It does not ask the model to poll. A regular swarm with a model directing work can revise the plan, integrate changes or create additional tasks. Measure that separately.
+
+## Export the plan
+
+From the project where Rupi ran, find lead requests that assigned independent work. Select the same user goal throughout. Choose a fresh name for each task. An idle worker's earlier context is unavailable here, so the exporter rejects `reuse_for` and duplicate names. A recorded tool call is a proposal. Check it against the original launch result.
+
+```sh
+RUPI="$HOME/src/rupi"
+SESSION=your_recording_id
+mkdir -p "$RUPI/target"
+TRIAL=$(mktemp -d "$RUPI/target/workflow.XXXXXXXX")
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --agent lead --tool subagent --details
+"$RUPI/scripts/workflow-plan" --session "$SESSION" --out "$TRIAL/plan.json" \
+  2 37 --after parser-tests=parser --after docs=parser,parser-tests
+```
+
+Use the request numbers and names from your own recording. Both commands support `--session-dir DIR`. Export reads SQLite offline, retains the complete task and shared instructions, and creates a private file. It never runs a recorded command. Check for scope changes, obsolete instructions, absolute paths and references to coordination tools. Apply any edits to the same file for all three trials. Keep the file outside the projects being tested.
+
+Each task can name prerequisites in `after`. A task can appear before its prerequisites in the file. A failed or cancelled assignment skips its descendants. Unrelated work continues. A successor receives the first 1,600 bytes of each prerequisite's final answer as evidence. Completion means that the worker returned a report. It does not certify that a file exists or a test passed.
+
+## Run one trial
+
+Use a fresh disposable copy of the same starting tree for each run. Workers have permission to edit its files. They cannot run shell commands. Use separate source and test copies when checking results. The example below assumes a source snapshot at `$TRIAL/start`.
+
+```sh
+cd "$RUPI"
+MODE=workflow
+cp -R "$TRIAL/start" "$TRIAL/$MODE"
+RUPI_DISPOSABLE_PROJECT="$TRIAL/$MODE" \
+RUPI_WORKFLOW_MODE="$MODE" \
+RUPI_WORKFLOW_PLAN="$TRIAL/plan.json" \
+RUPI_WORKFLOW_SECONDS=1500 \
+  cargo test --locked --release --test live workflow::superalloy_workflow_trial \
+  -- --exact --ignored --nocapture --test-threads=1
+```
+
+The runner uses the model's worker limit, 24 steps per agent and a wall limit of 540 seconds unless overridden. Run one trial at a time. Keep other traffic off the server when comparing rates.
+
+## Score results
+
+The `WORKFLOW` JSON line includes launch and finish times, the first effective edit, edits by worker, failed reads, repeated inspections, skipped assignments, unfinished tasks and token usage. Duplicates count calls with the same tool and arguments from a different worker than the first caller. A test run that reaches its wall limit still returns partial measurements. Inspect `timed_out`, `complete`, `active` and `skipped` before drawing conclusions.
+
+Compare time to a usable change. Check compilation and behavior against the same frozen tests for each copy. Score generated tests separately. An early edit, a full queue or a high token rate alone cannot establish correctness.
