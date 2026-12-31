@@ -189,6 +189,68 @@ async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Resul
 }
 
 #[tokio::test]
+async fn only_the_opening_batch_gets_a_confirmed_empty_workspace_hint() -> Result<()> {
+    for (existing, access, expect) in [
+        (None, Access::Write, true),
+        (Some(".hidden"), Access::Write, false),
+        (Some("existing.rs"), Access::Write, false),
+        (None, Access::Read, false),
+    ] {
+        let root = tempfile::tempdir()?;
+        if let Some(name) = existing {
+            std::fs::write(root.path().join(name), "keep")?;
+        }
+        let mut a = agent(&root);
+        a.access = access;
+        a.model = respond(move |r| {
+            let history = format!("{:?}", r.messages);
+            if r.agent != "lead" {
+                let Some(Message::User(assignment)) = r.messages.last() else {
+                    panic!("expected a worker assignment")
+                };
+                let first = assignment.starts_with("first");
+                assert_eq!(
+                    assignment.contains("root was empty"),
+                    expect && first,
+                    "{assignment}"
+                );
+                if expect && first {
+                    assert!(assignment.contains("write") && assignment.contains("read"));
+                }
+                assert!(!r.system.contains("root was empty"));
+                return Ok(say(if first { "first done" } else { "second done" }));
+            }
+            Ok(if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"first check"}]}),
+                )
+            } else if !history.contains("Started dev.") {
+                call("ls", json!({}))
+            } else if history.contains("Report: second done") {
+                say("done")
+            } else if history.contains("Report: first done") && !history.contains("second check") {
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"second check"}]}),
+                )
+            } else {
+                call("board", json!({"wait":1}))
+            })
+        });
+        assert_eq!(
+            a.run(&mut Session::default(), "check twice", Mode::Swarm)
+                .await?,
+            "done"
+        );
+        if let Some(name) = existing {
+            assert_eq!(std::fs::read_to_string(root.path().join(name))?, "keep");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("AGENTS.md"), "project guidance")?;

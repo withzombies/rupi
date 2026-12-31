@@ -594,6 +594,14 @@ impl Workspace {
         }
         Some((String::from_utf8(bytes).ok()?, total))
     }
+    /// The overview filters entries and cannot establish that the root is
+    /// empty. A hidden file, unreadable entry or open error rules this out.
+    pub(crate) fn root_is_empty(&self) -> bool {
+        self.dirs[0]
+            .read_dir(".")
+            .is_ok_and(|mut entries| entries.next().is_none())
+    }
+
     /// Small, non-recursive map for the lead's first swarm decision. Only
     /// inspect names within the granted workspace. Skip hidden entries,
     /// symlinks and generated trees, and bound work even for a huge directory.

@@ -904,9 +904,26 @@ impl Pool {
         let mut running = FuturesUnordered::new();
         let mut cold = !agent.worker_worktrees;
         loop {
-            let (queued, team) = self.take_jobs(mode);
+            let (queued, mut team) = self.take_jobs(mode);
             if cold && let Some(first) = queued.front() {
                 cold = false;
+                // Share one observation with the first batch only. Once
+                // workers start, any of them can change the workspace.
+                if mode.is_swarm()
+                    && board.project_context.is_empty()
+                    && agent.current_access() != Access::Read
+                {
+                    let ws = agent.workspace.clone();
+                    if tokio::task::spawn_blocking(move || ws.root_is_empty())
+                        .await
+                        .unwrap_or(false)
+                    {
+                        team = format!(
+                            "{team}\nThe project root was empty at launch. For assigned new files, call write directly. Only read a teammate's file for a dependency or requested review."
+                        )
+                        .into();
+                    }
+                }
                 // The lead can supply a common prefix even in a new project.
                 // Multiple calls can reach the queue before it is drained.
                 let shared = !board.project_context.is_empty()
