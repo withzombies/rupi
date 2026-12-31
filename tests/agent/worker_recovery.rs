@@ -1,5 +1,55 @@
 use super::*;
 
+#[tokio::test]
+async fn a_failed_file_worker_leaves_changes_but_cannot_supply_context() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::Write;
+    a.workers = 1;
+    a.max_steps = 12;
+    a.model = respond(|r| {
+        let history = format!("{:?}", r.messages);
+        match r.agent {
+            "author" if history.contains("Wrote") => anyhow::bail!("lost connection"),
+            "author" => Ok(call(
+                "write",
+                json!({"path":"lib.rs","content":"first pass"}),
+            )),
+            "fresh" => {
+                assert!(!history.contains("first pass"));
+                Ok(say("taking over"))
+            }
+            "lead" if r.messages.len() == 1 => Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"author","task":"draft"}]}),
+            )),
+            "lead" if history.contains("Report: taking over") => Ok(say("done")),
+            "lead"
+                if history.contains("FAILED: lost connection")
+                    && !history.contains("Started fresh.") =>
+            {
+                assert!(!history.contains("author edited"));
+                // Some local providers return a single task without the array.
+                Ok(call(
+                    "subagent",
+                    json!({"name":"fresh","task":"continue","reuse_for":"lib.rs"}),
+                ))
+            }
+            "lead" => Ok(call("board", json!({"wait":5}))),
+            _ => unreachable!(),
+        }
+    });
+    let result = a
+        .run(&mut Session::default(), "take over", Mode::Swarm)
+        .await?;
+    assert_eq!(result, "done");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("lib.rs"))?,
+        "first pass"
+    );
+    Ok(())
+}
+
 #[derive(Default)]
 struct RetryWorker(std::sync::Mutex<Vec<&'static str>>);
 impl Observer for RetryWorker {

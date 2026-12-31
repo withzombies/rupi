@@ -18,8 +18,7 @@ impl Run<'_> {
         if stage.report() {
             return (access, vec![]);
         }
-        let delegate =
-            |slots| self.delegation_tool(stage.minimum_tasks(agent.workers), slots, access);
+        let delegate = |slots| self.delegation_tool(stage, slots, access);
         if stage == Stage::Assign {
             return (access, vec![delegate(agent.workers)]);
         }
@@ -69,7 +68,8 @@ impl Run<'_> {
         (access, tools)
     }
 
-    fn delegation_tool(&self, min: usize, max: usize, access: Access) -> Tool {
+    fn delegation_tool(&self, stage: Stage, max: usize, access: Access) -> Tool {
+        let min = stage.minimum_tasks(max);
         // Workers receive this assignment, not the lead's conversation.
         let name_hint = if self.mode.is_swarm() {
             "Short area name. For follow-ups on the same file, reuse the idle worker's name to keep its context."
@@ -81,13 +81,19 @@ impl Run<'_> {
         } else {
             "Include the deliverable, owned files, user constraints and a check. For requested changes, assign a specific behavior to implement or test."
         };
-        let task = json!({
+        let mut task = json!({
             "type":"object","properties":{
                 "name":{"type":"string","description":name_hint},
                 "task":{"type":"string","description":task_hint}
             },
             "required":["name","task"]
         });
+        if self.mode.is_swarm() && !stage.launching() {
+            task["properties"]["reuse_for"] = json!({
+                "type":"string",
+                "description":"For a follow-up, give a project-relative file to reuse its idle editor or reader. The name is a fallback. Omit for an independent check."
+            });
+        }
         let description = if self.mode.is_swarm() {
             "Start named workers in the background. Group related cases in one file into a single assignment. Returns immediately. Reports arrive on the board."
         } else {

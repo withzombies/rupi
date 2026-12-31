@@ -149,6 +149,11 @@ fn summaries_show_scope_and_active_work_without_reprinting_large_arguments() {
             "subagent  api, ui",
         ),
         (
+            "subagent",
+            json!({"tasks":[{"name":"new","task":"fix","reuse_for":"src/api.rs"},{"name":"ui"}]}),
+            "subagent  reuse for src/api.rs, ui",
+        ),
+        (
             "update_plan",
             json!({"plan":[{"step":"first","status":"completed"},{"step":"second","status":"in_progress"}]}),
             "update_plan  second",

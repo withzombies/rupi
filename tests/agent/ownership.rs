@@ -1,5 +1,116 @@
 use super::*;
 
+#[tokio::test]
+async fn a_swarm_can_reuse_the_idle_reader_then_editor_of_a_project_file() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    std::fs::create_dir(d.path().join("src"))?;
+    let file = d.path().canonicalize()?.join("src/order.rs");
+    std::fs::write(&file, "old behavior")?;
+    let mut a = agent(&d);
+    a.access = Access::Write;
+    a.workers = 1;
+    a.max_steps = 24;
+    a.model = respond(move |r| {
+        let history = format!("{:?}", r.messages);
+        for m in r.messages {
+            if let Message::Results(rs) = m {
+                assert!(!rs[0].error, "{}: {:?}", r.agent, rs[0]);
+            }
+        }
+        let latest = r
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::User(s) if s.starts_with("[Swarm posts]") => Some(s.as_str()),
+                Message::Results(rs) if rs[0].name == "board" => Some(rs[0].content.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        match r.agent {
+            "dev" if history.contains("final check") => {
+                assert!(history.contains("found gap") && history.contains("change ready"));
+                return Ok(say("verified by author"));
+            }
+            "dev" if history.contains("apply fix") => {
+                assert!(history.contains("old behavior") && history.contains("found gap"));
+                if history.contains("new behavior") {
+                    return Ok(say("change ready"));
+                }
+                return Ok(call(
+                    "edit",
+                    json!({"path":"src/order.rs","oldText":"old behavior","newText":"new behavior"}),
+                ));
+            }
+            "dev" if history.contains("old behavior") => return Ok(say("found gap")),
+            "dev" => return Ok(call("read", json!({"path":"./src/order.rs"}))),
+            "independent" => {
+                assert!(!history.contains("old behavior"));
+                return Ok(if history.contains("new behavior") {
+                    say("independent pass")
+                } else {
+                    call("read", json!({"path":file}))
+                });
+            }
+            "lead" => (),
+            other => panic!("launched {other} instead of the worker with context"),
+        }
+        let delegate = r.tools.iter().find(|t| t.name == "subagent");
+        let start = |task| call("subagent", json!({"tasks":[task]}));
+        let reuse = |task| start(json!({"name":"fallback","reuse_for":"src/order.rs","task":task}));
+        if r.tools.len() == 1 && delegate.is_some() {
+            return Ok(start(json!({"name":"dev","task":"inspect the order"})));
+        }
+        if !history.contains("Started dev.") {
+            return Ok(call("ls", json!({"path":"."})));
+        }
+        if history.contains("Report: verified by author") {
+            return Ok(call(
+                "finish_persistent",
+                json!({
+                    "status":"user_limit","limit":"stop after verification",
+                    "summary":"done","evidence":"author verified"
+                }),
+            ));
+        }
+        if latest.contains("Report: independent pass") && !history.contains("final check") {
+            assert!(latest.contains("dev edited \"src/order.rs\""), "{latest}");
+            assert!(
+                !latest.contains("independent read \"src/order.rs\""),
+                "{latest}"
+            );
+            return Ok(reuse("final check"));
+        }
+        if latest.contains("Report: change ready") && !history.contains("Started independent.") {
+            return Ok(start(
+                json!({"name":"independent","task":"verify src/order.rs independently"}),
+            ));
+        }
+        if latest.contains("Report: found gap") && !history.contains("apply fix") {
+            assert!(latest.contains("dev read \"src/order.rs\""), "{latest}");
+            let task = &delegate.unwrap().schema["properties"]["tasks"]["items"];
+            assert_eq!(task["properties"]["reuse_for"]["type"], "string");
+            return Ok(reuse("apply fix"));
+        }
+        Ok(call("board", json!({"wait":5})))
+    });
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        a.run(
+            &mut Session::default(),
+            "fix the bug and stop after verification",
+            Mode::PersistentSwarm,
+        ),
+    )
+    .await??;
+    assert!(answer.starts_with("done"), "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("src/order.rs"))?,
+        "new behavior"
+    );
+    Ok(())
+}
+
 struct Conflict;
 #[async_trait::async_trait]
 impl Model for Conflict {

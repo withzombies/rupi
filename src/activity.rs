@@ -141,7 +141,10 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|j| j["name"].as_str())
+            .filter_map(|j| match j["reuse_for"].as_str() {
+                Some(path) => Some(format!("reuse for {path}")),
+                None => j["name"].as_str().map(str::to_owned),
+            })
             .collect::<Vec<_>>()
             .join(", "),
         "update_plan" => a["plan"]

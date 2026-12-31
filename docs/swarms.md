@@ -20,7 +20,15 @@ Use **`/swarm`** when agents need to coordinate on a shared message board. For e
 
 Inspection and assignment use different tools. Some local models answer the inspection request with text saying they cannot start workers. Rupi discards that reply and switches to the assignment tool. When the budget permits, the lead can retry once if it returns only text or unavailable tools. It also gets one chance to correct a rejected assignment batch, such as two workers with the same name. A second failure of either kind ends the run with a launch error.
 
-The advertised `subagent` tool takes a `tasks` array of `{name, task}` objects. Some models send a single object directly. Rupi treats exactly those two string fields as a one-item batch. The same worker limits and permissions apply, including the minimum team size at swarm startup.
+The `subagent` tool takes a `tasks` array of `{name, task}` objects. Some models send a single task directly. Rupi accepts that form with the same fields, worker limits and permissions, including the minimum team size at swarm startup.
+
+For swarm follow-ups, the lead's roster shows up to six recent project files alongside the idle workers who edited or read them. The lead can reuse the name directly or add `reuse_for` to a task. For example, this assignment goes to the available editor of `src/http.rs`, then an available reader if there is no idle editor. If neither is available, Rupi uses `http-fix`.
+
+```json
+{"tasks":[{"name":"http-fix","reuse_for":"src/http.rs","task":"Fix the empty header case and run the focused test."}]}
+```
+
+For an independent check, the lead can use a fresh name and omit `reuse_for`. File matches come from successful `read`, `edit` and `write` calls within this turn. They never grant write access or bypass file ownership. If two assignments would start the same worker, Rupi asks the lead to group the tasks before any start.
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.
 

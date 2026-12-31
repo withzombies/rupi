@@ -236,6 +236,7 @@ impl Board {
 struct Job {
     name: String,
     task: String,
+    reuse_for: Option<PathBuf>,
 }
 
 // Nemo sometimes returns a single array item as the whole call. Keep one
@@ -243,7 +244,9 @@ struct Job {
 // team size. Don't infer intent if there are any additional fields.
 fn normalize_assignment(call: &mut Call) {
     if call.name == "subagent"
-        && call.args.as_object().is_some_and(|obj| obj.len() == 2)
+        && call.args.as_object().is_some_and(|obj| {
+            obj.len() == 2 || (obj.len() == 3 && call.args["reuse_for"].is_string())
+        })
         && call.args["name"].is_string()
         && call.args["task"].is_string()
     {
@@ -476,7 +479,7 @@ impl Agent {
                         .event(who, Event::Next("Planning the next swarm assignments"));
                     history.push(Message::User(format!(
                         "[Swarm] {} Reuse available workers for the next independent tasks. Respect current user instructions.",
-                        run.board.pool.status()
+                        run.board.pool.status(who)
                     )));
                 }
                 let integrating = stage.integrating();
@@ -513,7 +516,7 @@ impl Agent {
                         quiet_polls = 0;
                         history.push(Message::User(format!(
                             "[Swarm posts] {}\n{posts}",
-                            run.board.pool.status()
+                            run.board.pool.status(who)
                         )));
                         if !integrating {
                             break;
@@ -681,7 +684,7 @@ impl Agent {
                             if run.board.read(who, run.cursor).1.is_empty() {
                                 history.push(Message::User(format!(
                                     "Continue coordinating. {}",
-                                    run.board.pool.status()
+                                    run.board.pool.status(who)
                                 )));
                             }
                             continue;
@@ -834,7 +837,7 @@ impl Agent {
                     } else {
                         uncoordinated += 1;
                         if uncoordinated == 4 {
-                            history.push(Message::User(format!("[Swarm] {} Check progress and unblock workers before continuing your work.",run.board.pool.status())));
+                            history.push(Message::User(format!("[Swarm] {} Check progress and unblock workers before continuing your work.",run.board.pool.status(who))));
                         }
                     }
                 }
@@ -879,6 +882,18 @@ impl Agent {
         );
         let mut names = HashSet::new();
         for j in &jobs {
+            if let Some(file) = &j.reuse_for {
+                ensure!(
+                    run.mode.is_swarm()
+                        && !stage.launching()
+                        && file.is_relative()
+                        && file.file_name().is_some()
+                        && !file
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir),
+                    "reuse_for takes a project-relative file on a swarm follow-up"
+                );
+            }
             ensure!(
                 !j.task.trim().is_empty()
                     && !j.name.is_empty()

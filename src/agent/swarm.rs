@@ -5,6 +5,10 @@ use futures_util::stream::FuturesUnordered;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Weak;
 
+mod files;
+
+const ROSTER_BYTES: usize = 3500;
+
 /// Effects observed by the harness during one assignment. A model may fail
 /// during a large generation or ignore its final request for a report.
 #[derive(Default)]
@@ -308,7 +312,7 @@ impl Board {
         if self.pool.active() {
             answer.push_str(&format!(
                 "\nWorker status at interruption: {}",
-                self.pool.status()
+                self.pool.status("lead")
             ));
         }
         for todo in self
@@ -475,7 +479,7 @@ impl Run<'_> {
             .wait(self.who, &mut self.cursor, wait, observer)
             .await;
         self.last_check = self.cursor;
-        let mut result = format!("{}\n{posts}", self.board.pool.status());
+        let mut result = format!("{}\n{posts}", self.board.pool.status(self.who));
         if !recent.is_empty() {
             recent.reverse();
             let recap = format!(
@@ -504,6 +508,7 @@ struct State {
     idle: HashMap<String, (Vec<Message>, usize)>,
     first_batch: usize,
     completed: usize,
+    files: files::Recent,
 }
 impl State {
     fn available(&self, limit: usize) -> usize {
@@ -576,7 +581,7 @@ impl Pool {
         let state = self.state.lock().unwrap();
         (state.completed > state.first_batch).then_some(state.completed)
     }
-    pub fn status(&self) -> String {
+    pub fn status(&self, who: &str) -> String {
         let state = self.state.lock().unwrap();
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
@@ -590,18 +595,22 @@ impl Pool {
             active.join(", "),
             idle.join(", ")
         );
-        if status.len() > 3500 {
-            status.truncate(status.floor_char_boundary(3500));
+        if who == "lead" {
+            state.suggest_workers(&mut status);
+        }
+        if status.len() > ROSTER_BYTES {
+            status.truncate(status.floor_char_boundary(ROSTER_BYTES));
             status.push('…');
         }
         status
     }
-    pub fn submit(&self, jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
+    pub fn submit(&self, mut jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
         let mut state = self.state.lock().unwrap();
         ensure!(
             jobs.len() <= state.available(limit),
             "worker limit {limit}; wait for a report before launching more"
         );
+        state.reuse_workers(&mut jobs)?;
         for job in &jobs {
             ensure!(
                 !state.active.contains_key(&job.name),
@@ -642,7 +651,7 @@ impl Pool {
         Ok(format!(
             "Started {}. {} Share decisions via post. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
             names.join(", "),
-            self.status()
+            self.status("lead")
         ))
     }
     // For ordinary delegation publish a report and
@@ -729,7 +738,7 @@ impl Pool {
         // Keep the system prefix stable across peer changes and follow-ups.
         // Model-authored assignments belong in the conversation.
         history.push(Message::User(if mode.is_swarm() {
-            format!("{}\n\n[Team] {}", job.task, self.status())
+            format!("{}\n\n[Team] {}", job.task, self.status(&name))
         } else {
             job.task
         }));
@@ -762,6 +771,9 @@ impl Pool {
             state.active.remove(&name);
             if mode.is_swarm() {
                 state.completed += 1;
+                if history.is_empty() {
+                    state.files.forget(&name);
+                }
                 state.idle.insert(name.clone(), (history, cursor));
             } else {
                 state.reports.push(crate::context::with_marker(

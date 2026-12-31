@@ -182,6 +182,9 @@ impl Agent {
             result
         };
         claim.finish(run, result.is_ok());
+        if result.is_ok() && run.mode.is_swarm() && !run.lead() {
+            run.board.pool.remember_file(run.who, files, call);
+        }
         result
     }
 
