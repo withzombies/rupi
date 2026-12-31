@@ -74,17 +74,18 @@ pub(crate) struct Profile {
     pub effort: Effort,
     pub max_tokens: u32,
     worker_ceiling: usize,
+    thinking_flag: bool,
 }
 
 fn superalloy_profile(id: &str) -> Option<Profile> {
     let id = id.to_ascii_lowercase();
     let model = id.rsplit('/').next()?;
-    let effort = if id.contains("nemochonk") {
-        Effort::Low
+    let (effort, thinking_flag) = if id.contains("nemochonk") {
+        (Effort::Low, false)
     } else if model == "qwen4-35b-a3b" || model.starts_with("qwen4-35b-a3b-") {
         // This model can spend more than 8K tokens before its first call.
         // Leave its reasoning policy to the server unless the user selects one.
-        Effort::Default
+        (Effort::Default, true)
     } else {
         return None;
     };
@@ -92,6 +93,7 @@ fn superalloy_profile(id: &str) -> Option<Profile> {
         effort,
         max_tokens: 32768,
         worker_ceiling: 31,
+        thinking_flag,
     })
 }
 
@@ -588,7 +590,10 @@ impl HttpModel {
         if let Some(effort) = effort
             && effort != Effort::Default
         {
-            if open {
+            if open && effort == Effort::None && ep.profile.is_some_and(|p| p.thinking_flag) {
+                // Superalloy's Qwen template rejects "none" as an effort label.
+                body["enable_thinking"] = json!(false);
+            } else if open {
                 body["reasoning_effort"] = json!(effort.label());
             } else if effort == Effort::None {
                 body["thinking"] = json!({"type":"disabled"});

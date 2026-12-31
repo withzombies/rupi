@@ -132,12 +132,15 @@ fn qwen_catalog(slots: usize) -> String {
 
 #[test]
 fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
-    for (flags, tokens, effort) in [
-        (vec![], 32768, None),
+    for (flags, tokens, effort, thinking) in [
+        (vec![], 32768, None, None),
+        (vec!["--effort", "none"], 32768, None, Some(false)),
+        (vec!["--effort", "default"], 32768, None, None),
         (
             vec!["--max-tokens", "8192", "--effort", "medium"],
             8192,
             Some("medium"),
+            None,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -154,6 +157,7 @@ fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
         let request = &requests[1].1;
         assert_eq!(request["max_tokens"], tokens);
         assert_eq!(request["reasoning_effort"].as_str(), effort);
+        assert_eq!(request["enable_thinking"].as_bool(), thinking);
     }
 }
 
