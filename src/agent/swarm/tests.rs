@@ -43,6 +43,40 @@ fn follow_up(name: &str, path: &str) -> Job {
 }
 
 #[test]
+fn assignments_include_existing_peers_and_leave_live_details_on_board() -> Result<()> {
+    let pool = Pool::new(3);
+    let start = |name: &str| {
+        pool.submit(
+            vec![Job {
+                name: name.into(),
+                task: format!("Inspect {name}.rs"),
+                reuse_for: None,
+            }],
+            Mode::PersistentSwarm,
+        )
+    };
+    start("core")?;
+    pool.take_jobs(Mode::PersistentSwarm);
+    pool.activity("core", Some("read"));
+    pool.state
+        .lock()
+        .unwrap()
+        .idle
+        .insert("docs".into(), (vec![], 0));
+    start("ui")?;
+    let (jobs, names) = pool.take_jobs(Mode::PersistentSwarm);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(&*names, "Active: [core, ui]. Idle: [docs].");
+    let board = pool.status("ui");
+    assert!(board.contains("Inspect core.rs") && board.contains("read"));
+    start("docs")?;
+    let (_, next) = pool.take_jobs(Mode::PersistentSwarm);
+    assert_eq!(&*next, "Active: [core, docs, ui]. Idle: [].");
+    assert_eq!(&*names, "Active: [core, ui]. Idle: [docs].");
+    Ok(())
+}
+
+#[test]
 fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quiet() -> Result<()> {
     let pool = Pool::new(8);
     let start = |names: &[&str]| {

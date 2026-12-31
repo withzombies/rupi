@@ -157,6 +157,14 @@ async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Resul
                 "check second path"
             };
             assert!(scope.trim_start().starts_with(task));
+            assert_eq!(scope.matches("check ").count(), 1, "{scope}");
+            let (_, team) = scope.split_once("[Team] ").unwrap();
+            let names = if mode == Mode::Swarm {
+                "Active: [north, south]. Idle: []."
+            } else {
+                "lead, north, south"
+            };
+            assert_eq!(team.lines().next(), Some(names), "{scope}");
         }
     }
     Ok(())
@@ -179,6 +187,7 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
                 assert_eq!(previous, &wire);
                 assert!(
                     matches!(r.messages.last(), Some(Message::User(s)) if s.starts_with("check second")
+                        && s.contains("Active: [dev]. Idle: [].")
                         && s.ends_with("Your worker name is dev."))
                 );
                 assert!(r.system.contains("latest assignment"));

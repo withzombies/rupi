@@ -9,6 +9,12 @@ mod files;
 
 const ROSTER_BYTES: usize = 3500;
 
+enum Roster {
+    Assignment,
+    Board,
+    Lead(String),
+}
+
 /// Effects observed by the harness during one assignment. A model may fail
 /// during a large generation or ignore its final request for a report.
 #[derive(Default)]
@@ -695,15 +701,20 @@ impl Pool {
     }
     pub fn status(&self, who: &str) -> String {
         let state = self.state.lock().unwrap();
-        Self::roster(&state, (who == "lead").then(|| self.slots(&state)))
+        let view = if who == "lead" {
+            Roster::Lead(self.slots(&state))
+        } else {
+            Roster::Board
+        };
+        Self::roster(&state, view)
     }
-    fn roster(state: &State, lead_notice: Option<String>) -> String {
+    fn roster(state: &State, view: Roster) -> String {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
-        let prefix = lead_notice
-            .as_ref()
-            .map(|s| format!("{s} "))
-            .unwrap_or_default();
+        let prefix = match &view {
+            Roster::Lead(notice) => format!("{notice} "),
+            _ => String::new(),
+        };
         let idle = idle.join(", ");
         let roster = |describe: fn(&str, &Activity) -> String| {
             let active = state
@@ -714,15 +725,22 @@ impl Pool {
                 .join(", ");
             format!("{prefix}Active: [{active}]. Idle: [{idle}].")
         };
-        // Drop task descriptions before live progress, and progress before names.
-        let mut status = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
-        if status.len() > ROSTER_BYTES {
-            status = roster(|name, a| format!("{name} ({})", a.progress()));
-        }
-        if status.len() > ROSTER_BYTES {
-            status = roster(|name, _| name.to_owned());
-        }
-        if lead_notice.is_some() {
+        // Assignments need addresses for handoffs. Keep other tasks and
+        // live progress on the board, out of every worker's history.
+        let names = || roster(|name, _| name.to_owned());
+        let mut status = if matches!(view, Roster::Assignment) {
+            names()
+        } else {
+            let mut details = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
+            if details.len() > ROSTER_BYTES {
+                details = roster(|name, a| format!("{name} ({})", a.progress()));
+            }
+            if details.len() > ROSTER_BYTES {
+                details = names();
+            }
+            details
+        };
+        if matches!(view, Roster::Lead(_)) {
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
@@ -791,7 +809,7 @@ impl Pool {
         let result = if mode.is_swarm() {
             format!(
                 "Started {names}. {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
-                Self::roster(&state, Some(capacity))
+                Self::roster(&state, Roster::Lead(capacity))
             )
         } else {
             format!(
@@ -849,11 +867,25 @@ impl Pool {
         reports.push(self.slots(&state));
         Some((count, reports.join("\n")))
     }
+    // Snapshot names once per batch, before a fast sibling can finish.
+    fn take_jobs(&self, mode: Mode) -> (VecDeque<Job>, Arc<str>) {
+        let mut state = self.state.lock().unwrap();
+        let queued = std::mem::take(&mut state.jobs);
+        let team = if queued.is_empty() {
+            Arc::default()
+        } else if mode.is_swarm() {
+            Self::roster(&state, Roster::Assignment).into()
+        } else {
+            let names = queued.iter().map(|j| j.name.as_str()).collect::<Vec<_>>();
+            format!("lead, {}", names.join(", ")).into()
+        };
+        (queued, team)
+    }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {
         let mut running = FuturesUnordered::new();
         let mut cold = !agent.worker_worktrees && !board.project_context.is_empty();
         loop {
-            let queued = std::mem::take(&mut self.state.lock().unwrap().jobs);
+            let (queued, team) = self.take_jobs(mode);
             if cold && let Some(first) = queued.front() {
                 cold = false;
                 let timeout = agent.model.worker_prefill_timeout(queued.len());
@@ -865,13 +897,9 @@ impl Pool {
                     });
                 }
             }
-            let roster: Arc<[String]> = if mode.is_swarm() {
-                Arc::default()
-            } else {
-                queued.iter().map(|j| j.name.clone()).collect()
-            };
+            let report_limit = (MAX / queued.len().max(1)).saturating_sub(1);
             for job in queued {
-                running.push(self.worker(agent, board, job, mode, roster.clone()))
+                running.push(self.worker(agent, board, job, mode, team.clone(), report_limit))
             }
             tokio::select! {
                 _=self.launch.notified()=>(),
@@ -904,7 +932,8 @@ impl Pool {
         board: &Board,
         job: Job,
         mode: Mode,
-        roster: Arc<[String]>,
+        team: Arc<str>,
+        report_limit: usize,
     ) {
         let name = job.name;
         let (mut history, cursor) = self
@@ -924,11 +953,6 @@ impl Pool {
         agent.observer.event(&name, Event::Start(&job.task));
         // Put per-worker details after the shared instructions and tools.
         // Reassignments keep the original history and refresh identity here.
-        let team = if mode.is_swarm() {
-            self.status(&name)
-        } else {
-            format!("lead, {}", roster.join(", "))
-        };
         history.push(Message::User(format!(
             "{}\n\n[Team] {team}\nYour worker name is {name}.",
             job.task
@@ -1000,7 +1024,7 @@ impl Pool {
             } else {
                 state.reports.push(crate::context::with_marker(
                     &format!("[{name}] {report}"),
-                    (MAX / roster.len()).saturating_sub(1),
+                    report_limit,
                     "\n[report shortened]\n",
                 ));
             }
