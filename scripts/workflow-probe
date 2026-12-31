@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Replay one recorded launch with a candidate workflow schema. Never run tool calls."""
+
+import argparse
+import graphlib
+import http.client
+import json
+import os
+import re
+import runpy
+import sqlite3
+from pathlib import Path
+
+capture = runpy.run_path(str(Path(__file__).resolve().with_name("prompt-eval")))
+OWNERS = ("owners", "interfaces")
+
+
+def prepare(body, variant):
+    """Operate on a fresh expansion. Keep the inspection, user request and limits unchanged."""
+    tools = body.get("tools", [])
+    if len(tools) != 1 or tools[0]["function"]["name"] != "subagent":
+        raise ValueError("Select a launch request offering only subagent")
+    fn = tools[0]["function"]
+    params = fn["parameters"]["properties"]
+    batch = params["tasks"]
+    limit = batch["maxItems"]
+    if variant == "control":
+        return limit
+    system, hint = body["messages"][0], body["messages"][-1]
+    if system["role"] != "system" or hint["role"] != "user":
+        raise ValueError("Expected a post-inspection launch")
+    prefix, sep, request = hint["content"].partition("\n\nUser request\n")
+    start, match, guide = prefix.partition(" To build, fix or improve,")
+    if not sep or not match or not start.startswith("[rupi] "):
+        raise ValueError("Unsupported launch prompt. Select a recorded post-inspection decision")
+    _, excerpts, rest = guide.partition(" Some results are excerpts.")
+    system["content"] = (
+        system["content"].replace("the swarm lead", "the workflow lead", 1)
+        .replace("Use fewer for narrow or serial tasks.",
+                 "Use fewer for narrow tasks. Include later jobs in this plan with after "
+                 "naming the earlier jobs they depend on.", 1)
+        .replace("For example, preserve mixed case and add a failing test.",
+                 "Keep independent jobs free to start immediately.", 1)
+    )
+    fn["description"] = (
+        "Plan the work in one batch. Each named job starts as soon as its inputs are ready. "
+        "Reports go to the lead and direct dependents."
+    )
+    item = batch["items"]
+    props = item["properties"]
+    props["name"]["description"] = (
+        "Short unique component name. ASCII letters, digits, hyphens, underscores. "
+        "Reserved names include lead, review, you and all."
+    )
+    props["after"] = {
+        "type": "array", "items": {"type": "string"},
+        "description": "Only jobs whose output this job needs first. List their names. "
+                       "Omit for independent work.",
+    }
+    plan = " For changes, give most jobs concrete code and tests."
+    if variant in OWNERS:
+        props["outputs"] = {
+            "type": "array", "items": {"type": "string"},
+            "description": "Project-relative files this worker will create or edit. "
+                           "A file has only one writer. Empty for review.",
+        }
+        props["after"]["description"] = (
+            "List earlier job names required for a file, test or API. Independent work uses []."
+        )
+        props["task"]["description"] = (
+            "Start with the implementation or test to deliver. State interfaces, constraints "
+            "and how to check. For a review, identify the risk to check."
+        )
+        item["required"].extend(["outputs", "after"])
+        params["shared"]["description"] = (
+            "Scope and constraints that apply to every job. Assign individual responsibilities in tasks."
+        )
+        plan += (
+            " Assign the implementation first, then its tests, integration and docs. "
+            "Put each file to change in its owner’s outputs. Set after for jobs that need a new "
+            "file or interface. Test existing public behavior in parallel. Use focused reviews "
+            "alongside implementation. No edits for a review request or question."
+        )
+    else:
+        plan += (
+            " Assign implementations and independent tests first. A test of a new API can list "
+            "its author in after. Run focused reviews alongside implementation. "
+            "No edits for review requests or questions."
+        )
+    if variant == "interfaces":
+        plan += (
+            " In shared, name the boundary between components. One author owns each shared type "
+            "or operation. Others import it. Give one worker a final end-to-end check after its "
+            "inputs are ready."
+        )
+    hint["content"] = (
+        start + plan + " Each job without dependencies starts immediately. Workers have no board. "
+        "They receive files from the workspace and the reports of their prerequisites. "
+        "Only use after for real dependencies. Give one worker each change or check."
+        + excerpts + rest + sep + request
+    )
+    return limit
+
+
+def measure(reply, limit, variant):
+    call = capture["single"](reply, "subagent")
+    batch = capture["arguments"](call) if call else {}
+    errors = set() if call else {"tool"}
+    tasks = batch.get("tasks", [])
+    if not isinstance(tasks, list):
+        tasks = []
+        errors.add("tasks")
+    if not isinstance(batch.get("shared", ""), str):
+        errors.add("shared")
+    if len(tasks) > limit:
+        errors.add("excess")
+    edges, paths = {}, set()
+    conflicts = authors = 0
+    for task in tasks:
+        if not isinstance(task, dict):
+            errors.add("assignment")
+            continue
+        name = task.get("name")
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", name)
+                or name in ("lead", "review", "you", "all") or name in edges):
+            errors.add("name")
+            continue
+        if not isinstance(task.get("task"), str) or not task["task"].strip():
+            errors.add("objective")
+        if variant in OWNERS:
+            errors.update("missing-" + key for key in ("after", "outputs") if key not in task)
+        after = task.get("after", [])
+        if not isinstance(after, list) or not all(isinstance(p, str) for p in after):
+            errors.add("after")
+            after = []
+        if len(after) != len(set(after)):
+            errors.add("duplicate-edge")
+        edges[name] = after
+        outputs = task.get("outputs", [])
+        if not isinstance(outputs, list) or not all(isinstance(p, str) for p in outputs):
+            errors.add("outputs")
+            continue
+        authors += bool(outputs)
+        for path in outputs:
+            if (not path.strip() or "\0" in path or any(p in ("", ".", "..") for p in path.split("/"))):
+                errors.add("path")
+                continue
+            conflicts += path in paths
+            paths.add(path)
+    if not edges:
+        errors.add("empty")
+    if any(p not in edges for deps in edges.values() for p in deps):
+        errors.add("dangling")
+    try:
+        graphlib.TopologicalSorter(edges).prepare()
+    except graphlib.CycleError:
+        errors.add("cycle")
+    return batch, dict(
+        n=len(edges), roots=sum(not deps for deps in edges.values()),
+        dependencies=sum(map(len, edges.values())), conflicts=conflicts,
+        files=len(paths) if variant in OWNERS else None,
+        authors=authors if variant in OWNERS else None, errors=sorted(errors),
+    )
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--session-dir", type=Path, default=Path.home() / ".rupi" / "sessions")
+    p.add_argument("--session", required=True)
+    p.add_argument("--request", type=int, required=True)
+    p.add_argument("--variant", choices=("control", "deps", *OWNERS), required=True)
+    p.add_argument("--seed", type=int)
+    p.add_argument("--live", action="store_true", help="Send one request to local Superalloy")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--out", type=Path, help="New private file for the proposed assignments")
+    args = p.parse_args()
+    if not 1 <= args.port <= 65535 or (args.seed is not None and not 0 <= args.seed < 2**64):
+        p.error("Invalid port or seed")
+    if args.out and (not args.live or args.out.exists()):
+        p.error("--out needs --live and a new destination")
+    try:
+        where = argparse.Namespace(
+            session=args.session, request=args.request, agent="lead",
+            profile=False, details=False, tool="subagent",
+        )
+        with capture["recording"](args.session_dir.resolve() / "sessions.sqlite3") as db:
+            row, _, _ = next(capture["requests"](db, where))
+            body = capture["expand"](db, row)
+        limit = prepare(body, args.variant)
+        if args.seed is not None:
+            body["seed"] = args.seed
+        data = dict(variant=args.variant, seed=args.seed, capacity=limit,
+                    request_bytes=len(capture["request_bytes"](body)))
+        if args.live:
+            reply, reason, metrics = capture["infer"](body, args.port)
+            proposal, score = measure(reply, limit, args.variant)
+            data.update(reason=reason, metrics=metrics, score=score)
+            if args.out:
+                with open(args.out, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+                    json.dump(dict(data, proposal=proposal), out, indent=2)
+        print(json.dumps(data))
+    except (ValueError, OSError, http.client.HTTPException, sqlite3.Error, KeyError, TypeError, IndexError) as e:
+        p.error(str(e))
+
+
+if __name__ == "__main__":
+    main()

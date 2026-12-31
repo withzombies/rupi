@@ -10,6 +10,32 @@ This experiment asks whether starting dependent work on completion helps coding 
 
 The two direct trials isolate dependency scheduling. Comparing the board with ordinary workers also changes their prompts and tool lists. In all three trials, the dispatcher listens for completion events. It does not ask the model to poll. A regular swarm with a model directing work can revise the plan, integrate changes or create additional tasks. Measure that separately.
 
+## Test whether the lead can plan the work
+
+Use `scripts/workflow-probe` from the recorded project's directory. Choose a post-inspection launch that offered the lead only `subagent`. Pass the same request number, session and seed to each variant. The tool keeps the inspection, user request, permissions and limits. It expands the recorded request offline by default. With `--live` it sends one planning request to local Superalloy and reports the proposed jobs without executing them.
+
+```sh
+RUPI="$HOME/src/rupi"
+SESSION=your_recording_id
+REQUEST=2
+"$RUPI/scripts/workflow-probe" --session "$SESSION" --request "$REQUEST" --variant deps
+for variant in control deps owners interfaces; do
+  "$RUPI/scripts/workflow-probe" --session "$SESSION" --request "$REQUEST" \
+    --variant "$variant" --seed 941 --live
+done
+```
+
+| Variant | Launch request |
+|---|---|
+| `control` | Recorded prompt and schema |
+| `deps` | Workflow directions with optional `after` |
+| `owners` | Required arrays for prerequisites and owned paths |
+| `interfaces` | Same as owners, plus shared interface ownership and a final integration check |
+
+Use `--out FILE` with a live run to retain the proposed tool arguments and measurements in a new private file. The proposal can contain private project details. It is separate from the execution plan. Check it manually for scope, task quality, overlapping responsibilities and user limits.
+
+The score counts named jobs, independent roots, declared dependency edges, malformed assignments and repeated output paths. An author here means the proposed output list is nonempty. Variants without output declarations show null for author and file counts. The checker cannot establish that two paths refer to different files, that an API is compatible, or that a worker will make an edit. Use the worker trials to measure actual delivery.
+
 ## Export the plan
 
 From the project where Rupi ran, find lead requests that assigned independent work. Select the same user goal throughout. Choose a fresh name for each task. An idle worker's earlier context is unavailable here, so the exporter rejects `reuse_for` and duplicate names. A recorded tool call is a proposal. Check it against the original launch result.

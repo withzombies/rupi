@@ -199,6 +199,94 @@ class Replay(unittest.TestCase):
             self.assertNotIn("Traceback", result.stderr)
             self.assertFalse((self.root / "plan.json").exists())
 
+    def record_launch(self):
+        self.body["messages"][0]["content"] = "You are rupi, the swarm lead. Preserve permissions."
+        self.body["messages"].append({"role": "user", "content": (
+            "[rupi] Use up to 5 workers. To build, fix or improve, assign most workers to code."
+            " Some results are excerpts. Only you can access result_page."
+            "\n\nUser request\nUse two. To build, fix or improve, keep this text."
+        )})
+        self.body["tools"] = [{"type": "function", "function": {
+            "name": "subagent", "parameters": {"properties": {
+                "shared": {"type": "string"},
+                "tasks": {"maxItems": 5, "items": {
+                    "properties": {"name": {"type": "string"}, "task": {"type": "string"}},
+                    "required": ["name","task"],
+                }},
+            }},
+        }}]
+        self.record(1, response(call("subagent", {"tasks": [{"name": "code", "task": "do it"}]})))
+
+    def probe(self, variant, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT.with_name("workflow-probe")), "--session-dir", ".",
+             "--session", SESSION, "--request", "1", "--variant", variant, *args],
+            cwd=self.root, text=True, capture_output=True, timeout=10,
+        )
+
+    def test_workflow_probe_preserves_recorded_input_and_never_dispatches(self):
+        self.record_launch()
+        tasks = [
+            {"name": "api", "task": "private code", "outputs": ["api.rs"], "after": []},
+            {"name": "test", "task": "verify", "outputs": ["test.rs"], "after": ["api"]},
+        ]
+        reply = response(call("subagent", {"tasks": tasks, "shared": "private plan"}), text="discard me")
+        live = self.local_server(reply, reply)
+        dry = self.probe("owners", *live[1:])
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(self.sent, [])
+        self.assertNotIn("private", dry.stdout)
+        path = self.root / "proposal.json"
+        actual = self.probe("interfaces", *live, "--out", str(path), "--seed", "941")
+        self.assertEqual(actual.returncode, 0, actual.stderr)
+        self.assertNotIn("private", actual.stdout)
+        score = json.loads(actual.stdout)["score"]
+        self.assertEqual((score["n"], score["roots"], score["dependencies"], score["authors"]), (2,1,1,2))
+        self.assertEqual(score["errors"], [])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["messages"][1:-1], self.body["messages"][1:-1])
+        self.assertIn("Preserve permissions.", self.sent[0]["messages"][0]["content"])
+        hint = self.sent[0]["messages"][-1]["content"]
+        self.assertTrue(hint.endswith(self.body["messages"][-1]["content"].split("code.")[-1]))
+        self.assertNotIn("private prompt", path.read_text())
+        self.assertNotIn("discard me", path.read_text())
+        self.assertEqual(json.loads(path.read_text())["proposal"]["tasks"], tasks)
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.assertEqual(self.sent[0]["seed"], 941)
+        schema = self.sent[0]["tools"][0]["function"]["parameters"]["properties"]["tasks"]
+        self.assertEqual(schema["maxItems"], 5)
+        self.assertIn("after", schema["items"]["required"])
+        self.assertIn("outputs", schema["items"]["required"])
+        self.assertNotEqual(self.probe("control", *live, "--out", str(path)).returncode, 0)
+        self.assertEqual(len(self.sent), 1)
+        control = self.probe("control", *live)
+        self.assertEqual(control.returncode, 0, control.stderr)
+        self.assertEqual(self.sent[-1], self.body)
+
+    def test_workflow_probe_counts_malformed_plans_without_filling_in_missing_work(self):
+        self.record_launch()
+        tasks = [
+            {"name": "a", "task": "new", "outputs": ["a.rs"], "after": ["b"]},
+            {"name": "b", "task": "test", "outputs": ["a.rs"], "after": ["a", "unknown"]},
+            {"name": "c", "task": "missing"},
+        ]
+        live = self.local_server(response(call("subagent", {"tasks": tasks})), response(text="no plan"))
+        result = self.probe("owners", *live)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        score = json.loads(result.stdout)["score"]
+        self.assertEqual(score["conflicts"], 1)
+        self.assertEqual(set(score["errors"]), {"cycle", "dangling", "missing-after", "missing-outputs"})
+        result = self.probe("deps", *live)
+        self.assertIn("tool", json.loads(result.stdout)["score"]["errors"])
+
+    def test_workflow_probe_refuses_unrelated_requests_offline(self):
+        self.record(1, response(call("update_plan", {"plan": self.plan})))
+        live = self.local_server()
+        result = self.probe("deps", *live)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.sent, [])
+
     def invoke(self, *args, ok=True):
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--session-dir", ".", *args],
