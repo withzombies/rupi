@@ -14,7 +14,9 @@ const ROSTER_BYTES: usize = 3500;
 #[derive(Default)]
 pub(super) struct Progress {
     files: Vec<String>,
-    // Count repeat edits and changes beyond the six paths in the report.
+    // Rewriting identical content mustn't renew a blocked search forever.
+    // Keep counting new edits even beyond the six paths in the report.
+    recent_changes: persistent::Recent,
     pub(super) changes: usize,
     shell: Option<String>,
     interruptions: usize,
@@ -107,7 +109,9 @@ impl Progress {
             self.shell = Some(format!("Last bash result ({status}): {}", brief(command)));
         }
         let path = project_change(call, result)?;
-        self.changes += 1;
+        if self.recent_changes.record(call, result) {
+            self.changes += 1;
+        }
         if self.files.len() >= 6 {
             return None;
         }

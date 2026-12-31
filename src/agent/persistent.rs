@@ -134,11 +134,30 @@ impl Agent {
 }
 
 #[derive(Default)]
+pub(super) struct Recent(VecDeque<u64>);
+
+impl Recent {
+    // Ignore call IDs. New content at the same path or different results
+    // for the same check are evidence. Never retain file contents here.
+    pub(super) fn record(&mut self, call: &Call, result: &ToolResult) -> bool {
+        let mut hash = DefaultHasher::new();
+        (&call.name, &call.args, &result.content).hash(&mut hash);
+        let fingerprint = hash.finish();
+        let new = !self.0.contains(&fingerprint);
+        self.0.push_back(fingerprint);
+        if self.0.len() > 16 {
+            self.0.pop_front();
+        }
+        new
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Work {
     reports: usize,
     solo_steps: u8,
     idle: u32,
-    recent: VecDeque<u64>,
+    recent: Recent,
     progressed: bool,
     checked: bool,
     next: next::Search,
@@ -205,7 +224,7 @@ impl Work {
                         "No checks recorded yet. Try a relevant permitted investigation or alternative. If even inspection is blocked, explain why before confirming."
                     );
                 }
-                if let Some(next) = self.next.reconsider(run, step, self.recent.len()) {
+                if let Some(next) = self.next.reconsider(run, step, self.recent.0.len()) {
                     // Give a swarm lead room to act before the next regroup.
                     self.solo_steps = 0;
                     return Ok(next);
@@ -271,19 +290,10 @@ impl Work {
             call.name.as_str(),
             "finish_persistent" | "sleep" | "current_time" | "update_plan"
         );
-        // Ignore changing call IDs. A different result for the same request
-        // is new evidence. Keep only small fingerprints of recent operations.
         if result.error || matches!(call.name.as_str(), "current_time" | "update_plan") {
             return;
         }
-        let mut hash = DefaultHasher::new();
-        (&call.name, &call.args, &result.content).hash(&mut hash);
-        let fingerprint = hash.finish();
-        self.progressed |= !self.recent.contains(&fingerprint);
-        self.recent.push_back(fingerprint);
-        if self.recent.len() > 16 {
-            self.recent.pop_front();
-        }
+        self.progressed |= self.recent.record(call, result);
     }
 
     pub(super) async fn after_step(

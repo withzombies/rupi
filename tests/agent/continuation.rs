@@ -224,6 +224,38 @@ async fn open_checklist_triggers_distinct_next_tasks_before_a_genuine_blocker() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn rewriting_the_same_files_and_replanning_does_not_renew_the_search() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.max_steps = 28;
+    a.model = respond(|r| {
+        let steps = results(&r);
+        Ok(match steps.len() % 4 {
+            0 => call("write", json!({"path":"first", "content":"unchanged"})),
+            1 => call("write", json!({"path":"second", "content":"unchanged"})),
+            2 => checklist(),
+            _ => blocked(),
+        })
+    });
+    let mut s = Session::default();
+    let answer = a
+        .run(&mut s, "Improve the project", Mode::Persistent)
+        .await?;
+    assert!(answer.contains("Linux tooling is unavailable"), "{answer}");
+    assert_eq!(
+        s.messages
+            .iter()
+            .filter(|m| matches!(m, Message::Results(rs)
+            if rs[0].name == "finish_persistent"))
+            .count(),
+        4,
+        "one pass in each direction, then accept the blocker"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn meaningful_changes_renew_the_search_for_work_through_an_entire_night() -> Result<()> {
     // Simulate an hour of work per improvement without sleeping or burning a model call.
     struct Hourly(Arc<dyn Model>);
