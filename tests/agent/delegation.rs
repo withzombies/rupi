@@ -279,6 +279,7 @@ async fn rejected_assignments_explain_the_schema_and_cannot_consume_the_swarm_bu
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
             if r.agent != "lead" {
                 assert!(self.recover);
+                assert!(matches!(r.agent, "one" | "two-parts"));
                 return Ok(say("done"));
             }
             if let Some(Message::Results(v)) = r.messages.last()
@@ -296,7 +297,7 @@ async fn rejected_assignments_explain_the_schema_and_cannot_consume_the_swarm_bu
                     json!({"workers":[{"name":"one","task":"read"}]}),
                 )),
                 1 => {
-                    let second = if self.recover { "two" } else { "one" };
+                    let second = if self.recover { "two parts" } else { "one" };
                     Ok(call(
                         "subagent",
                         json!({"tasks":[
@@ -325,7 +326,7 @@ async fn rejected_assignments_explain_the_schema_and_cannot_consume_the_swarm_bu
         if recover {
             assert_eq!(result?, "integrated");
             assert!(session.messages.iter().any(|m| matches!(m,
-                Message::Results(v) if v[0].name == "subagent" && !v[0].error
+                Message::Results(v) if v[0].name == "subagent" && !v[0].error && v[0].content.contains("Started one, two-parts.")
             )));
         } else {
             let err = result.unwrap_err().to_string();

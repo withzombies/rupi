@@ -591,6 +591,38 @@ struct State {
     files: files::Recent,
 }
 impl State {
+    fn validate_jobs(&self, jobs: &mut [Job]) -> Result<()> {
+        let mut names = HashSet::new();
+        for (i, job) in jobs.iter_mut().enumerate() {
+            // Recover a label such as "response review" without accidentally
+            // resuming another worker's history, checkout or step budget.
+            if job.name.contains(' ') && job.name.len() <= 48 {
+                job.name = job
+                    .name
+                    .split(' ')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                ensure!(
+                    !self.active.contains_key(&job.name)
+                        && !self.idle.contains_key(&job.name)
+                        && !self.remaining.contains_key(&job.name),
+                    "tasks[{i}] would match an existing worker after replacing spaces. Use its exact name to resume it or choose a unique name."
+                );
+            }
+            ensure!(
+                !job.task.trim().is_empty()
+                    && !job.name.is_empty()
+                    && job.name.len() <= 48
+                    && !matches!(job.name.as_str(), "lead" | "review" | "you" | "all")
+                    && job.name.chars().all(worker_name_char)
+                    && names.insert(&job.name),
+                "Check tasks[{i}]. Use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
+            )
+        }
+        Ok(())
+    }
+
     fn finish_assignment(&mut self, name: &str) {
         if self.active.remove(name).is_some_and(|a| !a.predates_edit) {
             self.completed += 1;
@@ -765,6 +797,7 @@ impl Pool {
             self.limit,
             self.slots(&state)
         );
+        state.validate_jobs(&mut jobs)?;
         let routes = state.reuse_workers(&mut jobs)?;
         for job in &jobs {
             ensure!(

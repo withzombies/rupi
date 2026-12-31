@@ -55,6 +55,66 @@ fn follow_up(name: &str, path: &str) -> Job {
 }
 
 #[test]
+fn worker_names_recover_spaces_before_batch_dispatch() -> Result<()> {
+    for mode in [Mode::Swarm, Mode::PersistentSwarm, Mode::Chat] {
+        let pool = Pool::new(31);
+        let jobs = [
+            "hpack",
+            "hpackreview",
+            "h2response",
+            "h2stream",
+            "h2requesttest",
+            "h2flow",
+            "h2hpackreview",
+            "h2response review",
+        ]
+        .map(|name| Job {
+            name: name.into(),
+            task: format!("task for {name}"),
+            shared: Some("shared constraints".into()),
+            reuse_for: None,
+        });
+        let receipt = pool.submit(jobs.into(), mode)?;
+        assert!(receipt.contains("h2response-review.") && receipt.contains("23 more workers"));
+        let (queued, _) = pool.take_jobs(mode);
+        assert_eq!(queued.len(), 8);
+        let job = queued.back().unwrap();
+        assert_eq!(job.name, "h2response-review");
+        assert_eq!(job.task, "task for h2response review");
+        assert_eq!(job.shared.as_deref(), Some("shared constraints"));
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_names_reject_ambiguous_repairs_before_starting_any_jobs() {
+    for name in [
+        "one two",
+        " review ",
+        "  ",
+        "a/b",
+        "a\nb",
+        "é",
+        "idle name",
+        "old name",
+    ] {
+        let pool = Pool::new(3);
+        pool.state
+            .lock()
+            .unwrap()
+            .idle
+            .insert("idle-name".into(), Default::default());
+        pool.spend("old-name", 0);
+        let result = pool.submit(
+            vec![follow_up("one-two", "a"), follow_up(name, "b")],
+            Mode::Swarm,
+        );
+        assert!(result.is_err(), "{name:?}");
+        assert!(!pool.active() && pool.state.lock().unwrap().jobs.is_empty());
+    }
+}
+
+#[test]
 fn assignments_include_existing_peers_and_leave_live_details_on_board() -> Result<()> {
     let pool = Pool::new(3);
     let start = |name: &str| {

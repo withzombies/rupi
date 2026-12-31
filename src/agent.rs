@@ -567,7 +567,6 @@ impl Agent {
         } else {
             None
         };
-        let mut names = HashSet::new();
         for j in &mut jobs {
             j.shared.clone_from(&shared);
             if let Some(file) = &j.reuse_for {
@@ -582,15 +581,6 @@ impl Agent {
                     "reuse_for takes a project-relative file on a swarm follow-up"
                 );
             }
-            ensure!(
-                !j.task.trim().is_empty()
-                    && !j.name.is_empty()
-                    && j.name.len() <= 48
-                    && !matches!(j.name.as_str(), "lead" | "review" | "you" | "all")
-                    && j.name.chars().all(worker_name_char)
-                    && names.insert(&j.name),
-                "use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
-            )
         }
         let status = run.board.accept_jobs(jobs, run.mode)?;
         tokio::task::yield_now().await;
