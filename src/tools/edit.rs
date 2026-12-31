@@ -25,6 +25,17 @@ fn replacements<'a>(text: &str, args: &'a Value) -> Result<Vec<Replacement<'a>>>
         let old = field(e, "oldText")?;
         ensure!(!old.is_empty(), "edit {n} has empty oldText");
         let i = text.find(old).with_context(|| {
+            // An exact replacement elsewhere is a clue, never proof the
+            // requested change took effect. Reject the whole batch as usual.
+            if let Some(new) = e["newText"].as_str().filter(|s| !s.is_empty())
+                && let Some(at) = text.find(new)
+                && text.rfind(new) == Some(at)
+            {
+                let line = 1 + newlines(&text[..at]);
+                return format!(
+                    "edit {n} oldText missing. newText already occurs once starting on line {line}. Nothing written. Check that location before retrying."
+                );
+            }
             format!("edit {n} oldText missing. Read the current file and match it exactly.")
         })?;
         // Looking from both ends catches overlapping matches (AA in AAA).

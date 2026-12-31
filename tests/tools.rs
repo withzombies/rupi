@@ -108,6 +108,40 @@ async fn ambiguous_edits_detect_overlapping_matches_on_the_same_line() {
 }
 
 #[tokio::test]
+async fn a_missing_edit_locates_an_exact_unique_replacement_without_claiming_success() {
+    let error = rejected_edit(
+        "α\r\nheading\r\nassert(\"\\u2003\")\r\nnext\r\n",
+        json!([
+            {"oldText":"heading","newText":"one\ntwo\nthree"},
+            {"oldText":"assert(\"\\u200b\")\r\nnext","newText":"assert(\"\\u2003\")\r\nnext"}
+        ]),
+    )
+    .await;
+    assert!(
+        error.contains("edit 2 oldText missing")
+            && error.contains("newText")
+            && error.contains("line 3")
+            && error.contains("Nothing written")
+            && !error.contains("assert("),
+        "{error}"
+    );
+
+    // Do not single out a position for deletions, absent replacements,
+    // or repeated text, including overlapping matches.
+    for new in ["", "absent", "head", "aa"] {
+        let error = rejected_edit(
+            "head\nhead\naaa",
+            json!([{"oldText":"missing", "newText":new}]),
+        )
+        .await;
+        assert!(
+            error.contains("oldText missing") && !error.contains("newText"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn ambiguous_edits_locate_the_first_and_last_match_in_the_original_file() {
     let apply = rejected_edit(
         "α\r\nA λ\r\nend\r\nB λ\r\nend\r\nC λ\r\nend\r\n",
