@@ -123,6 +123,56 @@ struct State {
     queue: Queue,
     failed: BTreeSet<String>,
     reports: BTreeMap<String, String>,
+    counts: Counts,
+}
+
+#[derive(serde::Serialize, Default)]
+struct Counts {
+    started: BTreeMap<String, f64>,
+    finished: BTreeMap<String, f64>,
+    calls: BTreeMap<String, usize>,
+    edits: BTreeMap<String, usize>,
+    first_edit: Option<f64>,
+    duplicates: usize,
+    failed_tools: usize,
+    replies: usize,
+    input: u64,
+    output: u64,
+    #[serde(skip)]
+    inspections: BTreeMap<String, String>,
+}
+
+impl Counts {
+    fn track(&mut self, who: &str, event: &Event<'_>, t: f64) {
+        match event {
+            Event::Start(_) => {
+                self.started.insert(who.into(), t);
+                eprintln!("start {who} {t:.2}");
+            }
+            Event::Done => {
+                self.finished.insert(who.into(), t);
+            }
+            Event::Tool(c) => {
+                *self.calls.entry(c.name.clone()).or_default() += 1;
+                if matches!(
+                    c.name.as_str(),
+                    "read" | "ls" | "grep" | "find" | "git_diff" | "git_status"
+                ) {
+                    let key = format!("{} {}", c.name, c.args);
+                    if self.inspections.entry(key).or_insert_with(|| who.into()) != who {
+                        self.duplicates += 1;
+                    }
+                }
+            }
+            Event::Result(r) if r.error => self.failed_tools += 1,
+            Event::Result(r) if r.changed_file() => {
+                self.first_edit.get_or_insert(t);
+                *self.edits.entry(who.into()).or_default() += 1;
+                eprintln!("change {who} {t:.2}");
+            }
+            _ => (),
+        }
+    }
 }
 
 impl Dispatch {
@@ -133,6 +183,7 @@ impl Dispatch {
                 queue: Queue::new(plan, a.workers, graph)?,
                 failed: BTreeSet::new(),
                 reports: BTreeMap::new(),
+                counts: Counts::default(),
             }),
             wake: tokio::sync::Notify::new(),
             start: Instant::now(),
@@ -210,12 +261,14 @@ impl Model for Dispatch {
 
 impl Observer for Dispatch {
     fn inferred(&self, who: &str, reply: &Reply) {
-        if who != "lead" && reply.calls.is_empty() {
-            self.state
-                .lock()
-                .unwrap()
-                .reports
-                .insert(who.into(), reply.text.clone());
+        if who != "lead" {
+            let mut s = self.state.lock().unwrap();
+            s.counts.replies += 1;
+            s.counts.input += reply.input_tokens.unwrap_or(0);
+            s.counts.output += reply.output_tokens.unwrap_or(0);
+            if reply.calls.is_empty() {
+                s.reports.insert(who.into(), reply.text.clone());
+            }
         }
     }
     fn event(&self, who: &str, event: Event<'_>) {
@@ -226,6 +279,8 @@ impl Observer for Dispatch {
             return;
         }
         let mut s = self.state.lock().unwrap();
+        s.counts
+            .track(who, &event, self.start.elapsed().as_secs_f64());
         match event {
             Event::WorkerFailed(_) | Event::WorkerCancelled(_) => {
                 s.failed.insert(who.into());
@@ -254,6 +309,52 @@ fn sample() -> Plan {
         {"name":"docs","task":"document behavior","after":["check","slow"]}
     ]}))
     .unwrap()
+}
+
+/// Point this at a *disposable* project. The model has normal file access in it.
+/// The fixed plan is supplied separately so file searches cannot read the answers.
+#[tokio::test]
+#[ignore = "requires a disposable project, explicit plan and local Superalloy"]
+async fn superalloy_workflow_trial() -> Result<()> {
+    let mode = std::env::var("RUPI_WORKFLOW_MODE")?;
+    ensure!(
+        matches!(mode.as_str(), "board" | "direct" | "workflow"),
+        "unknown mode"
+    );
+    let plan: Plan = serde_json::from_slice(&std::fs::read(std::env::var("RUPI_WORKFLOW_PLAN")?)?)?;
+    let directory = PathBuf::from(std::env::var("RUPI_DISPOSABLE_PROJECT")?).canonicalize()?;
+    let seconds = std::env::var("RUPI_WORKFLOW_SECONDS")
+        .unwrap_or("540".into())
+        .parse::<u64>()?;
+    let (mut agent, _) = superalloy(&Workspace::new(&directory)?).await?;
+    agent.access = Access::Write;
+    agent.max_steps = 24;
+    let dispatch = Dispatch::install(&mut agent, plan, mode == "workflow")?;
+    let run = if mode == "board" {
+        Mode::Swarm
+    } else {
+        Mode::Chat
+    };
+    let mut session = Session::default();
+    let result = tokio::time::timeout(
+        Duration::from_secs(seconds),
+        agent.run(&mut session, "Execute the recorded assignments", run),
+    )
+    .await;
+    let s = dispatch.state.lock().unwrap();
+    eprintln!(
+        "WORKFLOW {}",
+        json!({
+            "mode":mode,"elapsed":dispatch.start.elapsed().as_secs_f64(),
+            "timed_out":result.is_err(),"counts":s.counts,
+            "complete":s.queue.completed,"skipped":s.queue.skipped,"active":s.queue.active
+        })
+    );
+    if let Ok(answer) = result {
+        answer?;
+        ensure!(s.queue.finished(), "dispatcher returned early");
+    }
+    Ok(())
 }
 
 #[test]
@@ -305,6 +406,32 @@ fn workflow_control_releases_the_same_workers_together() -> Result<()> {
     let mut q = Queue::new(sample(), 31, false)?;
     assert_eq!(q.take_ready(), ["code", "slow", "check", "docs"]);
     Ok(())
+}
+
+#[test]
+fn workflow_metrics_count_confirmed_edits_and_cross_worker_inspections_only() {
+    let mut counters = Counts::default();
+    let command = setup_call(1, "read", json!({"path":"a.rs"}));
+    for name in ["a", "a", "b"] {
+        counters.track(name, &Event::Tool(&command.calls[0]), 0.01);
+    }
+    assert_eq!(counters.duplicates, 1);
+    let call = setup_call(2, "edit", json!({"path":"a.rs"}));
+    counters.track("a", &Event::Tool(&call.calls[0]), 0.3);
+    let mut r = rupi::ToolResult {
+        id: call.calls[0].id.clone(),
+        name: "edit".into(),
+        content: "failed".into(),
+        error: true,
+    };
+    counters.track("a", &Event::Result(&r), 0.5);
+    assert!(counters.first_edit.is_none());
+    counters.track("a", &Event::Tool(&call.calls[0]), 0.8);
+    r.error = false;
+    r.content = "changed".into();
+    counters.track("a", &Event::Result(&r), 1.0);
+    assert_eq!(counters.first_edit, Some(1.0));
+    assert_eq!(counters.edits.get("a"), Some(&1));
 }
 
 #[tokio::test]
