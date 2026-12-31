@@ -42,6 +42,7 @@ async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<
             );
         } else {
             assert!(r.system.contains("assigned files"), "{}", r.system);
+            assert!(r.system.contains("failing test first") && r.system.contains("changed files"));
             assert!(
                 r.system.contains("focused checks") && r.system.contains("full suite"),
                 "{}",

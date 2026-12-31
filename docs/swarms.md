@@ -117,7 +117,9 @@ For parallel experiments, `--worker-worktrees` creates a branch and checkout und
 
 Workers report their checkout paths. Inspect each with `git -C PATH status --short` and `git -C PATH diff`. Review untracked files separately. To integrate selected work, commit it in that checkout and cherry-pick the commit in the primary checkout when authorized. Rupi leaves these branches and worktrees in place for review. A passing test in a worker checkout covers only that checkout.
 
-`--workers` limits active workers. The lead is separate. An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
+`--workers` limits active workers. The lead is separate. The `subagent` schema shows the configured limit throughout the work phase. Launch results, board updates and direct reports tell the lead how many slots are free. Rupi checks the entire batch against actual capacity before starting anyone. If the batch is too large, the lead can reduce it or wait for a worker to finish.
+
+An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 

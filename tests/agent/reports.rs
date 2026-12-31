@@ -203,10 +203,10 @@ async fn final_writer_report_keeps_calls_and_checks_but_excerpts_long_reads() ->
                         json!({"tasks":[{"name":"writer","task":"write numbers"}]}),
                     )
                 } else {
-                    if r.tools.iter().any(|t| t.name == "wait_for_workers") {
+                    if !batch_reports(r.messages).contains("report with evidence") {
+                        assert!(r.tools.iter().any(|t| t.name == "wait_for_workers"));
                         return Ok(call("wait_for_workers", json!({})));
                     }
-                    assert!(batch_reports(r.messages).contains("report with evidence"));
                     say("done")
                 });
             }
@@ -329,7 +329,11 @@ async fn chat_delivers_reports_in_completion_order_before_accepting_a_final_answ
 
 #[tokio::test]
 async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Result<()> {
-    struct Background(tokio::sync::Notify);
+    #[derive(Default)]
+    struct Background {
+        release: tokio::sync::Notify,
+        initial: std::sync::OnceLock<Value>,
+    }
     #[async_trait::async_trait]
     impl Model for Background {
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
@@ -339,7 +343,7 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
             if r.agent != "lead" {
                 assert!(!has("subagent") && has("write"));
                 if r.agent == "first" && r.messages.len() == 1 {
-                    self.0.notified().await;
+                    self.release.notified().await;
                     return Ok(call(
                         "write",
                         json!({"path":"worker.txt","content":"worker"}),
@@ -347,6 +351,8 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
                 }
                 return Ok(say("verified"));
             }
+            let prefix = prefix::prefix(&r);
+            assert_eq!(self.initial.get_or_init(|| prefix.clone()), &prefix);
             let capacity = || {
                 let tool = r.tools.iter().find(|t| t.name == "subagent").unwrap();
                 let tasks = &tool.schema["properties"]["tasks"];
@@ -361,7 +367,8 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
                 ));
             }
             if !history.contains("lead.txt") {
-                assert_eq!(capacity(), Some(1));
+                assert_eq!(capacity(), Some(2));
+                assert!(history.contains("Worker slots available: 1"));
                 assert!(history.contains("Started first"));
                 assert!(!history.contains("board(wait") && !history.contains("via post"));
                 return Ok(call("write", json!({"path":"lead.txt","content":"lead"})));
@@ -377,7 +384,7 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
                 return Ok(call("wait_for_workers", json!({})));
             }
             if !history.contains("[first] verified") {
-                self.0.notify_one();
+                self.release.notify_one();
                 return Ok(call("wait_for_workers", json!({})));
             }
             for name in ["first", "second"] {
@@ -390,7 +397,7 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
     let mut a = agent(&d);
     a.workers = 2;
     a.access = Access::Write;
-    a.model = Arc::new(Background(Default::default()));
+    a.model = Arc::new(Background::default());
     let mut session = Session::default();
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(3),

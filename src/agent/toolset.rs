@@ -18,9 +18,9 @@ impl Run<'_> {
         if stage.report() {
             return (access, vec![]);
         }
-        let delegate = |slots| self.delegation_tool(stage, slots, access);
+        let delegate = || self.delegation_tool(stage, agent.workers, access);
         if stage == Stage::Assign {
-            return (access, vec![delegate(agent.workers)]);
+            return (access, vec![delegate()]);
         }
         let mut tools = self.available_tools(agent, access, workspace, stage);
         match stage {
@@ -46,7 +46,7 @@ impl Run<'_> {
                             | "ask_user_async"
                     )
                 });
-                tools.push(delegate(agent.workers));
+                tools.push(delegate());
                 tools.push(Tool::new(
                     "continue_solo",
                     "Restore your permitted work tools for a serial dependency, lead-only work or a blocker check. Call alone with the reason. Reconsider assignments after a few steps.",
@@ -58,12 +58,21 @@ impl Run<'_> {
                 tools.retain(|tool| !matches!(tool.name.as_str(), "board" | "post"))
             }
             Stage::Work if self.lead() && remaining > 1 => {
-                let available = self.board.pool.available(agent.workers);
-                if available > 0 {
-                    tools.push(delegate(available));
+                // The pool checks free slots atomically at dispatch. Varying
+                // maxItems would invalidate the entire cached conversation.
+                tools.push(delegate());
+                if !self.mode.is_swarm() {
+                    tools.push(Tool::new(
+                        "wait_for_workers",
+                        "Use only when an active worker blocks your next step. Yield until a worker finishes or new input arrives.",
+                        json!({}), &[],
+                    ));
                 }
             }
             _ => (),
+        }
+        if matches!(stage, Stage::Work | Stage::Integrate) {
+            tools.push(evidence::Evidence::tool());
         }
         (access, tools)
     }
@@ -96,9 +105,9 @@ impl Run<'_> {
             });
         }
         let description = if self.mode.is_swarm() {
-            "Start named workers in the background. Group related cases in one file into a single assignment. Returns immediately. Reports arrive on the board."
+            "Start independent assignments within the latest available worker slots. Group related cases in one file with one owner. Reports arrive on the board."
         } else {
-            "Start independent background workers and return immediately. Give each a distinct name and files. Workers share your permissions and report directly to you as they finish."
+            "Start independent background workers within available slots. Give each a distinct name and files. Workers share your permissions and report as they finish."
         };
         Tool::new(
             "subagent",
@@ -148,16 +157,9 @@ impl Run<'_> {
             if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
                 bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify the lead when done. Do not use a trailing &."});
             }
-            if !self.board.jobs.is_empty() {
+            if ts.iter().any(|t| t.name == "bash") || !self.board.jobs.is_empty() {
                 ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
                     json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
-            }
-            if !self.mode.is_swarm() && self.board.pool.pending() {
-                ts.push(Tool::new(
-                    "wait_for_workers",
-                    "Yield until any worker finishes or new input arrives. Reports arrive automatically before your next step.",
-                    json!({}), &[],
-                ));
             }
             ts.push(Tool::new(
                 "update_plan","Track multi-step work. Send the full ordered list with at most one step in progress.",

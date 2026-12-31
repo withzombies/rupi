@@ -35,10 +35,6 @@ impl Agent {
 }
 
 impl Step<'_> {
-    pub fn add_tool(&mut self, tool: Tool) {
-        self.tools.push(tool);
-    }
-
     pub fn can_assign_changes(&self) -> bool {
         self.access != Access::Read && self.allows("subagent")
     }

@@ -11,13 +11,13 @@ const PAGE: usize = 8192;
 pub(super) struct Evidence(VecDeque<(String, String)>);
 
 impl Evidence {
-    pub fn tool(&self) -> Option<Tool> {
-        (!self.0.is_empty()).then(|| Tool::new(
+    pub fn tool() -> Tool {
+        Tool::new(
             "result_page",
-            "Read 8 KiB of an excerpted tool result in this assignment. Optional zero-based UTF-8 byte offset and literal query to find the next occurrence.",
+            "Only for a [result_page id=…] marker from this assignment. Read 8 KiB starting at a UTF-8 byte offset or search for a literal query.",
             json!({"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"query":{"type":"string"}}),
             &["id"],
-        ))
+        )
     }
 
     pub fn read(&self, args: &serde_json::Value) -> Result<String> {

@@ -8,6 +8,7 @@ impl Agent {
         mut run: Run<'a>,
         history: &'a mut Vec<Message>,
         objective: &'a str,
+        turn_input: overflow::TurnInput,
     ) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let first_step = history.len();
@@ -36,7 +37,7 @@ impl Agent {
                 limit,
                 first_step,
                 stage: Stage::opening(self, &run, history).await?,
-                turn_input: overflow::TurnInput::new(first_step - 1),
+                turn_input,
                 persistence: Default::default(),
                 recovery: Default::default(),
                 progress_check: Default::default(),
@@ -243,12 +244,7 @@ impl TurnState<'_> {
                 agent.observer.phase(who, RunPhase::WorkerReports(count));
             }
         }
-        let mut step = agent.step(run, &self.files, self.stage, remaining, &mut self.recovery);
-        if step.allows("read")
-            && let Some(tool) = self.evidence.tool()
-        {
-            step.add_tool(tool);
-        }
+        let step = agent.step(run, &self.files, self.stage, remaining, &mut self.recovery);
         // Keep fresh instructions and answers last. A swarm-wide
         // check can accompany a board update or a regroup step.
         let reminder = if final_swarm_report {

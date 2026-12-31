@@ -375,13 +375,13 @@ impl Board {
     }
     // Steering and accepting a batch have one ordering point. Neither
     // the inbox nor the pool guard is held while workers run.
-    pub(super) fn accept_jobs(&self, jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
+    pub(super) fn accept_jobs(&self, jobs: Vec<Job>, mode: Mode) -> Result<String> {
         let pending = self.inbox.pending.lock().unwrap();
         ensure!(
             pending.messages.is_empty(),
             "Skipped delegation due to user steering. Reconsider the pending request."
         );
-        self.pool.submit(jobs, limit, mode)
+        self.pool.submit(jobs, mode)
     }
     pub(super) fn has_steering(&self) -> bool {
         !self.inbox.pending.lock().unwrap().messages.is_empty()
@@ -534,6 +534,7 @@ impl Run<'_> {
 
 #[derive(Default)]
 pub(super) struct Pool {
+    limit: usize,
     checkouts: tokio::sync::Mutex<HashMap<String, Workspace>>,
     state: Mutex<State>,
     launch: tokio::sync::Notify,
@@ -630,8 +631,14 @@ impl Pool {
     pub fn is_active(&self, name: &str) -> bool {
         self.state.lock().unwrap().active.contains_key(name)
     }
-    pub fn available(&self, limit: usize) -> usize {
-        self.state.lock().unwrap().available(limit)
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            ..Self::default()
+        }
+    }
+    fn slots(&self, state: &State) -> String {
+        format!("Worker slots available: {}.", state.available(self.limit))
     }
     pub fn active(&self) -> bool {
         !self.state.lock().unwrap().active.is_empty()
@@ -661,7 +668,9 @@ impl Pool {
         Some(state.completed)
     }
     pub fn status(&self, who: &str) -> String {
-        let state = self.state.lock().unwrap();
+        self.status_for(&self.state.lock().unwrap(), who)
+    }
+    fn status_for(&self, state: &State, who: &str) -> String {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
         let active = state
@@ -675,6 +684,7 @@ impl Pool {
             idle.join(", ")
         );
         if who == "lead" {
+            status = format!("{} {status}", self.slots(state));
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
@@ -683,11 +693,13 @@ impl Pool {
         }
         status
     }
-    pub fn submit(&self, mut jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
+    pub fn submit(&self, mut jobs: Vec<Job>, mode: Mode) -> Result<String> {
         let mut state = self.state.lock().unwrap();
         ensure!(
-            jobs.len() <= state.available(limit),
-            "worker limit {limit}; wait for a report before launching more"
+            jobs.len() <= state.available(self.limit),
+            "worker limit {}. {} No assignments started. Reduce the batch or wait for a report.",
+            self.limit,
+            self.slots(&state)
         );
         state.reuse_workers(&mut jobs)?;
         for job in &jobs {
@@ -725,19 +737,21 @@ impl Pool {
             );
             state.jobs.push_back(j);
         }
+        let names = names.join(", ");
+        let result = if mode.is_swarm() {
+            format!(
+                "Started {names}. {} Share decisions via post. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
+                self.status_for(&state, "lead")
+            )
+        } else {
+            format!(
+                "Started {names}. {} Continue independent work. Reports arrive automatically.",
+                self.slots(&state)
+            )
+        };
         drop(state);
         self.launch.notify_one();
-        if !mode.is_swarm() {
-            return Ok(format!(
-                "Started {}. Continue independent work. Reports arrive automatically.",
-                names.join(", ")
-            ));
-        }
-        Ok(format!(
-            "Started {}. {} Share decisions via post. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
-            names.join(", "),
-            self.status("lead")
-        ))
+        Ok(result)
     }
     // For ordinary delegation publish a report and
     // retire its worker under the same lock so the lead cannot finish early.
@@ -783,6 +797,7 @@ impl Pool {
                 "Still running: {active}. More reports will arrive automatically."
             ));
         }
+        reports.push(self.slots(&state));
         Some((count, reports.join("\n")))
     }
     pub async fn drive(&self, agent: &Agent, board: &Board, mode: Mode) {

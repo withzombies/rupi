@@ -16,6 +16,16 @@ Eight calls is a tuning choice. A shell command can already have changed code, s
 
 Other agents use different signals. [Cline's Focus Chain](https://cline.bot/blog/how-to-think-about-context-engineering-in-cline) periodically brings the task list back into view. [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/loopDetectionService.ts#L285-L315) detects recurring sequences of tool calls. [Pydantic AI](https://github.com/pydantic/pydantic-ai/blob/main/docs/harness/system-reminders.md) supports reminders triggered by a condition. Repeated identical calls are stronger evidence of a loop, but can miss a long sequence of different reviews.
 
+## Keeping a reusable request prefix
+
+Superalloy can reuse earlier work when consecutive requests share the same opening tokens. A changing number in a tool schema can break that match before the conversation even starts.
+
+During ordinary work, the lead sees current worker capacity in results and board updates. The worker limit in the schema stays fixed. The paging tool is available before the first large result, and leads with background shell access can inspect job status before starting a job. Workers get the latest assignment at the end of their existing history. Each request includes project guidance once, at the front, with the original user text preserved in the conversation.
+
+Permission changes, new project instructions, pending user decisions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.
+
+Run `cargo test --locked --test agent prefix::` for [regression tests](../tests/agent/prefix.rs). To measure a model's actual input, export two consecutive [recorded requests](guide.md#replaying-model-requests) for the same agent and compare the token IDs from Superalloy’s local `/tokenize` route. Count matching tokens from the start until the first difference. Check `usage.prompt_tokens_details.cached_tokens` in the recorded responses separately to see how much the server actually reused.
+
 ## Check both outcomes
 
 Run `cargo test --locked --test agent focus::` for deterministic checks of what reaches the model. To try a local model, follow the [live test setup](guide.md#testing) and run

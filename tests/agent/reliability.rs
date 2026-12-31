@@ -296,22 +296,31 @@ async fn persistent_default_renews_the_worker_allowance_between_assignments() ->
         let started = r
             .messages
             .iter()
-            .filter(|m| matches!(m,Message::Results(rs) if rs[0].name=="subagent"))
+            .filter_map(|m| match m {
+                Message::Results(rs) if rs[0].name == "subagent" => {
+                    assert!(!rs[0].error, "{:?}", rs[0]);
+                    Some(())
+                }
+                _ => None,
+            })
             .count();
-        if started >= 2 && r.tools.iter().any(|t| t.name == "subagent") {
+        let completed = format!("{:?}", r.messages)
+            .matches("Report: round done")
+            .count();
+        if completed < started {
+            return Ok(call("board", json!({"wait":30})));
+        }
+        if completed == 2 {
             return Ok(call(
                 "finish_persistent",
                 json!({"status":"user_limit","summary":"done","evidence":"two rounds","limit":"two rounds"}),
             ));
         }
-        if r.tools.iter().any(|t| t.name == "subagent") {
-            Ok(call(
-                "subagent",
-                json!({"tasks":[{"name":"dev","task":"review"}]}),
-            ))
-        } else {
-            Ok(call("board", json!({"wait":30})))
-        }
+        assert!(r.tools.iter().any(|t| t.name == "subagent"));
+        Ok(call(
+            "subagent",
+            json!({"tasks":[{"name":"dev","task":"review"}]}),
+        ))
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(120),
@@ -371,7 +380,14 @@ async fn batch_evidence_is_bounded_retrievable_and_cannot_authorize_an_overwrite
     let mut a = agent(&temp);
     a.access = Access::Write;
     let pass = AtomicUsize::new(0);
+    let initial = std::sync::OnceLock::new();
     a.model = respond(move |r| {
+        let prefix = prefix::prefix(&r);
+        assert_eq!(
+            initial.get_or_init(|| prefix.clone()),
+            &prefix,
+            "paging changed tool definitions"
+        );
         let last = || {
             r.messages
                 .iter()

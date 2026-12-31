@@ -443,6 +443,7 @@ impl Agent {
         self.observer.lead_input(inbox.sender());
         let mut board = Board {
             inbox: inbox.0,
+            pool: swarm::Pool::new(self.workers),
             files: session.files.clone(),
             observations: Mutex::new(HashMap::from([(
                 "lead".into(),
@@ -513,11 +514,7 @@ impl Agent {
         result
     }
     async fn turn(&self, run: Run<'_>, history: &mut Vec<Message>) -> Result<String> {
-        // Prefix the current task so chat templates still see a single user
-        // message. Restore the original before saving or reusing the history.
-        let index = history.len() - 1;
-        let task = &mut history[index];
-        let (Message::User(text) | Message::UserImages { text, .. }) = task else {
+        let Some(Message::User(text) | Message::UserImages { text, .. }) = history.last() else {
             bail!("expected a user task at the start of a turn");
         };
         let objective = text.clone();
@@ -528,16 +525,9 @@ impl Agent {
         } else {
             &run.board.project_context
         };
-        if !context.is_empty() {
-            *text = format!("{context}\n\n[Current task]\n{objective}");
-        }
-        let result = self.steps(run, history, &objective).await;
-        if !context.is_empty()
-            && let Message::User(text) | Message::UserImages { text, .. } = &mut history[index]
-        {
-            *text = objective;
-        }
-        result
+        let mut input = overflow::TurnInput::new(history.len() - 1);
+        let projected = input.attach_project(history, context);
+        self.steps(run, projected.messages, &objective, input).await
     }
     fn worker_failure(
         &self,
@@ -584,7 +574,7 @@ impl Agent {
                 "use unique worker names (1–48 ASCII letters, digits, - or _) and nonempty tasks. The names lead, review, you and all are reserved."
             )
         }
-        let status = run.board.accept_jobs(jobs, self.workers, run.mode)?;
+        let status = run.board.accept_jobs(jobs, run.mode)?;
         tokio::task::yield_now().await;
         Ok(status)
     }

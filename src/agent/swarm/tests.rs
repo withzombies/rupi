@@ -10,7 +10,7 @@ fn follow_up(name: &str, path: &str) -> Job {
 
 #[test]
 fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quiet() -> Result<()> {
-    let pool = Pool::default();
+    let pool = Pool::new(8);
     let start = |names: &[&str]| {
         let jobs = names
             .iter()
@@ -20,7 +20,7 @@ fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quie
                 reuse_for: None,
             })
             .collect();
-        pool.submit(jobs, 8, Mode::PersistentSwarm)
+        pool.submit(jobs, Mode::PersistentSwarm)
     };
     let done = |name| pool.state.lock().unwrap().finish_assignment(name);
     start(&["writer", "busy"])?;
@@ -48,7 +48,7 @@ fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quie
 fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::new(dir.path())?;
-    let pool = Pool::default();
+    let pool = Pool::new(2);
     let file = |path: &str| Call {
         name: "edit".into(),
         id: "1".into(),
@@ -67,13 +67,13 @@ fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically()
     assert!(!status.contains("other.rs"));
     assert!(!pool.status("peer").contains("lib.rs"));
     let attempts = vec![follow_up("one", "lib.rs"), follow_up("two", "tests/lib.rs")];
-    let rejected = pool.submit(attempts, 2, Mode::Swarm).unwrap_err();
+    let rejected = pool.submit(attempts, Mode::Swarm).unwrap_err();
     assert!(rejected.to_string().contains("reuse dev"));
     assert!(!pool.active() && pool.state.lock().unwrap().jobs.is_empty());
 
-    let started = pool.submit(vec![follow_up("one", "./lib.rs")], 2, Mode::Swarm)?;
+    let started = pool.submit(vec![follow_up("one", "./lib.rs")], Mode::Swarm)?;
     assert!(started.starts_with("Started dev.") && !started.contains("dev edited"));
-    let fallback = pool.submit(vec![follow_up("two", "lib.rs")], 2, Mode::Swarm)?;
+    let fallback = pool.submit(vec![follow_up("two", "lib.rs")], Mode::Swarm)?;
     assert!(fallback.starts_with("Started two."));
     Ok(())
 }
@@ -82,7 +82,7 @@ fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically()
 fn an_idle_reader_can_take_over_if_the_editor_loses_its_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::new(dir.path())?;
-    let pool = Pool::default();
+    let pool = Pool::new(1);
     for (name, tool) in [("dev", "write"), ("check", "read")] {
         pool.remember_file(
             name,
@@ -101,7 +101,7 @@ fn an_idle_reader_can_take_over_if_the_editor_loses_its_history() -> Result<()> 
     }
     assert!(pool.status("lead").contains("dev edited"));
     pool.state.lock().unwrap().files.forget("dev");
-    let started = pool.submit(vec![follow_up("fresh", "src/lib.rs")], 1, Mode::Swarm)?;
+    let started = pool.submit(vec![follow_up("fresh", "src/lib.rs")], Mode::Swarm)?;
     assert!(started.starts_with("Started check."), "{started}");
     Ok(())
 }

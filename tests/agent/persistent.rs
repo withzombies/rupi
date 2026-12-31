@@ -199,7 +199,8 @@ async fn persistent_swarm_full_waits_return_control_while_instant_polls_back_off
                 return Ok(call("board", json!({"wait":self.0})));
             }
             let tool = r.tools.iter().find(|t| t.name == "subagent").unwrap();
-            assert_eq!(tool.schema["properties"]["tasks"]["maxItems"], 1);
+            assert_eq!(tool.schema["properties"]["tasks"]["maxItems"], 2);
+            assert!(format!("{:?}", r.messages).contains("Worker slots available: 1"));
             Ok(call(
                 "finish_persistent",
                 json!({

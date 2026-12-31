@@ -9,7 +9,10 @@ impl Model for BackgroundModel {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let status = r.tools.iter().any(|t| t.name == "shell_status");
         if r.messages.len() == 1 {
-            assert!(!status);
+            assert!(
+                status,
+                "the first background job must not change the tool prefix"
+            );
             let bash = r.tools.iter().find(|t| t.name == "bash").unwrap();
             assert_eq!(bash.schema["properties"]["background"]["type"], "boolean");
             return Ok(call(

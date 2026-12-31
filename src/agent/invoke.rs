@@ -107,6 +107,9 @@ impl Agent {
                     .await
             }
             "wait_for_workers" => {
+                if !run.board.pool.pending() {
+                    return Ok("No workers are running. Use the reports already delivered.".into());
+                }
                 run.board
                     .pool
                     .wait_for_report(run.board, &*self.observer)

@@ -60,6 +60,11 @@ fn a_worker_provider_failure_is_machine_visible() {
 #[test]
 fn continue_after_overflow_preserves_user_request() {
     let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("AGENTS.md"),
+        format!("KEEP_BOUNDARY {} END_BOUNDARY", "rules ".repeat(120)),
+    )
+    .unwrap();
     let logs = tempfile::tempdir().unwrap();
     let (url, server) = status_server(vec![
         models(),
@@ -84,8 +89,12 @@ fn continue_after_overflow_preserves_user_request() {
     }
     let req = server.join().unwrap();
     assert!(req[3].1["messages"].to_string().contains("API_ALPHA"));
+    assert_eq!(req[1].1["messages"][1], req[3].1["messages"][1]);
     let retry = &req[4].1["messages"];
-    assert!(retry.to_string().contains("API_ALPHA"), "retry {retry:?}");
+    let text = retry.to_string();
+    for mark in ["KEEP_BOUNDARY", "END_BOUNDARY", "API_ALPHA", "continue"] {
+        assert_eq!(text.matches(mark).count(), 1, "retry {retry:?}");
+    }
 }
 
 #[test]

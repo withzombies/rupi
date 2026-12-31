@@ -117,8 +117,8 @@ impl Model for FullTeam {
             );
             return Ok(say("done"));
         }
-        assert!(!r.tools.iter().any(|t| t.name == "subagent"));
-        assert!(!r.system.contains("subagent"));
+        assert!(r.tools.iter().any(|t| t.name == "subagent"));
+        assert!(history.contains("Worker slots available: 0"));
         assert!(r.tools.iter().any(|t| t.name == "write"));
         self.0.notify_one();
         Ok(call("board", json!({"wait":1})))

@@ -125,8 +125,9 @@ async fn document_commands_preview_the_next_turn_without_rewriting_the_last_one(
     );
     ui.submit("second");
     let second = model.next(&mut ui).await;
-    let task = second.users.last().unwrap();
-    assert!(task.contains("parent rules") && task.contains("last page"));
+    let context = &second.users[0];
+    assert!(context.contains("parent rules") && context.contains("last page"));
+    assert_eq!(second.users.last().unwrap(), "second");
     second.answer("ok");
     model.finish(&mut ui, "ok").await;
     ui.submit("/scope local");

@@ -118,7 +118,10 @@ impl Model for ProjectDocs {
         if seen.is_empty() {
             std::fs::write(self.root.join("AGENTS.md"), "updated guidance")?;
         }
-        let second_turn = docs.ends_with("[Current task]\nreview");
+        let second_turn = r
+            .messages
+            .iter()
+            .any(|m| matches!(m,Message::User(s) if s == "review"));
         assert!(docs.contains(if second_turn {
             "updated guidance"
         } else {

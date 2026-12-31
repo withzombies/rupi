@@ -430,12 +430,8 @@ fn continuing_a_later_goal_does_not_renew_one_off_commit_instructions() -> anyho
         serialized.contains("test and commit it") && serialized.contains("implement parser tests")
     );
     assert!(serialized.contains("parser.test") && serialized.contains("one concern per commit"));
-    assert!(
-        messages.last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .ends_with("[Current task]\ncontinue")
-    );
+    assert_eq!(messages.last().unwrap()["content"], "continue");
+    assert_eq!(serialized.matches("one concern per commit").count(), 1);
     let system = messages[0]["content"].as_str().unwrap().to_lowercase();
     for expected in [
         "stage or commit",

@@ -36,8 +36,13 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
     let path = json!({"type":"string","description":"Path relative to the workspace or absolute inside it"});
     let mut tools = vec![Tool::new(
         "read",
-        "Read a text file. Include path on every call, even when only offset changes. Lines start at 1. Defaults to 2000 lines, up to 50 KiB. Use byte_offset alone for byte paging (starts at 0).",
-        json!({"path":path,"offset":{"type":"integer","minimum":1},"limit":number,"byte_offset":number}),
+        "Read targeted text (up to 50 KiB). Include path on every call. Use offset and limit for lines, or byte_offset for exact bytes including trailing newlines.",
+        json!({
+            "path":path,
+            "offset":{"type":"integer","minimum":1,"description":"First line to read (default 1)."},
+            "limit":{"type":"integer","minimum":0,"description":"Number of lines (default 2000)."},
+            "byte_offset":{"type":"integer","minimum":0,"description":"Start at this UTF-8 byte boundary (zero-based). With byte_offset, omit offset and limit."}
+        }),
         &["path"],
     )];
     if writable {
