@@ -82,6 +82,15 @@ impl Model for LiveModel {
     fn separate_worker_context(&self) -> bool {
         self.choice.borrow().endpoint.separate_worker_context()
     }
+    fn worker_roster_boundary(&self) -> bool {
+        self.choice.borrow().endpoint.worker_roster_boundary()
+    }
+    fn worker_project_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
+        self.choice
+            .borrow()
+            .endpoint
+            .worker_project_prefill_timeout(batch_size)
+    }
     fn worker_prefill_timeout(&self, batch_size: usize) -> std::time::Duration {
         self.choice
             .borrow()

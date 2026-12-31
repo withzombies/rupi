@@ -214,6 +214,21 @@ impl Endpoint {
     pub fn separate_worker_context(&self) -> bool {
         self.uses_template(Template::Qwen)
     }
+    pub fn worker_roster_boundary(&self) -> bool {
+        self.uses_template(Template::Nemo)
+    }
+    pub fn worker_project_prefill_timeout(&self, batch_size: usize) -> Duration {
+        // A concurrent lead prefill can keep a large project checkpoint
+        // unpublished past two seconds. Release on output as usual.
+        if self.worker_roster_boundary()
+            && self.stream
+            && batch_size.min(self.max_concurrency().unwrap_or(1)) >= 4
+        {
+            Duration::from_secs(4)
+        } else {
+            self.worker_prefill_timeout(batch_size)
+        }
+    }
     /// Superalloy can share a prefix once its first prefill finishes. A
     /// simultaneous cold batch otherwise repeats the same work per stream.
     pub fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
@@ -929,22 +944,13 @@ impl Model for HttpModel {
         self.endpoint.separate_worker_context()
     }
     fn worker_roster_boundary(&self) -> bool {
-        self.endpoint.uses_template(Template::Nemo)
+        self.endpoint.worker_roster_boundary()
     }
     fn worker_prefill_timeout(&self, batch_size: usize) -> Duration {
         self.endpoint.worker_prefill_timeout(batch_size)
     }
     fn worker_project_prefill_timeout(&self, batch_size: usize) -> Duration {
-        // A concurrent lead prefill can keep a large project checkpoint
-        // unpublished past two seconds. Release on output as usual.
-        if self.worker_roster_boundary()
-            && self.endpoint.stream
-            && batch_size.min(self.endpoint.max_concurrency().unwrap_or(1)) >= 4
-        {
-            Duration::from_secs(4)
-        } else {
-            self.worker_prefill_timeout(batch_size)
-        }
+        self.endpoint.worker_project_prefill_timeout(batch_size)
     }
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let ep = &self.endpoint;

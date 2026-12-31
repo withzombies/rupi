@@ -336,6 +336,45 @@ async fn up_repeats_a_one_shot_goal_instead_of_starting_a_chat() -> Result<()> {
 }
 
 #[tokio::test]
+async fn interactive_plan_workers_use_the_nemo_project_cache_boundary() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("AGENTS.md"), "Keep the API stable.")?;
+    let (base, provider) = server(vec![
+        json!({"data":[{"id":"nemochonk-nano","owned_by":"superalloy","max_concurrency":32}]})
+            .to_string(),
+        reply(
+            json!({"tool_calls":[{"id":"a","function":{"name":"subagent","arguments":{
+                "tasks":[{"name":"scout","task":"inspect the interface"}]
+            }}}]}),
+        ),
+        reply(json!({"content":"findings"})),
+        reply(json!({"content":"proposal"})),
+    ]);
+    let mut terminal = Terminal::launch(
+        root.path(),
+        &base,
+        &["--no-log", "--max-steps", "2", "--plan", "design a change"],
+    )?;
+    terminal.expect("Plan ready")?;
+    terminal.send("\x1b")?;
+    terminal.expect("Plan kept")?;
+    terminal.exit().await?;
+    let requests = provider.join().unwrap();
+    let worker = &requests[2].1["messages"];
+    assert_eq!(
+        worker[2],
+        json!({"role":"assistant","content":"[Team] lead, scout"})
+    );
+    assert!(
+        worker[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("inspect the interface")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn revise_then_approve_the_plan_from_the_terminal() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (base, provider) = server(vec![
