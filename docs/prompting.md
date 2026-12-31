@@ -33,6 +33,8 @@ Compare the time and tool calls to the first successful project edit with total 
 
 ## Check a blocked task
 
+For a saved run, [find the lead's blocked call and compare two follow-ups](prompt-eval.md). This checks which task the model selects and what it asks a worker to do. Use the live test below to verify actual edits.
+
 Run `cargo test --locked --test agent continuation::` to exercise a partially blocked checklist, repeated writes, worker reuse and twelve hours of simulated progress. The clock advances in the test. Persistent mode has no twelve-hour target.
 
 To check a local model with the same [live setup](guide.md#testing), run
