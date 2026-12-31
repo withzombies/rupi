@@ -337,6 +337,25 @@ class Replay(unittest.TestCase):
             else:
                 self.assertNotIn("response_format", body)
 
+    def test_probe_scores_the_recovered_reviewer_but_exports_the_real_call(self):
+        self.record_launch()
+        tasks = [{"name": "review", "task": "inspect"},
+                 {"name": "check", "task": "verify", "after": ["review"]}]
+        alias = {"name": "batch-review", "task": "overlap"}
+        live = self.local_server(*(
+            response(call("subagent", {"tasks": jobs})) for jobs in
+            [tasks, tasks + [alias], [tasks[0], dict(tasks[1], after=["batch-review"])]]
+        ))
+        path = self.root / "proposal.json"
+        result = self.probe("control", *live, "--out", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        score = json.loads(result.stdout)["score"]
+        self.assertEqual(score["errors"], [])
+        self.assertEqual((score["n"], score["roots"]), (2, 1))
+        self.assertEqual(json.loads(path.read_text())["proposal"]["tasks"], tasks)
+        for _ in range(2):
+            self.assertIn("name", json.loads(self.probe("control", *live).stdout)["score"]["errors"])
+
     def test_workflow_probe_counts_malformed_plans_without_filling_in_missing_work(self):
         self.record_launch()
         tasks = [

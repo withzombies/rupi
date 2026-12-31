@@ -28,6 +28,27 @@ def files(job, key):
         yield str(path)
 
 
+def recover_reviewer(tasks):
+    """Apply the initial swarm's unambiguous alias without altering the recorded call."""
+    if not any(isinstance(t, dict) and t.get("name") == "review" for t in tasks):
+        return tasks
+    result = []
+    for job in tasks:
+        if not isinstance(job, dict):
+            raise ValueError("Invalid task")
+        after = strings(job, "after")
+        if "batch-review" in after or job.get("name") == "batch-review":
+            raise ValueError("Ambiguous reviewer reference")
+        if job.get("name") == "review":
+            if job.get("reuse_for") is not None:
+                raise ValueError("Cannot reuse a reserved worker")
+            job = dict(job, name="batch-review")
+        if "review" in after:
+            job = dict(job, after=["batch-review" if p == "review" else p for p in after])
+        result.append(job)
+    return result
+
+
 def jobs(reply):
     for call in reply.get("tool_calls", []):
         if call["function"]["name"] != "subagent":
@@ -39,16 +60,7 @@ def jobs(reply):
         tasks = batch.get("tasks", [batch])
         if not isinstance(tasks, list) or not tasks:
             raise ValueError("Invalid task list")
-        if any(isinstance(t, dict) and t.get("name") == "review" for t in tasks):
-            for job in tasks:
-                if not isinstance(job, dict):
-                    raise ValueError("Invalid task")
-                after = strings(job, "after")
-                if "batch-review" in after:
-                    raise ValueError("Ambiguous reviewer reference")
-                if job.get("name") == "review":
-                    job["name"] = "batch-review"
-                job["after"] = ["batch-review" if p == "review" else p for p in after]
+        tasks = recover_reviewer(tasks)
         owners, jobs_by_name = {}, {}
         for t in tasks:
             if not isinstance(t, dict) or t.get("reuse_for") is not None:

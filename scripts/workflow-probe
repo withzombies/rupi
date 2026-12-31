@@ -11,7 +11,8 @@ import runpy
 import sqlite3
 from pathlib import Path
 
-capture = runpy.run_path(str(Path(__file__).resolve().with_name("prompt-eval")))
+plan = runpy.run_path(str(Path(__file__).resolve().with_name("workflow-plan")))
+capture = plan["capture"]
 OWNERS = ("owners", "interfaces")
 
 
@@ -173,6 +174,10 @@ def measure(reply, limit, variant):
         errors.add("shared")
     if len(tasks) > limit:
         errors.add("excess")
+    try:
+        tasks = plan["recover_reviewer"](tasks)
+    except ValueError:
+        errors.add("name")
     edges, paths, inputs = {}, {}, {}
     conflicts = authors = 0
     for task in tasks:
