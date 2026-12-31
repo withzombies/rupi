@@ -71,11 +71,12 @@ impl Run<'_> {
     fn delegation_tool(&self, stage: Stage, max: usize, access: Access) -> Tool {
         let min = stage.minimum_tasks(max);
         // Workers receive this assignment, not the lead's conversation.
-        let name_hint = if self.mode.is_swarm() {
-            "Short area name. For follow-ups on the same file, reuse the idle worker's name to keep its context."
-        } else {
-            "Short name for this assignment."
-        };
+        let mut name_hint = String::from(
+            "Unique name such as logic or coverage. Use ASCII letters, digits, - or _. The names lead, review, you and all are reserved.",
+        );
+        if self.mode.is_swarm() {
+            name_hint.push_str(" For follow-ups on the same file, reuse the idle worker's name to keep its context.");
+        }
         let task_hint = if access == Access::Read {
             "Give the question, relevant user constraints and evidence to check. Request findings only."
         } else {
@@ -83,8 +84,8 @@ impl Run<'_> {
         };
         let mut task = json!({
             "type":"object","properties":{
-                "name":{"type":"string","description":name_hint},
-                "task":{"type":"string","description":task_hint}
+                "name":{"type":"string","minLength":1,"maxLength":48,"description":name_hint},
+                "task":{"type":"string","minLength":1,"description":task_hint}
             },
             "required":["name","task"]
         });

@@ -119,12 +119,17 @@ async fn a_rejected_temporary_write_and_a_failed_edit_leave_the_first_change_pen
 
 #[tokio::test]
 async fn launch_gives_writers_an_example_and_respects_read_only_assignments() -> Result<()> {
-    for access in [Access::Write, Access::Read] {
+    for (access, workers) in [
+        (Access::Write, 2),
+        (Access::Read, 2),
+        (Access::Write, 1),
+        (Access::Read, 1),
+    ] {
         let root = tempfile::tempdir()?;
         let file = root.path().join("service.cpp");
         std::fs::write(&file, "before")?;
         let mut a = agent(&root);
-        a.workers = 2;
+        a.workers = workers;
         a.max_steps = 3;
         a.access = access;
         a.model = respond(move |r| {
@@ -151,6 +156,17 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 panic!("expected a launch instruction after inspection")
             };
             assert!(launch.contains("subagent"), "{launch}");
+            if workers == 1 {
+                assert!(
+                    launch.contains("one worker") && !launch.contains("separate owner"),
+                    "{launch}"
+                );
+            } else {
+                assert!(
+                    launch.contains("at least two") && launch.contains("one call"),
+                    "{launch}"
+                );
+            }
             if writable {
                 assert!(
                     launch.contains("build")
@@ -166,6 +182,14 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             }
             let fields = &r.tools[0].schema["properties"]["tasks"]["items"]["properties"];
             let name = fields["name"]["description"].as_str().unwrap();
+            assert!(
+                name.contains("logic")
+                    && name.contains("coverage")
+                    && name.contains("lead, review, you and all"),
+                "{name}"
+            );
+            assert_eq!(fields["name"]["maxLength"], 48);
+            assert_eq!(fields["task"]["minLength"], 1);
             assert!(
                 name.contains("same file") && name.contains("idle") && name.contains("reuse"),
                 "{name}"
@@ -183,11 +207,13 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                     first.contains("implementation") && first.contains("review-only"),
                     "{first}"
                 );
-                assert!(
-                    r.system.contains("Example") && r.system.contains("failing test"),
-                    "{}",
-                    r.system
-                );
+                if workers > 1 {
+                    assert!(
+                        r.system.contains("Example") && r.system.contains("failing test"),
+                        "{}",
+                        r.system
+                    );
+                }
                 assert!(hint.contains("files"), "{hint}");
             } else {
                 assert!(r.system.contains("read-only") && !r.system.contains("failing test"));
@@ -196,13 +222,11 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                     "{hint}"
                 );
             }
-            Ok(call(
-                "subagent",
-                json!({"tasks":[
-                    {"name":"api","task":"check behavior"},
-                    {"name":"tests","task":"check coverage"}
-                ]}),
-            ))
+            let tasks = [
+                json!({"name":"api","task":"check behavior"}),
+                json!({"name":"tests","task":"check coverage"}),
+            ];
+            Ok(call("subagent", json!({"tasks":&tasks[..workers]})))
         });
         a.run(
             &mut Session::default(),

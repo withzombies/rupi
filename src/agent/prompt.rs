@@ -87,10 +87,19 @@ impl ProgressCheck {
 impl Agent {
     /// The last message after inspection, including an output-limit retry.
     pub(super) fn launch_hint(&self) -> &'static str {
-        if self.current_access() == Access::Read {
-            "[rupi] Inspection is over. Call subagent with independent named questions. Request findings and evidence only."
-        } else {
-            "[rupi] Inspection is over. Call subagent with named tasks for this round. For requests to build, fix or improve, assign a worker to implement one concrete behavior now. Give its regression test a separate owner. For review-only requests or questions, ask for findings only."
+        match (self.current_access(), self.workers) {
+            (Access::Read, 1) => {
+                "[rupi] Inspection is over. Call subagent with one worker. Request findings and evidence only."
+            }
+            (Access::Read, _) => {
+                "[rupi] Inspection is over. Launch at least two workers together in one call to subagent. Give logic and coverage independent questions. Request findings and evidence only."
+            }
+            (_, 1) => {
+                "[rupi] Inspection is over. Call subagent with one worker. For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
+            }
+            _ => {
+                "[rupi] Inspection is over. Launch at least two workers together in one call to subagent, for example logic and coverage. For requests to build, fix or improve, assign a worker to implement one concrete behavior now. Give its regression test a separate owner. For review-only requests or questions, ask for findings only."
+            }
         }
     }
 
