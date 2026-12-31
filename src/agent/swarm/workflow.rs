@@ -9,8 +9,11 @@ pub(in crate::agent) struct Dependencies {
     outputs: Vec<PathBuf>,
 }
 impl Dependencies {
+    pub(in crate::agent) fn uses_files(&self) -> bool {
+        !self.inputs.is_empty() || !self.outputs.is_empty()
+    }
     pub(in crate::agent) fn empty(&self) -> bool {
-        self.ready() && self.outputs.is_empty()
+        self.after.is_empty() && !self.uses_files()
     }
     pub(super) fn ready(&self) -> bool {
         self.after.is_empty() && self.inputs.is_empty()

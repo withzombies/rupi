@@ -2,6 +2,84 @@ use super::*;
 use std::time::Duration;
 
 #[tokio::test]
+async fn workflow_launch_keeps_dependencies_and_permissions_consistent() -> Result<()> {
+    for (access, count) in [(Access::Write, 31), (Access::Read, 8), (Access::Write, 1)] {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("service.rs"), "fn service() {}")?;
+        let mut a = agent(&d);
+        a.workers = count;
+        a.workflow = true;
+        a.access = access;
+        a.max_steps = 8;
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                assert!(!format!("{:?}", r.messages).contains("[Owned outputs]"));
+                return Ok(say("checked"));
+            }
+            if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                let Some(Message::User(hint)) = r.messages.last() else {
+                    panic!()
+                };
+                let tool = &r.tools[0];
+                let props = &tool.schema["properties"]["tasks"]["items"]["properties"];
+                if access == Access::Read {
+                    assert!(!tool.description.contains("inputs"));
+                    assert!(props["inputs"].is_null() && props["outputs"].is_null());
+                    assert!(!hint.contains("outputs"));
+                } else if count > 1 {
+                    assert!(hint.contains("31 workers") && hint.contains("outputs"));
+                    assert!(hint.contains("inputs") && hint.contains("after"));
+                    assert!(r.system.contains("dependen") && !r.system.contains("serial tasks"));
+                    assert!(!hint.contains("Use fewer workers when tasks depend"));
+                } else {
+                    assert!(hint.contains("one worker") && !hint.contains("inputs"));
+                }
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"smoke","task":"check"}]}),
+                ));
+            }
+            if !format!("{:?}", r.messages).contains("Started smoke") {
+                return Ok(call("read", json!({"path":"service.rs"})));
+            }
+            Ok(say("done"))
+        });
+        a.run(&mut Session::default(), "check the project", Mode::Swarm)
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_read_only_launch_rejects_hidden_file_claims() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.workflow = true;
+    a.access = Access::Read;
+    a.max_steps = 8;
+    a.model = respond(|r| {
+        assert_ne!(r.agent, "writer");
+        if r.agent == "lead" && r.tools.len() == 1 && r.tools[0].name == "subagent" {
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"writer","task":"add","outputs":["lib.rs"]}]}),
+                ));
+            }
+            assert!(format!("{:?}", r.messages).contains("read-only"));
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"reader","task":"check"}]}),
+            ));
+        }
+        Ok(say("done"))
+    });
+    a.run(&mut Session::default(), "inspect", Mode::Swarm)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn workflow_releases_tests_on_write_and_integrates_both_reports() -> Result<()> {
     #[derive(Default)]
     struct ModelPair(tokio::sync::Notify);

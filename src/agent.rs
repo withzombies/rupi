@@ -579,6 +579,10 @@ impl Agent {
                     self.workflow && run.mode.is_swarm() && !self.worker_worktrees,
                     "Workflow dependencies need --workflow and a shared workspace"
                 );
+                ensure!(
+                    !j.flow.uses_files() || self.current_access() != Access::Read,
+                    "In read-only workflows use after for reports and omit inputs and outputs"
+                );
             }
             j.shared.clone_from(&shared);
             if let Some(file) = &j.reuse_for {

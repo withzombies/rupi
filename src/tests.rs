@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn workflow_needs_a_shared_swarm_and_can_persist() {
+    let parse = |args: &[&str]| Cli::try_parse_from(["rupi", "--workflow"].iter().chain(args));
+    assert_eq!(parse(&[]).unwrap().mode(), Mode::Swarm);
+    assert_eq!(
+        parse(&["--persistent"]).unwrap().mode(),
+        Mode::PersistentSwarm
+    );
+    for flag in ["--plan", "--goal", "--reviewed", "--worker-worktrees"] {
+        assert!(parse(&[flag]).is_err(), "{flag}");
+    }
+}
+
+#[test]
 fn web_key_is_never_parsed_as_the_prompt() {
     let cli = Cli::try_parse_from([
         "rupi",

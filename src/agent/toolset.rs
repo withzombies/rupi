@@ -113,7 +113,9 @@ impl Run<'_> {
                 props["inputs"] = json!({"type":"array","items":{"type":"string"},"description":"New files needed from other tasks in this batch. Start on their first confirmed write or edit. Use exact paths from outputs. Omit existing files."});
             }
         }
-        let description = if workflow {
+        let description = if workflow && access == Access::Read {
+            "Schedule read-only checks together. Use after for checks that depend on earlier findings. Use exact names and omit reuse_for in a dependency batch."
+        } else if workflow {
             "Schedule independent and dependent jobs together. Use inputs for new interfaces or after for complete reports. The board delivers updates automatically. Use exact names and omit reuse_for in a dependency batch."
         } else if self.mode.is_swarm() {
             "Start independent assignments within the latest available worker slots. Group related cases in one file with one owner. Reports arrive on the board."
