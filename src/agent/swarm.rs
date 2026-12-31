@@ -765,7 +765,7 @@ impl Pool {
             self.limit,
             self.slots(&state)
         );
-        state.reuse_workers(&mut jobs)?;
+        let routes = state.reuse_workers(&mut jobs)?;
         for job in &jobs {
             ensure!(
                 state.remaining.get(&job.name) != Some(&0),
@@ -815,8 +815,16 @@ impl Pool {
             )
         };
         let result = if mode.is_swarm() {
+            let reused = if routes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " reuse_for kept file context (requested → running). {}. Send posts to the running names.",
+                    routes.join(", ")
+                )
+            };
             format!(
-                "Started {names}. {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
+                "Started {names}.{reused} {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
                 Self::roster(&state, Roster::Launch(capacity))
             )
         } else {

@@ -201,8 +201,59 @@ fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically()
 
     let started = pool.submit(vec![follow_up("one", "./lib.rs")], Mode::Swarm)?;
     assert!(started.starts_with("Started dev.") && !started.contains("dev edited"));
+    assert!(
+        started.contains("reuse_for") && started.contains("one → dev"),
+        "{started}"
+    );
+    assert!(!pool.status("lead").contains("one → dev"));
     let fallback = pool.submit(vec![follow_up("two", "lib.rs")], Mode::Swarm)?;
     assert!(fallback.starts_with("Started two."));
+    assert!(!fallback.contains("reuse_for"));
+    Ok(())
+}
+
+#[test]
+fn lead_sees_only_names_that_changed_when_reusing_file_context() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let pool = Pool::new(6);
+    for (worker, path) in [
+        ("api", "src/api"),
+        ("test", "tests/unit"),
+        ("docs", "README"),
+    ] {
+        pool.remember_file(
+            worker,
+            &ws,
+            &Call {
+                name: "read".into(),
+                id: "1".into(),
+                args: json!({"path":path}),
+            },
+        );
+        pool.state
+            .lock()
+            .unwrap()
+            .idle
+            .insert(worker.into(), (vec![], 0));
+    }
+    let receipt = pool.submit(
+        vec![
+            follow_up("build", "src/api"),
+            follow_up("test", "tests/unit"),
+            follow_up("notes", "README"),
+            follow_up("fresh", "other"),
+        ],
+        Mode::PersistentSwarm,
+    )?;
+    assert!(
+        receipt.starts_with("Started api, test, docs, fresh."),
+        "{receipt}"
+    );
+    assert!(receipt.contains("build → api") && receipt.contains("notes → docs"));
+    assert!(!receipt.contains("test →") && !receipt.contains("fresh →"));
+    assert!(receipt.contains("running") && receipt.contains("2 more workers"));
+    assert!(!pool.status("api").contains("build → api"));
     Ok(())
 }
 

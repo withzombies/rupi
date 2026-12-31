@@ -98,9 +98,12 @@ impl State {
         }
     }
 
-    pub(super) fn reuse_workers(&self, jobs: &mut [Job]) -> Result<()> {
+    /// Explain substitutions in the launch receipt. The fallback name
+    /// need not be the name the lead should address on the board.
+    pub(super) fn reuse_workers(&self, jobs: &mut [Job]) -> Result<Vec<String>> {
+        let mut routes = Vec::new();
         if jobs.iter().all(|job| job.reuse_for.is_none()) {
-            return Ok(());
+            return Ok(routes);
         }
         let owners: HashMap<_, _> = self
             .known_files()
@@ -110,7 +113,10 @@ impl State {
         for job in jobs {
             if let Some(file) = &job.reuse_for {
                 let file = file.strip_prefix(".").unwrap_or(file);
-                if let Some(&name) = owners.get(file) {
+                if let Some(&name) = owners.get(file)
+                    && name != job.name
+                {
+                    routes.push(format!("{} → {name}", job.name));
                     name.clone_into(&mut job.name);
                 }
             }
@@ -120,6 +126,6 @@ impl State {
                 job.name
             );
         }
-        Ok(())
+        Ok(routes)
     }
 }
