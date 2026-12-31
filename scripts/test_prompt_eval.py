@@ -652,7 +652,79 @@ class Replay(unittest.TestCase):
         [plain] = self.invoke()
         [details] = self.invoke("--details")
         self.assertNotIn("assignments", plain)
+        self.assertEqual(plain["worker_count"], 1)
         self.assertEqual(details["assignments"], [work])
+
+    def test_edited_prompts_keep_recorded_context_schema_and_tool_pairing(self):
+        self.body["messages"][2]["reasoning_content"] = "private assistant trace"
+        self.body["messages"].append({"role": "user", "content": "Launch now."})
+        self.record(1, response(text="ok"))
+        flags = ["--request", "1"]
+        self.invoke(*flags, "--export-prompts", "trial.json")
+        path = self.root / "trial.json"
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.assertNotIn("assistant trace", path.read_text())
+        prompts = json.loads(path.read_text())
+        self.assertEqual((prompts["session"], prompts["request"]), (SESSION, 1))
+        entries = prompts["messages"]
+        self.assertEqual([m["index"] for m in entries], [0, 1, 3, 4])
+        self.assertEqual(entries[2]["role"], "tool")
+        self.assertEqual(entries[2]["content"], "Plan updated")
+        for i in (0, 2, 3):
+            entries[i]["content"] = f"Edited {i} → next"
+        path.write_text(json.dumps(prompts))
+        opts = [*flags, "--prompts", "trial.json"]
+        rows = self.invoke(*opts)
+        self.assertEqual([r["variant"] for r in rows[1:]], ["baseline", "candidate"])
+        live = self.local_server(response(text="first"), response(text="second"))
+        self.invoke(*opts, *live)
+        self.assertEqual(self.sent[0], self.body)
+        for entry in entries:
+            self.body["messages"][entry["index"]]["content"] = entry["content"]
+        self.assertEqual(self.sent[1], self.body)
+        self.assertIn("exist", self.invoke(*flags, "--export-prompts", "trial.json", ok=False))
+        self.assertEqual(json.loads(path.read_text()), prompts)
+
+    def test_invalid_prompt_edits_do_not_contact_the_model(self):
+        self.record(1, response(text="ok"))
+        self.record(2, response(text="another"))
+        path = self.root / "trial.json"
+        self.invoke("--request", "1", "--export-prompts", path)
+        original = path.read_text()
+        live = self.local_server()
+        for key, value in [("request", 2), ("session", "elsewhere"), ("messages", [])]:
+            path.write_text(json.dumps({**json.loads(original), key: value}))
+            self.invoke("--request", "1", "--prompts", path, *live, ok=False)
+        for key, value in [("index", 2), ("role", "assistant"), ("content", []), ("extra", 0)]:
+            changed = json.loads(original)
+            changed["messages"][0][key] = value
+            path.write_text(json.dumps(changed))
+            self.invoke("--request", "1", "--prompts", path, *live, ok=False)
+        self.invoke("--request", "1", "--export-prompts", "no", *live, ok=False)
+        self.assertFalse((self.root / "no").exists())
+        self.assertEqual(self.sent, [])
+
+    def test_compare_prior_reasoning_in_place_without_printing_or_editing_it(self):
+        self.body["messages"][2]["reasoning_content"] = "private trace"
+        self.record(1, response(text="ok"))
+        path = self.root / "case.json"
+        flags = ["--request", "1"]
+        self.invoke(*flags, "--export-prompts", path)
+        self.assertNotIn("private trace", path.read_text())
+        case = json.loads(path.read_text())
+        self.assertEqual(case["include_reasoning"], {"2": True})
+        live = self.local_server(response(text="first"), response(text="second"))
+        for invalid in [{"2": 0}, {"2": True, "0": False}, [], {}]:
+            case["include_reasoning"] = invalid
+            path.write_text(json.dumps(case))
+            self.invoke(*flags, "--prompts", path, *live, ok=False)
+        self.assertFalse(self.sent)
+        case["include_reasoning"] = {"2": False}
+        path.write_text(json.dumps(case))
+        self.invoke(*flags, "--prompts", path, *live)
+        self.assertEqual(self.sent[0], self.body)
+        del self.body["messages"][2]["reasoning_content"]
+        self.assertEqual(self.sent[1], self.body)
 
     def test_use_the_actual_follow_up_even_with_a_later_board_message(self):
         self.record(1, stop_stream())

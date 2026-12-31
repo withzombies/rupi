@@ -4,6 +4,7 @@
 import argparse
 import http.client
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -130,9 +131,11 @@ def describe(reply, reason, details=False):
         if name == "finish_persistent":
             status = arguments(call).get("status")
             result["finish"] = status if status in ("user_limit", "blocked") else "invalid"
-        if details and name == "subagent":
+        if name == "subagent":
             tasks = arguments(call).get("tasks")
             if isinstance(tasks, list):
+                result["worker_count"] = result.get("worker_count", 0) + len(tasks)
+            if details and isinstance(tasks, list):
                 result.setdefault("assignments", []).extend(
                     {"name": t["name"], "task": t["task"][:400]}
                     for t in tasks
@@ -351,10 +354,63 @@ def replace(body, index, file):
     return dict(body, messages=messages)
 
 
+def editable_prompts(row, body):
+    """Expose prompt text without copying tool calls, reasoning or model settings."""
+    return {
+        "session": row["session_id"],
+        "request": row["seq"],
+        "include_reasoning": {
+            str(i): True
+            for i, m in enumerate(body["messages"])
+            if m["role"] == "assistant" and m.get("reasoning_content")
+        },
+        "messages": [
+            {"index": i, "role": m["role"], "content": m["content"]}
+            for i, m in enumerate(body["messages"])
+            if m["role"] in ("system", "user", "tool") and isinstance(m.get("content"), str)
+        ],
+    }
+
+
+def edited_request(row, body, path):
+    expected = editable_prompts(row, body)
+    edited = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(edited, dict) or not isinstance(edited.get("messages"), list):
+        raise ValueError("Expected a JSON object from --export-prompts")
+    entries = edited.pop("messages")
+    originals = expected.pop("messages")
+    include = edited.pop("include_reasoning", None)
+    recorded_flags = expected.pop("include_reasoning")
+    if edited != expected:
+        raise ValueError("Prompt file does not match this session and request")
+    if not isinstance(include, dict) or include.keys() != recorded_flags.keys():
+        raise ValueError("Keep the original reasoning message indices")
+    if len(entries) != len(originals):
+        raise ValueError("Keep the original message count")
+    messages = body["messages"].copy()
+    for key, keep in include.items():
+        if not isinstance(keep, bool):
+            raise ValueError("Expected true or false for each include_reasoning entry")
+        if not keep:
+            i = int(key)
+            messages[i] = messages[i].copy()
+            del messages[i]["reasoning_content"]
+    for before, after in zip(originals, entries):
+        if not isinstance(after, dict) or not isinstance(after.get("content"), str):
+            raise ValueError("Expected a text prompt")
+        if after != dict(before, content=after["content"]):
+            raise ValueError("Edit only content, keeping the original message order and roles")
+        i = before["index"]
+        messages[i] = dict(messages[i], content=after["content"])
+    return dict(body, messages=messages)
+
+
 def variants(db, row, reply, args):
     if not reply or row["status"] != 200:
         raise ValueError("Select a complete, successful recorded reply")
     body = expand(db, row)
+    if args.prompts:
+        return [("baseline", body), ("candidate", edited_request(row, body, args.prompts))], None
     if args.follow_up:
         body, seq, index = stop_context(db, row, reply, body)
         baseline = replace(body, index, args.baseline) if args.baseline else body
@@ -621,6 +677,14 @@ def main():
     )
     change = p.add_mutually_exclusive_group()
     change.add_argument(
+        "--export-prompts", type=Path, metavar="FILE",
+        help="Save editable system, user and tool text in a new private JSON file",
+    )
+    change.add_argument(
+        "--prompts", type=Path, metavar="FILE",
+        help="Compare edits to a file created with --export-prompts",
+    )
+    change.add_argument(
         "--system", type=Path, help="Compare the system prompt with FILE", metavar="FILE"
     )
     change.add_argument(
@@ -641,6 +705,8 @@ def main():
         help="Acknowledge one valid update_plan and inspect the next proposed action",
     )
     args = p.parse_args()
+    if args.export_prompts and (args.live or args.current_turn or args.benchmark):
+        p.error("--export-prompts requires one offline request")
     if args.baseline and not args.follow_up:
         p.error("--baseline requires --follow-up")
     if args.benchmark:
@@ -659,7 +725,9 @@ def main():
         p.error("Expected a port between 1 and 65535")
     if args.seeds and any(n < 0 or n >= 2**64 for n in args.seeds):
         p.error("Use nonnegative 64-bit seeds")
-    comparing = args.live or args.follow_up or args.system or args.current_turn
+    comparing = args.live or args.follow_up or args.system or args.current_turn or args.prompts
+    if args.export_prompts and (args.profile or args.request is None):
+        p.error("Select one --request for --export-prompts")
     if args.profile and (comparing or args.tool or args.request is not None):
         p.error("--profile accepts a whole session or --agent only")
     if (
@@ -688,6 +756,13 @@ def main():
                 return
             for row, reply, summary in requests(db, args):
                 print(encode(summary), flush=True)
+                if args.export_prompts:
+                    prompts = editable_prompts(row, expand(db, row))
+                    with open(args.export_prompts, "x", encoding="utf-8",
+                              opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+                        json.dump(prompts, out, indent=2, ensure_ascii=False)
+                        out.write("\n")
+                    return
                 if comparing:
                     pair, seq = variants(db, row, reply, args)
                     dropped = current_turn(db, row, pair) if args.current_turn else 0

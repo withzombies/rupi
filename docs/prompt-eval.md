@@ -41,6 +41,35 @@ Use `--session-dir DIR` if Rupi recorded the session outside
 SQLite schema 2 or 3. Version 2 lacks a reliable link to the usage table.
 Older JSONL sessions have no captured HTTP exchanges, even after import.
 
+## Edit a recorded decision
+
+The lead can receive instructions in the system prompt, after inspection
+and in the result of a tool call. Export those messages together to compare
+different wording at the same point in a run.
+
+```sh
+CASE=$(mktemp -d)/decision.json
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --request "$REQUEST" --export-prompts "$CASE"
+${EDITOR:-vi} "$CASE"
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --request "$REQUEST" --prompts "$CASE"
+"$RUPI/scripts/prompt-eval" --session "$SESSION" --request "$REQUEST" --prompts "$CASE" --live --details --seeds 7 23
+```
+
+The file contains text from system, user and tool messages. It may include
+private source code or command output. Rupi creates it with owner-only
+permissions and refuses to replace an existing file. Keep it outside version
+control. Edit the `content` fields and keep the message indices and roles.
+The `include_reasoning` switches let you omit a prior assistant reasoning
+field from the candidate by setting its message index to `false`. The file
+does not contain the reasoning itself.
+
+The offline comparison checks the selection and prints both request sizes.
+`--live` sends the original and edited requests to loopback Superalloy in
+alternating order. The recorded tool calls, IDs, schemas and unedited
+messages stay intact. Neither arm dispatches tools or writes to the session.
+`worker_count` counts proposed assignments. Check `--details` for overlapping
+tasks, then run an isolated project to verify actual launches and results.
+
 ## Profile a session offline
 
 ```sh
