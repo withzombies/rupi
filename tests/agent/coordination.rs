@@ -507,12 +507,18 @@ async fn invalid_direct_recipients_never_turn_into_broadcasts() -> Result<()> {
                 results[2].error && results[2].content.contains("wait"),
                 "{results:?}"
             );
+            assert!(results[3].error && results[3].content.contains("4096 bytes"));
             return Ok(say("checked"));
         }
+        let post = r.tools.iter().find(|t| t.name == "post").unwrap();
+        assert!(post.description.contains("4096 bytes"));
+        assert!(post.description.contains("exact worker name"));
+        assert!(post.description.contains("Omit 'to' to broadcast"));
         Ok(calls([
             ("post", json!({"to":["writer"], "message":"direct only"})),
-            ("post", json!({"to":"missing", "message":"absent"})),
+            ("post", json!({"to":"all", "message":"absent"})),
             ("board", json!({"wait":-2})),
+            ("post", json!({"message":"π".repeat(2049)})),
         ]))
     });
     let mut session = Session::default();
