@@ -338,6 +338,11 @@ async fn a_restored_swarm_shows_how_to_continue_without_restarting_by_itself() -
                 shown.contains("/persistent-swarm continue"),
                 default != Mode::PersistentSwarm
             );
+            // Terminal scrollback wraps at the last column, even inside a
+            // slash command. Keep both lines readable on narrow screens.
+            for line in ui.pending.iter().rev().take(2) {
+                assert!(line.width() <= 32, "{line}");
+            }
         }
     }
     ui.submit("/persistent-swarm continue");

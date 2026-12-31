@@ -117,10 +117,11 @@ impl Ui {
                 && first.is_empty()
                 && saved.waiting.as_ref().is_none_or(Vec::is_empty)
             {
+                self.note("  Persistent swarm idle", GOLD);
                 let hint = if self.default_mode == Mode::PersistentSwarm {
-                    "  Persistent swarm idle · type continue or send a new task"
+                    "  Type continue or send a task"
                 } else {
-                    "  Persistent swarm idle · /persistent-swarm continue"
+                    "  /persistent-swarm continue"
                 };
                 self.note(hint, LILAC);
             }
