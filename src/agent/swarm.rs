@@ -14,6 +14,8 @@ const ROSTER_BYTES: usize = 3500;
 #[derive(Default)]
 pub(super) struct Progress {
     files: Vec<String>,
+    // Count repeat edits and changes beyond the six paths in the report.
+    pub(super) changes: usize,
     shell: Option<String>,
     interruptions: usize,
     latest_interruption: String,
@@ -104,10 +106,11 @@ impl Progress {
             };
             self.shell = Some(format!("Last bash result ({status}): {}", brief(command)));
         }
+        let path = project_change(call, result)?;
+        self.changes += 1;
         if self.files.len() >= 6 {
             return None;
         }
-        let path = project_change(call, result)?;
         let label = brief(
             &path
                 .strip_prefix(ws.root())

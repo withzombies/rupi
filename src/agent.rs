@@ -741,8 +741,17 @@ impl Agent {
                         persistent::solo(&call.args, reply.calls.len())
                     } else if call.name == "finish_persistent" {
                         persistence
-                            .finish(&run, stage, &reply.calls, objective, &turn_input, history)
-                            .inspect(|s| finish = Some(s.clone()))
+                            .finish(&run, &step, &reply.calls, objective, &turn_input, history)
+                            .map(|decision| match decision {
+                                persistent::Finish::Stop(answer) => {
+                                    finish = Some(answer.clone());
+                                    answer
+                                }
+                                persistent::Finish::Continue { notice, prompt } => {
+                                    self.observer.event(who, Event::Next(notice));
+                                    prompt
+                                }
+                            })
                     } else if call.name == "finish_goal" {
                         if run.board.pool.pending() {
                             Err(anyhow::anyhow!(

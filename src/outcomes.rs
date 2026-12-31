@@ -16,6 +16,13 @@ pub(super) struct Outcomes {
 }
 
 impl Outcomes {
+    // A finish request can be followed by another step, e.g. when the
+    // persistent lead is asked to look beyond a blocked task. Only the
+    // terminal request can set the exit code. Keep genuine failed checks.
+    pub fn next_lead_step(&mut self) {
+        self.blocked = false;
+    }
+
     pub fn start(&mut self, who: &str, call: &Call) {
         let mut call = call.clone();
         if call.name == "bash"

@@ -145,6 +145,7 @@ fn agent(d: &tempfile::TempDir) -> Agent {
 mod approvals;
 mod background;
 mod concurrency;
+mod continuation;
 mod coordination;
 mod delegation;
 mod focus;

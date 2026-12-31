@@ -5,13 +5,16 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tokio::time::Instant;
 
+mod next;
+
 const MAX_SLEEP_MS: u64 = 12 * 60 * 60 * 1_000;
 // Allow a short integration cycle (test, reproduce, fix, verify) before
 // asking for assignments again, even if the lead never sends a report.
 const SOLO_STEPS: u8 = 4;
 
 pub(super) const GUIDANCE: &str = "In persistent mode, continue after progress reports. Answer questions, apply corrections and resume the user's goal. \
-After the original task, pursue one useful improvement at a time within scope and permissions. \
+After the original task, suggest one useful improvement at a time and act on it within scope and permissions. \
+If a checklist item is blocked, keep it open and look for independent work beyond the checklist. \
 Repeat passing checks only for new changes or unresolved risks. Use sleep for external waits. \
 Use finish_persistent only for an explicit user limit or evidence that all useful work is blocked.";
 
@@ -31,11 +34,11 @@ pub(super) fn tools(stage: Stage) -> [Tool; 3] {
     } else {
         Tool::new(
             "finish_persistent",
-            "Call alone only if every useful avenue is blocked or an explicit user limit was reached. Finishing a task or passing tests is progress. Continue improving.",
+            "Call alone only if every useful avenue is blocked or an explicit user limit was reached. A blocked request may return another direction to try. Follow it and keep working.",
             json!({
                 "status":{"type":"string","enum":["blocked","user_limit"]},
                 "summary":string, "evidence":string,
-                "alternatives":{"type":"string","description":"For blocked, explain which other useful improvements you tried and what prevents them."},
+                "alternatives":{"type":"string","description":"For blocked, explain each open item and the independent improvements you tried beyond the checklist. What prevents each?"},
                 "limit":limit
             }),
             &["status", "summary", "evidence"],
@@ -138,18 +141,27 @@ pub(super) struct Work {
     recent: VecDeque<u64>,
     progressed: bool,
     checked: bool,
+    next: next::Search,
+}
+
+pub(super) enum Finish {
+    Stop(String),
+    Continue {
+        notice: &'static str,
+        prompt: String,
+    },
 }
 
 impl Work {
     pub(super) fn finish(
         &mut self,
         run: &Run<'_>,
-        stage: Stage,
+        step: &step::Step<'_>,
         calls: &[Call],
         objective: &str,
         input: &overflow::TurnInput,
         history: &[Message],
-    ) -> Result<String> {
+    ) -> Result<Finish> {
         let [call] = calls else {
             bail!("call finish_persistent alone");
         };
@@ -174,7 +186,7 @@ impl Work {
             "blocked" => {
                 // Some providers repeat calls from the previous tool set.
                 // Check the blocker with the lead's normal tools in view.
-                if stage == Stage::Regroup {
+                if step.stage == Stage::Regroup {
                     self.solo_steps = 0;
                     bail!(
                         "The assignment step temporarily hid your work tools. Your permitted tools are available again. Check the blocker and try an independent improvement within scope. Finish only if all useful work is blocked."
@@ -193,9 +205,14 @@ impl Work {
                         "No checks recorded yet. Try a relevant permitted investigation or alternative. If even inspection is blocked, explain why before confirming."
                     );
                 }
-                Ok(format!(
+                if let Some(next) = self.next.reconsider(run, step, self.recent.len()) {
+                    // Give a swarm lead room to act before the next regroup.
+                    self.solo_steps = 0;
+                    return Ok(next);
+                }
+                Ok(Finish::Stop(format!(
                     "{summary}\nBlocked: {evidence}\nAlternatives: {tried}"
-                ))
+                )))
             }
             "user_limit" => {
                 let limit = required("limit")?;
@@ -213,9 +230,9 @@ impl Work {
                     quoted(objective) || input.any_steer(history, quoted),
                     "quote the full explicit stopping condition from the user, or continue working"
                 );
-                Ok(format!(
+                Ok(Finish::Stop(format!(
                     "{summary}\nUser limit reached: {limit}\n{evidence}"
-                ))
+                )))
             }
             _ => bail!("continue improving the project until a user limit or an evidenced blocker"),
         }

@@ -4,8 +4,9 @@ use super::*;
 
 pub(super) struct Step<'a> {
     agent: &'a Agent,
-    stage: Stage,
-    access: Access,
+    pub stage: Stage,
+    pub remaining: usize,
+    pub access: Access,
     tools: Vec<Tool>,
     system: String,
     options: StepOptions,
@@ -24,6 +25,7 @@ impl Agent {
         Step {
             agent: self,
             stage,
+            remaining,
             access,
             system: self.prompt(run, &tools, stage, access),
             options: recovery.options(run.mode, stage),

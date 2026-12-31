@@ -280,6 +280,67 @@ fn persistent_can_run_on_a_swarm_and_honors_a_user_limit_without_a_reviewer() ->
 }
 
 #[test]
+fn a_declined_persistent_stop_is_neither_a_failure_nor_a_blocked_exit() -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let tool = |id, name, args| {
+        reply(json!({"tool_calls":[
+            {"id":id,"function":{"name":name,"arguments":args}}
+        ]}))
+    };
+    let (url, provider) = server(vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        tool(
+            "first",
+            "write",
+            json!({"path":"feature","content":"works"}),
+        ),
+        tool(
+            "stop",
+            "finish_persistent",
+            json!({
+                "status":"blocked","summary":"Tests passed","evidence":"Missing Linux VM",
+                "alternatives":"No local Linux support"
+            }),
+        ),
+        tool(
+            "next",
+            "write",
+            json!({"path":"regression","content":"verified"}),
+        ),
+        reply(json!({"content":"Reached the configured step limit"})),
+    ]);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(workspace.path())
+        .args([
+            "--base-url",
+            &url,
+            "--no-stream",
+            "--no-log",
+            "--json",
+            "--access=auto",
+            "--persistent",
+            "--max-steps",
+            "4",
+            "-p",
+            "improve the project",
+        ])
+        .output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let status: Value = serde_json::from_str(stdout.lines().last().unwrap())?;
+    assert_eq!(status["status"], "completed");
+    assert_eq!(status["answer"], "Reached the configured step limit");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("regression"))?,
+        "verified"
+    );
+    let requests = provider.join().unwrap();
+    assert!(requests[3].1["messages"].to_string().contains("regression"));
+    assert!(requests[4].1.get("tools").is_none());
+    Ok(())
+}
+
+#[test]
 fn persistent_blockers_have_a_distinct_exit_status_in_text_and_json() -> anyhow::Result<()> {
     for json in [false, true] {
         let dir = tempfile::tempdir()?;

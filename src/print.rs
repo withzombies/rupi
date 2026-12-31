@@ -56,6 +56,9 @@ impl Model for VerboseModel {
 #[async_trait::async_trait]
 impl Observer for Print {
     fn phase(&self, who: &str, phase: RunPhase) {
+        if who == "lead" && phase == RunPhase::ModelRequest {
+            self.outcomes.lock().unwrap().next_lead_step();
+        }
         if let Err(e) = self.progress.recorder.phase(who, phase) {
             eprintln!("Session write failed: {e:#}");
         }
