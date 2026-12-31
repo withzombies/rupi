@@ -543,7 +543,14 @@ async fn a_worker_report_preserves_a_shell_timeout_even_after_a_later_check_succ
                     ),
                 ]));
             }
-            let Some(Message::Results(results)) = r.messages.last() else {
+            // A swarm join notice may follow the last tool exchange.
+            let mut messages = r.messages;
+            if let [prior @ .., Message::User(notice)] = messages {
+                assert_eq!(mode, Mode::Swarm);
+                assert!(notice.starts_with("[rupi] The lead is waiting"));
+                messages = prior;
+            }
+            let Some(Message::Results(results)) = messages.last() else {
                 panic!("missing worker results")
             };
             assert!(results[0].error && results[0].content.contains("timed out"));

@@ -320,7 +320,6 @@ impl Agent {
             Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with observed evidence, answered for conversation-only questions or blocked for unfinished work.".into()),
             Mode::Goal if run.lead() => lines.push("Verify work with tools before finish_goal. Reserve answered for questions solved from the conversation.".into()),
             m if m.is_swarm() && stage.report() => (),
-            m if m.is_swarm() && !run.lead() && run.board.finishing() => lines.push("The lead is waiting. Finish your work and report without polling.".into()),
             m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs promptly to affected peers. The lead sees every post. Skip routine updates.".into()),
             _ => (),
         }

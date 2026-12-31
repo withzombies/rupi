@@ -43,6 +43,7 @@ impl Agent {
                 progress_check: Default::default(),
                 uncoordinated: 0,
                 quiet_polls: 0,
+                notified_of_join: false,
                 retried_launch: false,
                 retried_assignment: false,
             };
@@ -116,6 +117,7 @@ struct TurnState<'a> {
     progress_check: prompt::ProgressCheck,
     uncoordinated: usize,
     quiet_polls: usize,
+    notified_of_join: bool,
     retried_launch: bool,
     retried_assignment: bool,
 }
@@ -214,6 +216,19 @@ impl TurnState<'_> {
                 if !integrating {
                     break;
                 }
+            }
+            // The lead starts waiting once. Keep the worker's existing
+            // prefix intact even if it needs several more tools to finish.
+            if !run.lead()
+                && !self.stage.report()
+                && !self.notified_of_join
+                && run.board.finishing()
+            {
+                history.push(Message::User(
+                    "[rupi] The lead is waiting. Finish your work and report without polling."
+                        .into(),
+                ));
+                self.notified_of_join = true;
             }
         }
         let before_input = history.len();

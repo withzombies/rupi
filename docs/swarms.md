@@ -137,7 +137,7 @@ A regular swarm defaults to 48 steps per agent. With `--persistent --swarm` or `
 
 The lead requests at most 1,024 output tokens for inspection. For assignments it requests up to 2,048 tokens, or 4,096 when the worker limit exceeds 16. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 
-The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Open `/agents` to see which tool it last used.
+The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. When the lead starts waiting for final reports, each active worker gets one notice in its conversation. Its system prompt, tools and remaining steps stay the same until its own reporting step. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Open `/agents` to see which tool it last used.
 
 The footer sums output tokens across the team and divides by elapsed turn time, including tool waits. A tilde marks estimates at roughly one token per four bytes. Use wall-clock time and passing checks to compare runs. A high aggregate rate can coexist with slow completion of one large file.
 

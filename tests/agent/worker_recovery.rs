@@ -243,17 +243,45 @@ async fn a_broken_final_swarm_reply_keeps_real_results_and_drops_the_unrun_call(
     Ok(())
 }
 
-struct FinalChecks;
+#[derive(Default)]
+struct FinalChecks {
+    started: tokio::sync::Notify,
+    worker_prefix: std::sync::OnceLock<Value>,
+}
 #[async_trait::async_trait]
 impl Model for FinalChecks {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         if r.agent != "lead" {
             if r.messages.iter().all(|m| !matches!(m, Message::Results(_))) {
+                self.worker_prefix.set(prefix::prefix(&r)).unwrap();
+                self.started.notify_one();
                 tokio::time::sleep(std::time::Duration::from_secs(480)).await;
                 return Ok(call(
                     "write",
                     json!({"path":"delayed","content":"worker finished"}),
                 ));
+            }
+            assert!(
+                self.worker_prefix.get() == Some(&prefix::prefix(&r)),
+                "joining workers must not change their system prompt or tools"
+            );
+            let notices = r
+                .messages
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    matches!(m, Message::User(text) if text.contains("The lead is waiting"))
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            // The same notice stays after the write, even after the read.
+            assert_eq!(notices, [3]);
+            if !r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::Results(results) if results[0].name == "read"))
+            {
+                return Ok(call("read", json!({"path":"delayed"})));
             }
             return Ok(say("artifact ready"));
         }
@@ -268,6 +296,9 @@ impl Model for FinalChecks {
             assert!(r.system.contains("report"));
             return Ok(say("received the final report"));
         }
+        if self.worker_prefix.get().is_none() {
+            self.started.notified().await;
+        }
         Ok(call(
             "update_plan",
             json!({"plan":[{"step":"assemble","status":"in_progress"}]}),
@@ -281,7 +312,7 @@ async fn running_workers_keep_their_budget_when_the_lead_needs_to_finish() {
     a.workers = 1;
     a.max_steps = 4;
     a.access = Access::All;
-    a.model = Arc::new(FinalChecks);
+    a.model = Arc::new(FinalChecks::default());
     let mut session = Session::default();
     let answer = a.run(&mut session, "deliver", Mode::Swarm).await.unwrap();
     assert_eq!(answer, "received the final report");
