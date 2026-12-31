@@ -4,11 +4,13 @@
 import argparse
 import http.client
 import json
+import shutil
 import sqlite3
+import tempfile
 import time
 import zlib
 from collections import Counter
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 
@@ -118,9 +120,52 @@ def describe(reply, reason, details=False):
     return result
 
 
+def closed_wal_version(path):
+    """Only a checkpointed WAL database can be read without its sidecars."""
+    if any(path.with_name(path.name + s).exists() for s in ("-wal", "-shm", "-journal")):
+        return None
+    with path.open("rb") as file:
+        if file.read(20)[18:] != b"\x02\x02":
+            return None
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def recording(path):
+    with ExitStack() as stack:
+
+        def connect(file, flags=""):
+            db = sqlite3.connect(file.as_uri() + "?mode=ro" + flags, uri=True)
+            stack.callback(db.close)
+            db.execute("PRAGMA trusted_schema=OFF")
+            # Keep session selection, captured messages and usage in sync.
+            db.execute("BEGIN")
+            # SQLite can defer opening the WAL until the first read.
+            db.execute("PRAGMA user_version").fetchone()
+            return db
+
+        try:
+            db = connect(path)
+        except sqlite3.OperationalError as error:
+            # macOS system SQLite can refuse a read-only open after Rupi
+            # removes the WAL on exit. Never disable locking on a live file.
+            if str(error) != "unable to open database file":
+                raise
+            before = closed_wal_version(path)
+            if before is None:
+                raise
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="rupi-eval-"))
+            snapshot = Path(directory) / path.name
+            shutil.copyfile(path, snapshot)
+            if closed_wal_version(path) != before:
+                raise ValueError("Recording changed while copying. Retry the comparison.")
+            db = connect(snapshot, "&immutable=1")
+        yield db
+
+
 def requests(db, args):
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA trusted_schema=OFF")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (2, 3):
         raise ValueError(f"Expected request capture schema 2 or 3, found {version}")
@@ -473,7 +518,7 @@ def main():
     if path.is_symlink() or not path.is_file():
         p.error("No regular sessions.sqlite3 here. Legacy JSONL logs lack request capture.")
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        with recording(path) as db:
             for row, reply, summary in requests(db, args):
                 print(encode(summary), flush=True)
                 if comparing:

@@ -5,6 +5,12 @@ worker actually requested, then change one prompt and compare the next actions
 on local Superalloy. The helper reads Rupi's SQLite database in read-only
 mode. It never resumes the session or runs a model's proposed tools.
 
+Each invocation reads one consistent snapshot, even if workers are still
+writing. On systems where SQLite cannot open a closed recording read-only
+after its write-ahead log is removed, the helper makes a private temporary
+copy of the database. It discards the copy if the source changes during the
+copy and removes it before any model request.
+
 ## Find a decision offline
 
 Use Python 3.9 or newer. The script uses only the standard library. Run it in

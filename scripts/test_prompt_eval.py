@@ -1,6 +1,8 @@
 """Offline fixtures for the SQLite prompt comparison helper."""
 
 import json
+import runpy
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -10,6 +12,7 @@ import unittest
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().with_name("prompt-eval")
@@ -180,6 +183,65 @@ class Replay(unittest.TestCase):
         self.assertEqual(row["calls"], ["finish_persistent"])
         self.assertEqual(row["finish"], "blocked")
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (123, 45))
+
+    def closed_wal(self):
+        self.assertEqual(self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        self.record(1, stop_stream())
+        self.assertEqual(self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        self.db.close()
+        # Rupi's SQLite removes these on clean shutdown. Some system builds
+        # keep them and refuse to recreate them on a read-only connection.
+        for suffix in ("-wal", "-shm"):
+            (self.root / ("sessions.sqlite3" + suffix)).unlink(missing_ok=True)
+        return self.root / "sessions.sqlite3"
+
+    def test_closed_wal_recording_without_sidecars_is_still_readable(self):
+        path = self.closed_wal()
+        original = path.read_bytes()
+        self.assertEqual(self.invoke("--request", "1")[0]["finish"], "blocked")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_snapshot_rejects_a_writer_starting_during_the_copy(self):
+        path = self.closed_wal()
+        recording = runpy.run_path(str(SCRIPT))["recording"]
+        copy = shutil.copyfile
+        copies = []
+
+        def reopened(src, dst):
+            copies.append(dst)
+            copy(src, dst)
+            (self.root / "sessions.sqlite3-wal").touch()
+
+        error = sqlite3.OperationalError("unable to open database file")
+        with (
+            patch.object(sqlite3, "connect", side_effect=error),
+            patch.object(shutil, "copyfile", side_effect=reopened),
+        ):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                with recording(path):
+                    self.fail("opened a racing snapshot")
+        self.assertEqual(len(copies), 1)
+        self.assertFalse(copies[0].exists())
+
+    def test_live_recording_includes_uncheckpointed_requests(self):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA wal_autocheckpoint=0")
+        self.record(1, response(text="earlier"))
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.record(2, stop_stream())
+        self.assertGreater((self.root / "sessions.sqlite3-wal").stat().st_size, 0)
+        self.assertEqual(self.invoke("--request", "2")[0]["finish"], "blocked")
+
+    def test_one_comparison_observes_one_version_of_a_live_run(self):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.record(1, stop_stream())
+        recording = runpy.run_path(str(SCRIPT))["recording"]
+        with recording(self.root / "sessions.sqlite3") as reader:
+            count = "SELECT count(*) FROM requests"
+            self.assertEqual(reader.execute(count).fetchone()[0], 1)
+            self.record(2, response(text="later"))
+            self.assertEqual(reader.execute(count).fetchone()[0], 1)
+        self.assertEqual(len(self.invoke()), 2)
 
     def local_server(self, *answers, busy=False):
         self.sent = []
