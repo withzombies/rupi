@@ -346,11 +346,19 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                 );
                 if access == Access::Read {
                     assert!(hint.contains("findings") && !hint.contains("implementation"));
+                    assert!(!hint.contains("writing code") && !r.system.contains("writing code"));
                 } else {
                     assert!(hint.contains("review-only") && hint.contains("deliverable"));
                     assert!(
                         r.system.contains("implementation")
                             && r.system.contains("regression tests")
+                    );
+                    assert!(
+                        hint.contains("most workers")
+                            && hint.contains("code and tests")
+                            && hint.contains("alongside")
+                            && hint.contains(&format!("aim for {limit}")),
+                        "{hint}"
                     );
                 }
                 return Ok(call(
@@ -385,5 +393,38 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             "done"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fresh_swarm_delegates_code_and_tests_even_without_an_inspection_hint() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.workers = 13;
+    a.access = Access::Write;
+    a.model = respond(|r| {
+        if r.agent != "lead" || r.tools.len() != 1 || r.tools[0].name != "subagent" {
+            return Ok(say("done"));
+        }
+        assert!(
+            r.system.contains("most workers")
+                && r.system.contains("code and tests")
+                && r.system.contains("review-only")
+                && r.system.contains("shared")
+                && r.system.contains("once"),
+            "{}",
+            r.system
+        );
+        Ok(call(
+            "subagent",
+            json!({"tasks":[{"name":"parser","task":"Implement the parser"}]}),
+        ))
+    });
+    a.run(
+        &mut Session::default(),
+        "Build the parser and its tests",
+        Mode::Swarm,
+    )
+    .await?;
     Ok(())
 }

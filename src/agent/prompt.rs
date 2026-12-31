@@ -110,27 +110,28 @@ impl Agent {
 
     /// The last message after inspection, including an output-limit retry.
     pub(super) fn launch_hint(&self) -> String {
-        let task = if self.current_access() == Access::Read {
-            "Cover independent questions by component. Request findings and evidence only."
-        } else if self.workers == 1 {
-            "For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
-        } else {
-            "For review-only requests or questions, ask for findings only. To build, fix or improve, assign each independent deliverable now. Give each requested feature an implementation owner and split out independent tests. Start with changes and tests, even if workers must inspect their own files first."
-        };
-        let limit = if self.workers > 1 {
-            " Use as many as possible on independent work. Respect any smaller user limit. Give each file and check one owner."
-        } else {
-            ""
-        };
-        let shared = if self.workers > 1 {
-            " Put instructions common to the batch once in shared, then give each worker only its own path, behavior and checks."
-        } else {
-            ""
-        };
-        format!(
-            "[rupi] The tools changed after inspection. The subagent tool is available now. Use {} in one call to subagent.{limit} Name workers by component, such as parser-check. The names lead, review, you and all are reserved. {task} Keep tasks brief and use project-relative paths. Give requirements or observed failures. Let the owner verify uncertain causes.{shared}",
+        let mut hint = format!(
+            "[rupi] The tools changed after inspection. The subagent tool is available now. Use {} in one call to subagent. Use short names by component. The names lead, review, you and all are reserved.",
             self.worker_limit_hint()
-        )
+        );
+        if self.workers > 1 {
+            hint.push_str(" Give shared constraints once in shared.");
+        }
+        hint.push_str(" Keep tasks brief and use project-relative paths.");
+        if self.workers > 1 {
+            hint.push_str(&format!(
+                " You have {n} workers. Use as many as possible on independent work. For a broad request, aim for {n} useful deliverables. Respect any smaller user limit.",
+                n = self.workers
+            ));
+        }
+        hint.push_str(if self.current_access() == Access::Read {
+            " Cover independent questions by component. Request findings and evidence only."
+        } else if self.workers == 1 {
+            " For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
+        } else {
+            " To build, fix or improve, assign most workers to code and tests now. Split by file and behavior. First assign the implementation, then regression tests, integration tests and docs. Each author should inspect their own files, make the change and verify. One writer per file. Use focused reviewers alongside them for separate risks. Reserve a review-only batch for review requests or questions. Use fewer workers when tasks depend on each other."
+        });
+        hint
     }
 
     fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
@@ -144,7 +145,7 @@ impl Agent {
         } else if self.workers == 1 {
             "For changes, assign the missing implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, assign missing implementation and runnable regression tests. Split independent files between owners. Trust existing code over stale docs. For example, a case fix needs label preservation and a failing test for mixed case. For review-only work, request findings without edits."
+            "For changes, put most workers on code and tests. Assign missing implementation and runnable regression tests. Trust existing code over stale docs. For example, preserve mixed case and add a failing test. For review-only work or questions, request findings without edits. Put common requirements once in shared."
         };
         let parallel = if self.workers > 1 {
             " Use as many as possible on independent work. For broad tasks, aim for one useful assignment per worker in one batch. Use fewer for narrow or serial tasks. Respect user limits and avoid duplicate work."
