@@ -124,6 +124,14 @@ impl Run<'_> {
         stage: Stage,
     ) -> Vec<Tool> {
         let mut ts = tools::definitions_for(access != Access::Read, workspace.bash_limits());
+        if agent.observer.tracks_edit_retries()
+            && let Some(edit) = ts.iter_mut().find(|tool| tool.name == "edit")
+        {
+            edit.schema["properties"]["supersedes"] = json!({
+                "type":"string",
+                "description":"Only for a corrected retry of your failed edit on this path. Give the previous tool call ID."
+            });
+        }
         if self.board.jobs.logging() {
             ts.push(Tool::new("shell_log","Read 8 KiB from a retained command log. Use query for literal search, offset for a zero-based byte position. Omit id to list logs.",json!({"id":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&[]));
         }

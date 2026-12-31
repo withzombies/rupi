@@ -321,6 +321,8 @@ A valid `finish_goal` or `finish_persistent` call reports a `decision` of `"cont
 
 Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. If a different command replaces a failed check, the agent can set the Bash argument `supersedes` to the earlier command's exact text. Only a successful foreground result by the same agent clears that failure. Rupi does not infer equivalence from command syntax. A background launch does not count as a successful exit. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. In plain print mode, ordinary chat reports the answer. Goal mode still checks its checklist and shell results.
 
+In `--json` mode a failed `edit` can also be retried with corrected context. For example, the agent can reread the file, correct the indentation in `oldText` and `newText`, and include `"supersedes":"call_3"` in the new edit. This value is the failed edit's `call_id`. The retry must succeed, and the ID must identify exactly one outstanding edit by that agent on the same path. The original failure stays in the log. The successful result lists the resolved `check_id`. All normal permission and exact text checks still apply.
+
 ### Fork a conversation
 
 `/fork` continues from the current transcript in a separate journal while sharing the checkout. Finish or remove queued work and stop active shells first. With `--no-log`, the fork only exists in memory.

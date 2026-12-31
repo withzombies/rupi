@@ -516,6 +516,84 @@ fn goal_never_cancels_a_running_check_and_reports_success() -> anyhow::Result<()
 }
 
 #[test]
+fn json_edit_retry_can_correct_context_after_a_fresh_read() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("case.txt");
+    std::fs::write(&path, "        example\n        old\n")?;
+    let mut replies = vec![models().1];
+    let mut request = |id: &str, name: &str, args: Value| {
+        replies.push(reply(
+            json!({"tool_calls":[{"id":id,"function":{"name":name,"arguments":args}}]}),
+        ));
+    };
+    request(
+        "bad",
+        "edit",
+        json!({"path":"case.txt","edits":[
+            {"oldText":"    example\n    old","newText":"    example\n    new"}
+        ]}),
+    );
+    request("look", "read", json!({"path":"case.txt"}));
+    request(
+        "corrected",
+        "edit",
+        json!({"path":"case.txt","supersedes":"bad","edits":[
+            {"oldText":"        example\n        old","newText":"        example\n        new"}
+        ]}),
+    );
+    replies.push(reply(json!({"content":"Corrected."})));
+    let (url, seen) = server(replies);
+    let out = Command::new(env!("CARGO_BIN_EXE_rupi"))
+        .current_dir(dir.path())
+        .args([
+            "--base-url",
+            &url,
+            "--no-log",
+            "--json",
+            "--access=auto",
+            "-p",
+            "update case.txt",
+        ])
+        .output()?;
+    let requests = seen.join().unwrap();
+    let edit = requests[1].1["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "edit")
+        .unwrap();
+    assert_eq!(
+        edit["function"]["parameters"]["properties"]["supersedes"]["type"],
+        "string"
+    );
+    let failure = requests[2].1["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(
+        failure["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#""supersedes":"bad""#)
+    );
+    let text = String::from_utf8(out.stdout)?;
+    let rows = text
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(out.status.success(), "{text}");
+    assert_eq!(rows[0]["status"], "failed");
+    assert_eq!(rows[2]["resolves"], json!(["check-1"]));
+    assert_eq!(rows.last().unwrap()["unresolved_tools"], json!([]));
+    assert_eq!(
+        std::fs::read_to_string(path)?,
+        "        example\n        new\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn explicit_replacement_clears_the_same_goal_and_json_check() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut replies = vec![models().1];

@@ -20,6 +20,8 @@ async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<
             ));
         }
         let write = r.tools.iter().find(|t| t.name == "write").unwrap();
+        let edit = r.tools.iter().find(|t| t.name == "edit").unwrap();
+        assert!(edit.schema["properties"].get("supersedes").is_none());
         assert!(
             !write.description.contains("$TMPDIR")
                 && write.description.contains("active project")

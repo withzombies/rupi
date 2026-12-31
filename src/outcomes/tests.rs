@@ -28,6 +28,69 @@ fn only_the_same_check_by_the_same_agent_clears_failures() {
     assert_eq!(log.status(false, true), ("completed", 0));
 }
 
+fn edited(
+    log: &mut Outcomes,
+    who: &str,
+    id: &str,
+    path: &str,
+    indent: usize,
+    replaces: Option<&str>,
+    error: bool,
+) -> Vec<String> {
+    let prefix = " ".repeat(indent);
+    let mut args = json!({"path":path,"edits":[{
+        "oldText":format!("{prefix}assert old"),
+        "newText":format!("{prefix}assert new")
+    }]});
+    if let Some(earlier) = replaces {
+        args["supersedes"] = json!(earlier);
+    }
+    let call = Call {
+        id: id.into(),
+        name: "edit".into(),
+        args,
+    };
+    log.start(who, &call);
+    log.record(
+        who,
+        &ToolResult {
+            id: call.id,
+            name: call.name,
+            content: String::new(),
+            error,
+        },
+    )
+    .1
+}
+
+#[test]
+fn corrected_edit_requires_an_explicit_successful_retry_from_the_same_owner_on_the_same_path() {
+    let mut log = Outcomes::default();
+    edited(&mut log, "dev", "bad", "src/a", 4, None, true);
+    for (who, path, prior) in [
+        ("dev", "src/a", None),
+        ("dev", "src/a", Some("typo")),
+        ("dev", "src/b", Some("bad")),
+        ("lead", "src/a", Some("bad")),
+    ] {
+        assert!(edited(&mut log, who, "other", path, 8, prior, false).is_empty());
+    }
+    assert!(edited(&mut log, "dev", "retry", "src/a", 8, Some("bad"), true).is_empty());
+    assert_eq!(log.status(false, true), ("failed", 1));
+    let fixed = edited(&mut log, "dev", "fixed", "src/a", 8, Some("bad"), false);
+    assert_eq!(fixed, ["check-1", "check-6"]);
+    assert_eq!(log.status(false, true), ("completed", 0));
+}
+
+#[test]
+fn ambiguous_edit_call_ids_cannot_clear_two_different_failures() {
+    let mut log = Outcomes::default();
+    edited(&mut log, "dev", "repeated", "a", 2, None, true);
+    edited(&mut log, "dev", "repeated", "a", 4, None, true);
+    assert!(edited(&mut log, "dev", "again", "a", 8, Some("repeated"), false).is_empty());
+    assert_eq!(log.unresolved().len(), 2);
+}
+
 #[test]
 fn an_unpaired_failure_cannot_silently_pass_strict_mode() {
     let mut log = Outcomes::default();

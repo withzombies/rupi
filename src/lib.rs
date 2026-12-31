@@ -390,6 +390,12 @@ pub trait Observer: Send + Sync {
     }
 
     fn event(&self, _agent: &str, _event: Event<'_>) {}
+    /// Opt into explicit links between failed edits and corrected retries.
+    /// Observers that track unresolved tool calls can match these by call ID.
+    #[cfg(feature = "coding")]
+    fn tracks_edit_retries(&self) -> bool {
+        false
+    }
     fn can_ask(&self) -> bool {
         false
     }

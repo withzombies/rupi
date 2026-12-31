@@ -58,6 +58,9 @@ impl Model for VerboseModel {
 
 #[async_trait::async_trait]
 impl Observer for Print {
+    fn tracks_edit_retries(&self) -> bool {
+        self.json
+    }
     fn inferred(&self, who: &str, reply: &Reply) {
         if let Err(e) = self.progress.recorder.inferred(who, reply) {
             eprintln!("Session write failed: {e:#}");

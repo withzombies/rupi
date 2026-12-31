@@ -545,6 +545,18 @@ impl TurnState<'_> {
                 self.stage = Stage::Work;
             }
             let mut result = ToolResult::from_call(call, outcome);
+            if result.error
+                && call.name == "edit"
+                && step.allows("edit")
+                && agent.observer.tracks_edit_retries()
+                && !call.id.is_empty()
+                && call.id.len() <= 128
+            {
+                result.content.push_str(&format!(
+                    "\nIf correcting this same edit, include \"supersedes\":{} in the retry.",
+                    json!(call.id)
+                ));
+            }
             result.content = clip(result.content);
             if self
                 .evidence

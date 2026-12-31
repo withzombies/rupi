@@ -110,6 +110,26 @@ impl Outcomes {
         self.failed.keys().collect()
     }
 
+    // A worker correcting oldText after a fresh read must name the failed
+    // call. Providers can reuse IDs across steps, so reject ambiguous links.
+    fn replaced_edit(&self, who: &str, call: &Call) -> Option<String> {
+        if call.name != "edit" {
+            return None;
+        }
+        let id = call.args["supersedes"].as_str().filter(|s| !s.is_empty())?;
+        let path = call.args["path"].as_str().filter(|s| !s.is_empty())?;
+        let mut matches = self.failed.iter().filter_map(|((owner, check), failed)| {
+            let previous = failed.as_ref()?;
+            (owner == who
+                && previous.name == "edit"
+                && previous.id == id
+                && previous.args["path"] == path)
+                .then_some(check)
+        });
+        let check = matches.next()?;
+        matches.next().is_none().then(|| check.clone())
+    }
+
     pub fn record(&mut self, who: &str, result: &ToolResult) -> (String, Vec<String>) {
         self.sequence += 1;
         let id = format!("check-{}", self.sequence);
@@ -118,6 +138,7 @@ impl Outcomes {
         if result.error {
             self.failed.insert((who.into(), id.clone()), call);
         } else if let Some(call) = call {
+            let replaced_edit = self.replaced_edit(who, &call);
             self.failed.retain(|(owner, prior), old| {
                 let matched = owner == who
                     && old.as_ref().is_some_and(|old| {
@@ -128,7 +149,8 @@ impl Outcomes {
                                     .as_str()
                                     .is_some_and(|command| call.covers_shell_check(command))
                         } else {
-                            old.name == call.name && old.args == call.args
+                            old.name == call.name
+                                && (old.args == call.args || replaced_edit.as_ref() == Some(prior))
                         }
                     });
                 if matched {
