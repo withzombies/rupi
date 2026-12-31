@@ -335,7 +335,6 @@ struct Run<'a> {
     mode: Mode,
     board: &'a Board,
     who: &'a str,
-    roster: &'a [String],
     cursor: usize,
     last_check: usize,
 }
@@ -482,7 +481,6 @@ impl Agent {
             mode,
             board: &board,
             who: "lead",
-            roster: &[],
             cursor: 0,
             last_check: 0,
         };

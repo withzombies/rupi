@@ -98,6 +98,71 @@ async fn swarm_inspection_reuses_project_context_when_the_staged_count_changes()
 }
 
 #[tokio::test]
+async fn workers_share_the_project_prefix_and_keep_their_own_identity() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("AGENTS.md"), "shared rules for both peers")?;
+    for (mode, access) in [
+        (Mode::Chat, Access::Write),
+        (Mode::Swarm, Access::Read),
+        (Mode::Swarm, Access::Write),
+    ] {
+        let mut a = agent(&root);
+        a.workers = 2;
+        a.access = access;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let peers = seen.clone();
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                let Message::User(task) = &r.messages[0] else {
+                    panic!("missing task")
+                };
+                let (project, scope) = task.split_once("[End of project reference]").unwrap();
+                assert!(project.contains("shared rules for both peers"));
+                peers.lock().unwrap().push((
+                    json!([prefix(&r), project]),
+                    r.agent.to_owned(),
+                    scope.to_owned(),
+                ));
+                return Ok(say("checked"));
+            }
+            if (mode == Mode::Chat && r.messages.len() == 1)
+                || (r.tools.len() == 1 && r.tools[0].name == "subagent")
+            {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[
+                        {"name":"north","task":"check first path"},
+                        {"name":"south","task":"check second path"}
+                    ]}),
+                ));
+            }
+            if r.options.require_tool {
+                return Ok(call("ls", json!({})));
+            }
+            Ok(say("done"))
+        });
+        a.run(&mut Session::default(), "check both paths", mode)
+            .await?;
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(
+            recorded[0].0 == recorded[1].0,
+            "worker identities split the shared prefix"
+        );
+        for (_, name, scope) in recorded.iter() {
+            assert!(scope.contains(&format!("Your worker name is {name}.")));
+            let task = if name == "north" {
+                "check first path"
+            } else {
+                "check second path"
+            };
+            assert!(scope.trim_start().starts_with(task));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("AGENTS.md"), "project guidance")?;
@@ -113,7 +178,8 @@ async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope
             if let Some(previous) = first.get() {
                 assert_eq!(previous, &wire);
                 assert!(
-                    matches!(r.messages.last(), Some(Message::User(s)) if s.starts_with("check second"))
+                    matches!(r.messages.last(), Some(Message::User(s)) if s.starts_with("check second")
+                        && s.ends_with("Your worker name is dev."))
                 );
                 assert!(r.system.contains("latest assignment"));
                 return Ok(say("second verified"));

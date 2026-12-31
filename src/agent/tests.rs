@@ -21,7 +21,6 @@ async fn board_recap_is_scoped_bounded_and_does_not_keep_waking_waiters() {
         owners: None,
         handoffs: HashSet::new(),
         mode: Mode::Swarm,
-        roster: &[],
         cursor: board.read("client", 0).0,
         last_check: 0,
     };

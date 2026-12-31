@@ -872,13 +872,17 @@ impl Pool {
             .unwrap()
             .insert(name.clone(), cancel);
         agent.observer.event(&name, Event::Start(&job.task));
-        // Keep the system prefix stable across peer changes and follow-ups.
-        // Model-authored assignments belong in the conversation.
-        history.push(Message::User(if mode.is_swarm() {
-            format!("{}\n\n[Team] {}", job.task, self.status(&name))
+        // Put per-worker details after the shared instructions and tools.
+        // Reassignments keep the original history and refresh identity here.
+        let team = if mode.is_swarm() {
+            self.status(&name)
         } else {
+            format!("lead, {}", roster.join(", "))
+        };
+        history.push(Message::User(format!(
+            "{}\n\n[Team] {team}\nYour worker name is {name}.",
             job.task
-        }));
+        )));
         let mut progress = Progress::default();
         let run = Run {
             progress: Some(&mut progress),
@@ -887,7 +891,6 @@ impl Pool {
             who: &name,
             mode,
             board,
-            roster: &roster,
             cursor,
             last_check: cursor,
         };

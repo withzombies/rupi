@@ -149,7 +149,13 @@ impl Model for CheckPrompt {
             self.0.notify_one();
         }
         if r.agent != "lead" {
-            assert!(sys.contains(r.agent) && sys.contains("peers"));
+            assert!(sys.contains("peers"));
+            let identity = format!("Your worker name is {}.", r.agent);
+            assert!(
+                r.messages
+                    .iter()
+                    .any(|m| matches!(m, Message::User(s) if s.ends_with(&identity)))
+            );
             if has("write") {
                 assert!(
                     sys.contains("behavior") && sys.contains("interfaces"),

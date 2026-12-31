@@ -24,6 +24,8 @@ During the opening swarm inspection, the system prompt tells the lead to preserv
 
 During ordinary work, the lead sees current worker capacity in results and board updates. The worker limit in the schema stays fixed. The paging tool is available before the first large result, and leads with background shell access can inspect job status before starting a job. Workers get the latest assignment at the end of their existing history. Each request includes project guidance once, at the front, with the original user text preserved in the conversation.
 
+Workers with the same permissions, tools and workspace can reuse the prompt through the project instructions. Each assignment carries the worker's name and team details after those instructions. This applies to both direct workers and swarms. The dispatcher still routes messages, permissions and file ownership using the worker's assigned identity.
+
 Permission changes, new project instructions, pending user decisions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.
 
 Run `cargo test --locked --test agent prefix::` for [regression tests](../tests/agent/prefix.rs). To measure a model's actual input, export two consecutive [recorded requests](guide.md#replaying-model-requests) for the same agent and compare the token IDs from Superalloy’s local `/tokenize` route. Count matching tokens from the start until the first difference. Check `usage.prompt_tokens_details.cached_tokens` in the recorded responses separately to see how much the server actually reused.
