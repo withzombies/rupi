@@ -520,6 +520,7 @@ impl Agent {
                         }
                     }
                 }
+                let before_input = history.len();
                 if run.lead() {
                     if remaining == 1 && run.board.decision.pending() {
                         run.board.decision.wait().await;
@@ -543,15 +544,22 @@ impl Agent {
                     }
                 }
                 let step = self.step(&run, &files, stage, remaining, &mut recovery);
-                // Leave fresh instructions, answers and worker reports last.
+                // Keep fresh instructions and answers last. A swarm-wide
+                // check can accompany a board update or a regroup step.
                 let reminder = if final_swarm_report {
                     Some(run.board.progress.lock().unwrap().swarm_report_hint())
                 } else if stage.report() && !run.lead() {
                     Some(Message::User("[rupi] No tools remain. Give your final report now, including unfinished work.".into()))
-                } else if remaining > 2
-                    && step.allows("edit")
-                    && !run.board.has_queued_turn()
-                    && matches!(history.last(), Some(Message::Results(_)))
+                } else if remaining <= 2
+                    || run.board.has_queued_turn()
+                    || history.len() != before_input
+                {
+                    None
+                } else if step.can_assign_changes()
+                    && let Some(hint) = progress_check.swarm_reminder(&run, &*self.observer)
+                {
+                    Some(hint)
+                } else if step.allows("edit") && matches!(history.last(), Some(Message::Results(_)))
                 {
                     progress_check.reminder(&run)
                 } else {

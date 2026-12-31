@@ -91,6 +91,8 @@ Use `/persistent-swarm TASK` or `rupi --persistent --swarm "TASK"` for ongoing t
 
 To pick up a finished run, open `rupi --resume ID` and send `/persistent-swarm continue`. You can also start in one command with `rupi --resume ID --persistent --swarm "Continue from the last report"`. The lead sees the saved conversation. The new turn starts with a fresh board and workers. Opening a saved conversation alone leaves the team idle.
 
+If assignments keep finishing without a successful file edit, **Checking progress** shows the count. The [progress check](prompting.md#how-the-prompts-work) asks the lead to turn existing findings into a fix and a regression test when you've requested changes. Shell commands can also change files, so the lead still needs to check the project. Read-only access disables this check.
+
 An idle roster gives the lead time to integrate the last round. After a progress report or four lead-only work steps, Rupi shows **Planning the next swarm assignments**. The footer says **lead assigning** while the lead decides which tasks can run independently. If work must proceed serially, the lead can use `continue_solo` with a reason visible in the transcript and session journal. This leaves room for another four work steps before Rupi checks again.
 
 While assigning, the lead can post verified results to the board, update the plan, ask a question, wait for an external event or stop at an explicit user limit. Posting and updating the plan leave the next assignment decision open. Corrections, queued chat and the last steps reserved for integration and reporting take priority over a fresh assignment.

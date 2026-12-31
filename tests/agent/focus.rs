@@ -436,6 +436,193 @@ async fn a_waiting_lead_uses_worker_findings_once_until_anyone_changes_the_proje
 }
 
 #[tokio::test]
+async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Result<()> {
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Notices(Mutex<Vec<String>>);
+    impl Observer for Notices {
+        fn event(&self, who: &str, event: Event<'_>) {
+            if let Event::Next(note) = event
+                && note.contains("worker assignments")
+            {
+                assert_eq!(who, "lead");
+                self.0.lock().unwrap().push(note.into());
+            }
+        }
+    }
+    for (mode, access, change, expected) in [
+        (Mode::PersistentSwarm, Access::Write, None, vec![2, 4]),
+        (Mode::PersistentSwarm, Access::Write, Some(1), vec![]),
+        (Mode::PersistentSwarm, Access::Write, Some(3), vec![2]),
+        (Mode::PersistentSwarm, Access::Read, None, vec![]),
+        (Mode::Swarm, Access::Write, None, vec![]),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut a = agent(&root);
+        a.access = access;
+        a.workers = 1;
+        a.max_steps = 24;
+        let notices = Arc::new(Notices::default());
+        a.observer = notices.clone();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let hints = seen.clone();
+        a.model = respond(move |r| {
+            let history = format!("{:?}", r.messages);
+            let done = history.matches("Report: checked").count();
+            for m in r.messages {
+                if let Message::User(s) = m
+                    && s.starts_with("[rupi swarm check]")
+                {
+                    assert_eq!(r.agent, "lead");
+                    assert!(s.contains(&format!("{done} worker assignments")));
+                    assert!(
+                        s.contains("regression") && s.contains("review-only") && s.contains("Bash"),
+                        "{s}"
+                    );
+                    hints.lock().unwrap().push(done);
+                }
+            }
+            if r.agent == "audit" {
+                // Keep the same name across short assignments. Even a failed
+                // write must not hide a later run of inspections.
+                let round = r
+                    .messages
+                    .iter()
+                    .filter(|m| matches!(m, Message::User(s) if s.starts_with("Check round")))
+                    .count();
+                if access == Access::Write
+                    && matches!(r.messages.last(), Some(Message::User(s)) if s.starts_with("Check round"))
+                {
+                    let path = if change == Some(round) {
+                        "test"
+                    } else {
+                        "$TMPDIR/probe"
+                    };
+                    return Ok(call("write", json!({"path":path,"content":"checked"})));
+                }
+                return Ok(say("checked"));
+            }
+            let launched = history.matches("Started audit.").count();
+            if done < launched {
+                return Ok(call("board", json!({"wait":5})));
+            }
+            if done < 5 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{
+                        "name":"audit", "task":format!("Check round {}", done+1)
+                    }]}),
+                ));
+            }
+            if mode == Mode::Swarm {
+                return Ok(say("done"));
+            }
+            Ok(call(
+                "finish_persistent",
+                json!({
+                    "status":"user_limit", "limit":"stop after five assignments",
+                    "summary":"done", "evidence":"five reports"
+                }),
+            ))
+        });
+        let mut session = Session::default();
+        a.run(
+            &mut session,
+            "improve tests and stop after five assignments",
+            mode,
+        )
+        .await?;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            expected,
+            "{mode:?}, {access:?}, {change:?}"
+        );
+        assert_eq!(notices.0.lock().unwrap().len(), expected.len());
+        assert!(!format!("{:?}", session.messages).contains("[rupi swarm check]"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_swarm_checks_repeated_assignments_after_fresh_steering() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.workers = 2;
+    a.max_steps = 24;
+    let inbox = LeadInbox::default();
+    let input = inbox.sender();
+    a.model = respond(move |r| {
+        let history = format!("{:?}", r.messages);
+        let wait = || call("board", json!({"wait":5}));
+        match r.agent {
+            "long" if !history.contains("wrap up") => return Ok(wait()),
+            "long" => return Ok(say("verified")),
+            "c" => input.send("prioritize tests")?,
+            _ => (),
+        }
+        if r.agent != "lead" {
+            return Ok(say("checked"));
+        }
+        if r.messages.len() == 1 {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[
+                    {"name":"long","task":"wait for integration"},
+                    {"name":"a","task":"check"}
+                ]}),
+            ));
+        }
+        let reports = history.matches("Report: checked").count();
+        if matches!(r.messages.last(), Some(Message::User(s)) if s == "prioritize tests") {
+            assert!(!history.contains("[rupi swarm check]"));
+            return Ok(call("ls", json!({})));
+        }
+        if history.contains("Report: verified") {
+            return Ok(call(
+                "finish_persistent",
+                json!({
+                    "status":"user_limit", "limit":"stop after integration",
+                    "summary":"done", "evidence":"verified"
+                }),
+            ));
+        }
+        if reports == 3 && !history.contains("wrap up") {
+            assert!(history.contains("prioritize tests"));
+            assert!(
+                r.messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Results(rs) if rs[0].name == "ls"))
+            );
+            assert!(history.contains("[rupi swarm check] 3 worker assignments"));
+            return Ok(call("post", json!({"to":"long", "message":"wrap up"})));
+        }
+        assert!(!history.contains("[rupi swarm check]"));
+        if reports == 3 || reports < history.matches("Started ").count() {
+            return Ok(wait());
+        }
+        let name = if reports == 1 { "b" } else { "c" };
+        Ok(call(
+            "subagent",
+            json!({"tasks":[{"name":name,"task":"check"}]}),
+        ))
+    });
+    let result = a
+        .run_with_inbox(
+            &mut Session::default(),
+            "stop after integration",
+            vec![],
+            Mode::PersistentSwarm,
+            std::future::ready(vec![]),
+            inbox,
+        )
+        .await?;
+    assert!(result.starts_with("done"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn verification_after_a_successful_change_does_not_ask_for_more_edits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);

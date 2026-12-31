@@ -502,6 +502,8 @@ struct State {
     jobs: VecDeque<Job>,
     reports: Vec<String>,
     idle: HashMap<String, (Vec<Message>, usize)>,
+    first_batch: usize,
+    completed: usize,
 }
 impl State {
     fn available(&self, limit: usize) -> usize {
@@ -568,6 +570,12 @@ impl Pool {
     pub fn has_idle(&self) -> bool {
         self.state.lock().unwrap().idle_names().next().is_some()
     }
+    // A single large inspection batch is not a repeated review. Count
+    // assignments even if names are reused or the team never goes idle.
+    pub fn completions_beyond_launch(&self) -> Option<usize> {
+        let state = self.state.lock().unwrap();
+        (state.completed > state.first_batch).then_some(state.completed)
+    }
     pub fn status(&self) -> String {
         let state = self.state.lock().unwrap();
         let mut idle = state.idle_names().collect::<Vec<_>>();
@@ -602,6 +610,9 @@ impl Pool {
             );
         }
         let names = jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>();
+        if state.first_batch == 0 {
+            state.first_batch = jobs.len();
+        }
         for j in jobs {
             let mut task = j.task.split_whitespace().collect::<Vec<_>>().join(" ");
             if task.len() > 100 {
@@ -750,6 +761,7 @@ impl Pool {
             let mut state = self.state.lock().unwrap();
             state.active.remove(&name);
             if mode.is_swarm() {
+                state.completed += 1;
                 state.idle.insert(name.clone(), (history, cursor));
             } else {
                 state.reports.push(crate::context::with_marker(

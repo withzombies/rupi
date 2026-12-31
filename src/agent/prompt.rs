@@ -1,15 +1,39 @@
 //! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
-/// One reminder per assignment, before its first observed project edit.
+/// One local reminder per assignment. A persistent lead also gets a
+/// check across assignments while the whole team is still inspecting.
 /// A shell can inspect, test or change files, so never claim nothing changed.
 #[derive(Default)]
 pub(super) struct ProgressCheck {
     checks: usize,
     finished: bool,
+    next_swarm_check: usize,
 }
 
 impl ProgressCheck {
+    pub fn swarm_reminder(&mut self, run: &Run<'_>, observer: &dyn Observer) -> Option<Message> {
+        if !run.lead() || run.mode != Mode::PersistentSwarm || run.board.decision.pending() {
+            return None;
+        }
+        let count = run.board.pool.completions_beyond_launch()?;
+        if count < self.next_swarm_check || run.board.progress.lock().unwrap().has_project_edits() {
+            return None;
+        }
+        // Space checks out for lengthy research and review-only requests.
+        self.next_swarm_check = count.saturating_mul(2);
+        self.finished = true;
+        let notice =
+            format!("{count} worker assignments finished without an observed write or edit");
+        observer.event(
+            run.who,
+            Event::Next(&format!("Checking progress · {notice}")),
+        );
+        Some(Message::User(format!(
+            "[rupi swarm check] {notice}. Bash may have changed files. Check existing work and active owners. For a requested change still missing, reuse an idle worker to implement a specific fix with a runnable regression test now. For review-only work or questions, stay read-only and report evidence."
+        )))
+    }
+
     pub fn record(&mut self, call: &Call, result: &ToolResult) {
         if self.finished {
             return;

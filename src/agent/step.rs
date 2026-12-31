@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Step<'a> {
     agent: &'a Agent,
     stage: Stage,
+    access: Access,
     tools: Vec<Tool>,
     system: String,
     options: StepOptions,
@@ -23,6 +24,7 @@ impl Agent {
         Step {
             agent: self,
             stage,
+            access,
             system: self.prompt(run, &tools, stage, access),
             options: recovery.options(run.mode, stage),
             tools,
@@ -31,6 +33,10 @@ impl Agent {
 }
 
 impl Step<'_> {
+    pub fn can_assign_changes(&self) -> bool {
+        self.access != Access::Read && self.allows("subagent")
+    }
+
     pub fn allows(&self, name: &str) -> bool {
         self.tools.iter().any(|t| t.name == name)
     }
