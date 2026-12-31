@@ -31,6 +31,7 @@ fn a_dispatched_prompt_replaces_the_queue_but_legacy_prompts_leave_it_alone() ->
 fn a_reply_requires_exactly_one_open_prompt() -> Result<()> {
     let mut replay = Replay::default();
     let reply = || Record::Complete {
+        completion: None,
         steering: None,
         kind: AnswerKind::Reply,
         messages: vec![],

@@ -1,5 +1,7 @@
 //! One-shot exit status and the unresolved checks reported in JSON mode.
-use rupi::{Call, ToolResult};
+use crate::operations::{Effect, Operation, Status};
+use rupi::{Call, Event, ToolResult};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 type Key = (String, String);
@@ -9,28 +11,95 @@ pub(super) struct Outcomes {
     calls: HashMap<Key, Call>,
     // Background jobs and unpaired errors have no matching foreground retry.
     failed: BTreeMap<Key, Option<Call>>,
+    pub turn_id: Option<String>,
+    tasks: HashMap<String, String>,
+    failed_tasks: BTreeMap<Key, String>,
     sequence: u64,
-    blocked: bool,
+    pub requests: u64,
+    pub changes: u64,
+    pub completion: Option<rupi::Completion>,
     pub interrupted: bool,
     pub answer: Option<String>,
 }
 
 impl Outcomes {
-    // A finish request can be followed by another step, e.g. when the
-    // persistent lead is asked to look beyond a blocked task. Only the
-    // terminal request can set the exit code. Keep genuine failed checks.
-    pub fn next_lead_step(&mut self) {
-        self.blocked = false;
+    /// Attach print-only payloads and retry resolution to the same operation
+    /// that the terminal and the journal receive.
+    pub fn operation(&mut self, op: Operation, event: Option<&Event<'_>>) -> Option<Value> {
+        let who = &op.agent;
+        if op.status == Status::Started {
+            match event {
+                Some(Event::Start(task)) => {
+                    self.tasks.insert(op.operation_id, (*task).into());
+                }
+                Some(Event::Tool(call)) => self.start(who, call),
+                _ => (),
+            }
+            return None;
+        }
+        let mut row = json!(op);
+        row["version"] = json!(1);
+        if let Some(name) = &op.tool {
+            let interrupted;
+            let result = match event {
+                Some(Event::Result(r)) => *r,
+                _ => {
+                    interrupted = ToolResult {
+                        id: op.call_id.clone().unwrap_or_default(),
+                        name: name.clone(),
+                        error: true,
+                        content:
+                            "Interrupted before observing a result. Check for completed effects."
+                                .into(),
+                    };
+                    &interrupted
+                }
+            };
+            if op.effect == Effect::FileChanged {
+                self.changes += 1;
+            }
+            let (check_id, resolves) = self.record(who, result);
+            row["type"] = json!("tool_result");
+            row["result"] = json!(result);
+            row["check_id"] = json!(check_id);
+            row["resolves"] = json!(resolves);
+        } else {
+            let id = &op.operation_id;
+            let task = self.tasks.remove(id)?;
+            let mut resolves = vec![];
+            if op.status != Status::Completed {
+                self.failed_tasks.insert((who.clone(), id.clone()), task);
+            } else {
+                self.failed_tasks.retain(|(owner, old), old_task| {
+                    let matched = owner == who && old_task == &task;
+                    if matched {
+                        resolves.push(old.clone());
+                    }
+                    !matched
+                });
+            }
+            row["type"] = json!("worker_result");
+            row["id"] = json!(id);
+            row["error"] = match event {
+                Some(Event::WorkerFailed(reason) | Event::WorkerCancelled(reason)) => json!(reason),
+                _ => Value::Null,
+            };
+            row["resolves"] = json!(resolves);
+        }
+        Some(row)
+    }
+
+    pub fn unresolved_workers(&self) -> Vec<&Key> {
+        self.failed_tasks.keys().collect()
+    }
+
+    pub fn finish(&mut self, completion: Option<rupi::Completion>) {
+        self.completion = completion;
     }
 
     pub fn start(&mut self, who: &str, call: &Call) {
-        let mut call = call.clone();
-        if call.name == "bash"
-            && let Some(args) = call.args.as_object_mut()
-        {
-            args.remove("timeout");
-        }
-        self.calls.insert((who.into(), call.id.clone()), call);
+        self.calls
+            .insert((who.into(), call.id.clone()), call.clone());
     }
 
     pub fn fail_background(&mut self, id: &str) {
@@ -49,16 +118,19 @@ impl Outcomes {
         if result.error {
             self.failed.insert((who.into(), id.clone()), call);
         } else if let Some(call) = call {
-            // The model can include any words in its summary. Only a
-            // validated finish call can set the process exit status.
-            if who == "lead" && matches!(call.name.as_str(), "finish_goal" | "finish_persistent") {
-                self.blocked = call.args["status"].as_str().map(str::trim) == Some("blocked");
-            }
             self.failed.retain(|(owner, prior), old| {
                 let matched = owner == who
-                    && old
-                        .as_ref()
-                        .is_some_and(|old| old.name == call.name && old.args == call.args);
+                    && old.as_ref().is_some_and(|old| {
+                        if old.name == "bash" {
+                            !old.is_background_shell()
+                                && !result.moved_to_background()
+                                && old.args["command"]
+                                    .as_str()
+                                    .is_some_and(|command| call.covers_shell_check(command))
+                        } else {
+                            old.name == call.name && old.args == call.args
+                        }
+                    });
                 if matched {
                     resolves.push(prior.clone());
                 }
@@ -72,9 +144,9 @@ impl Outcomes {
             ("interrupted", 130)
         } else if error {
             ("failed", 1)
-        } else if self.blocked {
+        } else if self.completion == Some(rupi::Completion::Blocked) {
             ("blocked", 2)
-        } else if strict && !self.failed.is_empty() {
+        } else if strict && (!self.failed.is_empty() || !self.failed_tasks.is_empty()) {
             ("failed", 1)
         } else {
             ("completed", 0)

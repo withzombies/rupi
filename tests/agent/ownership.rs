@@ -194,6 +194,12 @@ impl Model for Ownership {
             }
             "late" if steps == 2 => {
                 assert!(history.contains("another change") && history.contains("follow up"));
+                call("read", json!({"path":"shared"}))
+            }
+            "late" if steps == 3 => {
+                assert!(
+                    matches!(r.messages.last(), Some(Message::Results(rs)) if rs[0].content == "first")
+                );
                 call("write", json!({"path":"shared","content":"fresh"}))
             }
             "late" => say("follows up"),

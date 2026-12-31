@@ -31,6 +31,7 @@ async fn verbose_ticks_keep_one_request_and_forward_its_stream() -> Result<()> {
     let reply = VerboseModel(Arc::new(Slow(AtomicBool::new(false))))
         .complete(Request {
             agent: "tests",
+            retry: &|| Ok(()),
             system: "",
             messages: &[],
             tools: &[],

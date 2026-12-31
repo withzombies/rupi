@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Replay {
     state: Session,
+    followup: Followup,
     turns: Vec<Turn>,
     waiting: Option<Vec<(String, Mode)>>,
     target: Option<Target>,
@@ -16,8 +17,27 @@ impl Replay {
         Ok(turn)
     }
 
+    fn remember_unfinished(&mut self) -> usize {
+        if let Some(turn) = self
+            .turns
+            .last()
+            .filter(|t| !t.active && t.answer.is_none())
+        {
+            self.followup.recover(&mut self.state, turn)
+        } else {
+            0
+        }
+    }
+
     pub fn apply(&mut self, record: Record) -> Result<()> {
         match record {
+            // Operational metadata is for inspection only.
+            Record::Operation(_) => (),
+            Record::Objective { task } => self.state.replace_objective(task),
+            Record::Plan { todos } => {
+                self.open_turn()?;
+                self.state.todos = todos;
+            }
             Record::Queue { items } => self.waiting = items,
             Record::Prompt {
                 waiting: remaining,
@@ -33,8 +53,9 @@ impl Replay {
                 if let Some(t) = target {
                     self.target = Some(t);
                 }
-                remember_unfinished(&mut self.state, &self.turns);
+                self.remember_unfinished();
                 let mode = Mode::from_str(&mode, true).unwrap_or_default();
+                self.state.begin_task(mode, &prompt);
                 self.turns.push(Turn {
                     mode,
                     command: recalled_mode(mode, explicit),
@@ -48,11 +69,14 @@ impl Replay {
                     active: false,
                 });
             }
+            // Ordered deltas until a terminal record replaces the whole list.
+            Record::Correction { text } => self.open_turn()?.steering.push(text),
             Record::Interrupted { steering } => self.open_turn()?.steering = steering,
             Record::Action { summary, at, kind } => {
                 self.open_turn()?.observe(kind, dated_action(&summary, at))
             }
             Record::Complete {
+                completion,
                 steering,
                 kind,
                 messages,
@@ -77,6 +101,8 @@ impl Replay {
                         )),
                         other => other,
                     }));
+                self.followup = Default::default();
+                self.state.completion = completion;
                 self.state.todos = todos;
                 if let Some(posts) = posts {
                     self.state.posts = posts;
@@ -93,8 +119,9 @@ impl Replay {
 
     pub fn finish(mut self, original: Target, cursor: Cursor) -> Result<Saved> {
         ensure!(!self.turns.is_empty(), "no prompts in session");
-        let recovery = remember_unfinished(&mut self.state, &self.turns);
+        let recovery = self.remember_unfinished();
         Ok(Saved {
+            followup: self.followup,
             recovery,
             waiting: self.waiting,
             target: self.target.unwrap_or(original),

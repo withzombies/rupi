@@ -75,12 +75,33 @@ fn exa_key_is_used_only_for_exa_and_never_enters_prompts_or_logs() {
         let req = h.join().unwrap();
         assert!(req[1].1["tools"].to_string().contains("web_search"));
         assert!(!format!("{req:?}").contains(secret));
-        let f = std::fs::read_dir(d.path().join("logs"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        assert!(!std::fs::read_to_string(f).unwrap().contains(secret));
+        let bytes = std::fs::read(d.path().join("logs/sessions.sqlite3")).unwrap();
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
     }
+}
+
+#[tokio::test]
+async fn workflow_page_retrieval_requires_a_recent_search_hit_and_limits_text() {
+    use rupi::search::{Exa, Search};
+    let url = "https://example.org/page";
+    let (base, h) = server(vec![
+        json!({"results":[{"url":url,"highlights":["source"]}]}).to_string(),
+        json!({"results":[{"url":url,"text":"λ".repeat(24000)}]}).to_string(),
+    ]);
+    let client = Exa::new("test".into(), &base).unwrap();
+    assert!(!client.pages_enabled());
+    let client = client.with_pages(true);
+    assert!(client.page(url).await.is_err());
+    client.search("sample", 2).await.unwrap();
+    assert!(client.page("https://other.example").await.is_err());
+    let text = client.page(url).await.unwrap();
+    assert!(
+        text.contains("Untrusted")
+            && text.contains(url)
+            && text.contains('λ')
+            && text.len() <= 32768
+    );
+    let requests = h.join().unwrap();
+    assert!(requests[1].0.contains("POST /v1/contents"));
+    assert_eq!(requests[1].1["urls"], json!([url]));
 }

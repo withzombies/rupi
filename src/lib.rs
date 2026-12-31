@@ -31,6 +31,14 @@ pub struct Reply {
     pub calls: Vec<Call>,
     #[serde(skip)]
     pub reasoning: String,
+    /// Input tokens reported by the provider, including cache reads and writes.
+    #[serde(skip)]
+    pub input_tokens: Option<u64>,
+    /// Sequence of the recorded HTTP attempt that produced this reply.
+    #[serde(skip)]
+    pub request_seq: Option<u64>,
+    #[serde(skip)]
+    pub reasoning_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,6 +115,20 @@ pub enum Message {
     Assistant(Reply),
     Results(Vec<ToolResult>),
 }
+#[cfg(feature = "coding")]
+impl ToolResult {
+    pub fn moved_to_background(&self) -> bool {
+        self.name == "bash"
+            && !self.error
+            && self.content.starts_with("Moved to background shell #")
+    }
+    pub fn changed_file(&self) -> bool {
+        !self.error
+            && matches!(self.name.as_str(), "edit" | "write")
+            && self.content != tools::UNCHANGED
+    }
+}
+
 /// Optional per-step hints for model adapters. They do not mutate the endpoint.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StepOptions {
@@ -134,6 +156,9 @@ pub struct ToolProgress<'a> {
 /// One model invocation. Send visible text fragments to `delta` and return the full reply.
 pub struct Request<'a> {
     pub agent: &'a str,
+    /// Reserve and report each additional attempt before sending it.
+    /// The caller has already reserved the initial inference.
+    pub retry: &'a (dyn Fn() -> anyhow::Result<()> + Send + Sync),
     pub options: StepOptions,
     pub system: &'a str,
     pub messages: &'a [Message],
@@ -212,12 +237,43 @@ pub enum Status {
     InProgress,
     Completed,
 }
+/// Only a finish call accepted at the end of a turn can set this status.
+#[cfg(feature = "coding")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Completion {
+    Complete,
+    UserLimit,
+    Blocked,
+}
+
+/// The accepted disposition of a valid goal or persistent finish call.
+#[cfg(feature = "coding")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishDecision {
+    Continue,
+    Stop(Completion),
+}
+
 #[derive(Default, Clone)]
 pub struct Session {
+    #[cfg(feature = "coding")]
+    pub completion: Option<Completion>,
+    #[cfg(feature = "coding")]
+    pub objective: Option<(Mode, String)>,
+    /// The objective's checklist while another mode is active.
+    #[cfg(feature = "coding")]
+    pub paused_todos: Option<Vec<Todo>>,
     /// Running jobs belong to the live conversation and its clones.
     /// Saved transcripts never restart processes.
     #[cfg(feature = "coding")]
     pub jobs: tools::ShellJobs,
+    /// Live file versions are scoped to the lead, never serialized.
+    #[cfg(feature = "coding")]
+    pub observations: tools::Observations,
+    #[cfg(feature = "coding")]
+    pub files: tools::FileHistory,
     pub last_documents: String,
     pub messages: Vec<Message>,
     pub posts: Vec<Post>,
@@ -234,6 +290,13 @@ pub enum Event<'a> {
         tokens: Option<u64>,
         bytes: usize,
     },
+    /// Issued before the corresponding tool result. A valid proposal can
+    /// still be superseded by user input or additional work.
+    #[cfg(feature = "coding")]
+    FinishDecision {
+        call_id: &'a str,
+        decision: FinishDecision,
+    },
     Result(&'a ToolResult),
     /// A nonempty answer fragment, or the full text for a model that
     /// returns a reply without streaming any text.
@@ -245,6 +308,8 @@ pub enum Event<'a> {
     /// A worker could not finish its assignment. A recoverable tool error
     /// alone never produces this event. Done still closes the assignment.
     WorkerFailed(&'a str),
+    /// The user cancelled a single assignment. Done still closes its lifecycle.
+    WorkerCancelled(&'a str),
     Done,
     /// Persistent mode is checking a completed response before deciding
     /// whether to follow up. Review calls cannot dispatch coding tools.
@@ -289,10 +354,20 @@ pub enum RunPhase {
 
 #[async_trait::async_trait]
 pub trait Observer: Send + Sync {
+    /// Admit one inference attempt, including retries, before reporting it.
+    fn reserve_request(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// A validated, complete response. This includes provider reasoning, which
+    /// is deliberately excluded from generic transcript serialization.
+    fn inferred(&self, _who: &str, _reply: &Reply) {}
     fn phase(&self, _agent: &str, _phase: RunPhase) {}
     /// Called once per coding turn, before the first model request.
     #[cfg(feature = "coding")]
     fn lead_input(&self, _input: LeadInput) {}
+    /// A correction has been admitted, before the next inference starts.
+    #[cfg(feature = "coding")]
+    fn admitted(&self, _text: &str) {}
     /// Observe the workspace before launch and after process exit, without
     /// changing the command, its output, or its exit status.
     #[cfg(feature = "coding")]

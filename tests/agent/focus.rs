@@ -322,7 +322,8 @@ async fn a_reassigned_worker_drops_progress_and_final_report_instructions() -> R
     a.access = Access::Write;
     a.workers = 1;
     const READS: usize = 10;
-    a.max_steps = READS + 1;
+    // One turn covers both assignments, including both reports.
+    a.max_steps = READS + 3;
     a.model = respond(|r| {
         if r.agent == "parser-review" {
             let instruction = |prefix: &str| {

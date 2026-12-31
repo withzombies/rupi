@@ -4,7 +4,7 @@
 
 **Fix the interval between accepting a correction and acting on it.** Rupi already offers useful controls over when a message runs. The next improvement is to let a correction stop a pending action before it changes the project.
 
-This review covers the current Rupi release build from this working tree, including the nine [usability fixes](usability-plan.md). I exercised Rupi with a scripted local model in disposable macOS projects. I compared it with OpenAI’s CLI documentation and source, and DeepSeek’s official open-source `dsh` preview. The upstream comparisons describe capabilities I found in those sources. I did not run competing models or benchmark answer quality.
+This historical review predates the [31 December 2026 harness review](harness-roadmap.md) and covers an earlier Rupi release build, including the nine [usability fixes](usability-plan.md). I exercised Rupi with a scripted local model in disposable macOS projects. I compared it with OpenAI’s CLI documentation and source, and DeepSeek’s official open-source `dsh` preview. The upstream comparisons describe capabilities I found in those sources. I did not run competing models or benchmark answer quality.
 
 ## Four gaps reproduced in Rupi
 

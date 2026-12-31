@@ -49,6 +49,7 @@ fn for_model(messages: &[Message], vision: Option<bool>) -> Cow<'_, [Message]> {
 // the choice leaves active streams and the endpoint's shared capacity intact.
 struct LiveModel {
     model_for: ModelFactory,
+    trace: Option<Arc<dyn rupi::http::Trace>>,
     choice: watch::Receiver<Choice>,
     updates: bridge::Channel,
     plan: Option<String>,
@@ -87,7 +88,10 @@ impl Model for LiveModel {
             let _ = self.updates.send((
                 "lead".into(),
                 Update::Context(
-                    context::HistorySize::measure(&messages),
+                    context::HistorySize::for_route(
+                        &messages,
+                        self.choice.borrow().endpoint.api() == rupi::http::Api::OpenAi,
+                    ),
                     (bytes as u64).div_ceil(4),
                 ),
             ));
@@ -102,7 +106,8 @@ impl Model for LiveModel {
                 Update::Inference(tokio::time::Instant::now(), tx),
             ));
             let model = {
-                let choice = self.choice.borrow();
+                let mut choice = self.choice.borrow().clone();
+                choice.endpoint.trace = self.trace.clone();
                 (self.model_for)(&choice, Some(self.updates.clone()))
             };
             tokio::select! {
@@ -113,10 +118,14 @@ impl Model for LiveModel {
                     // must still discard that body's calls before dispatch.
                     retry.close();
                     if retry.try_recv().is_err() {
+                        if request.agent=="lead" && let Ok(reply)=&result && let Some(input)=reply.input_tokens {
+                            let _=self.updates.send(("lead".into(),Update::PromptUsage(input)));
+                        }
                         return result;
                     }
                 }
             }
+            (request.retry)()?;
             options.prefer_direct = true;
             let _ = self.updates.send((
                 request.agent.into(),
@@ -134,9 +143,11 @@ pub(super) fn live(
     updates: bridge::Channel,
     model_for: ModelFactory,
     plan: Option<String>,
+    trace: Option<Arc<dyn rupi::http::Trace>>,
 ) -> (Arc<dyn Model>, watch::Sender<Choice>) {
     let (tx, rx) = watch::channel(choice.clone());
     let model = LiveModel {
+        trace,
         choice: rx,
         model_for,
         updates,
@@ -201,6 +212,7 @@ impl Ui {
     }
 
     pub(super) fn use_model(&mut self, model: Choice) {
+        self.context.calibration = None;
         self.choice = Some(model);
         self.check_model = true;
         self.open(Panel::None);

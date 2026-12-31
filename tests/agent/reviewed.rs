@@ -302,6 +302,7 @@ async fn review_outcome_is_saved_on_the_existing_answer_and_reasoning_stays_with
         let answer = if let Some(status) = status {
             let answer = result?;
             assert_eq!(answer, format!("findings\n{status}"));
+            assert_eq!(session.completion, Some(Completion::Blocked));
             answer
         } else {
             let error = result.unwrap_err();

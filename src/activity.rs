@@ -92,7 +92,9 @@ impl Action {
             failure(&result.content)
         } else {
             match result.name.as_str() {
-                "bash" if self.background() => short(&result.content, 144),
+                "bash" if self.background() || result.moved_to_background() => {
+                    short(&result.content, 144)
+                }
                 "bash" => "exit 0".into(),
                 "write" | "edit" => clean(result.content.lines().next().unwrap_or_default()),
                 _ => return None,

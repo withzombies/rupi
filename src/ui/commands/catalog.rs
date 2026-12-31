@@ -85,7 +85,11 @@ const ALWAYS: &[Entry] = &[
     ("/auto", "Allow file edits"),
     ("/yolo", "Allow edits and Bash without approval"),
     ("/read", "Inspect only"),
-    ("/access MODE", "Set permissions · read, ask, auto or yolo"),
+    ("/cancel NAME", "Stop one active swarm assignment"),
+    (
+        "/access [MODE]",
+        "Set permissions · read, ask, auto or yolo",
+    ),
     ("/activity", "Browse agents, jobs and swarm messages"),
     ("/agents", "Browse workers · c selects output to copy"),
     ("/board", "Browse swarm posts · m to message"),
@@ -108,10 +112,15 @@ const ALWAYS: &[Entry] = &[
         "/logs on|off",
         "Retain output · /logs #1 query to search · off clears logs",
     ),
+    ("/background", "Move the running lead command into /jobs"),
     ("/jobs [#ID]", "Browse shells or inspect one background job"),
     (
         "/retry [name]",
         "Restart one unfinished model request with current settings",
+    ),
+    (
+        "/objective [pause|revise TASK|resume|clear]",
+        "Manage the last goal or persistent task",
     ),
     ("/todo", "Show task progress"),
     (
@@ -136,6 +145,12 @@ const ALWAYS: &[Entry] = &[
 
 const IDLE: &[Entry] = &[
     (
+        "/allow-check COMMAND",
+        "Approve an exact sandboxed lead command in ask mode · clear to revoke",
+    ),
+    ("/skills", "List project skills"),
+    ("/skill NAME TASK", "Include a project skill for one turn"),
+    (
         "/fork",
         "Copy conversation · --worktree NAME also creates a branch",
     ),
@@ -145,7 +160,10 @@ const IDLE: &[Entry] = &[
     ),
     ("/changes", "Show the last turn diff"),
     ("/review [focus]", "Review the last turn diff read-only"),
-    ("/compact [undo]", "Shorten history locally or restore it"),
+    (
+        "/compact [undo|auto|off]",
+        "Shorten history locally or restore it",
+    ),
     (
         "/context",
         "See project instructions and input estimate · full or default",
@@ -188,6 +206,11 @@ const IDLE: &[Entry] = &[
         "Request a follow-up draft · Tab to accept",
     ),
     ("/next", "Load the suggested prompt for editing"),
+    (
+        "/restore [--apply] [PATH]",
+        "Preview or restore the last file-tool change",
+    ),
+    ("/search TEXT", "Find text in saved prompts and answers"),
     ("/sessions", "Browse saved conversations in this workspace"),
     ("/resume [ID]", "Open a saved conversation"),
     ("/restart", "Reload the current or most recent conversation"),

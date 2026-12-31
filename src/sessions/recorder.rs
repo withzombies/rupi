@@ -2,6 +2,7 @@
 //! call discards its baseline and observed paths together. A recorder never
 //! keeps a cancelled turn's journal locked across an await.
 use super::{Checkpoint, Journal, Progress};
+use crate::operations::{Operation, Tracker};
 use crate::{
     activity::{self, Action},
     changes::ShellSnapshot,
@@ -14,10 +15,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+#[derive(Clone)]
 pub struct Recorder {
+    operations: Arc<Mutex<Tracker>>,
     pub root: PathBuf,
     log: Weak<Mutex<Progress>>,
-    calls: Mutex<HashMap<(String, String), InFlight>>,
+    calls: Arc<Mutex<HashMap<(String, String), InFlight>>>,
 }
 
 struct InFlight {
@@ -35,14 +38,86 @@ impl Journal {
 
 impl Recorder {
     pub fn new(root: &Path, journal: Option<&Journal>) -> Self {
+        let turn_id = journal.and_then(|j| j.cursor.as_ref()).map_or_else(
+            || {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                format!(
+                    "local-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )
+            },
+            |cursor| format!("{}-{}", cursor.id, cursor.revision),
+        );
         Self {
+            operations: Arc::new(Mutex::new(Tracker::new(turn_id))),
             root: root.into(),
             log: journal
                 .and_then(|journal| journal.pending.as_ref())
                 .map(|pending| Arc::downgrade(&pending.log))
                 .unwrap_or_default(),
-            calls: Mutex::default(),
+            calls: Default::default(),
         }
+    }
+
+    pub fn turn_id(&self) -> String {
+        self.operations.lock().unwrap().turn_id.clone()
+    }
+
+    /// Keep delivering events even if the journal becomes unavailable.
+    fn track(
+        &self,
+        update: impl FnOnce(&mut Tracker) -> Vec<Operation>,
+    ) -> (Vec<Operation>, Result<()>) {
+        let mut tracker = self.operations.lock().unwrap();
+        let operations = update(&mut tracker);
+        let mut saved = Ok(());
+        if !operations.is_empty()
+            && let Some(log) = self.log.upgrade()
+        {
+            let mut progress = log.lock().unwrap();
+            saved = operations
+                .iter()
+                .try_for_each(|op| progress.checkpoint(&super::Record::Operation(op.clone())));
+        }
+        (operations, saved)
+    }
+
+    pub fn operations(&self, who: &str, event: &Event<'_>) -> (Vec<Operation>, Result<()>) {
+        match event {
+            Event::Tool(_)
+            | Event::Result(_)
+            | Event::FinishDecision { .. }
+            | Event::Start(_)
+            | Event::WorkerFailed(_)
+            | Event::WorkerCancelled(_)
+            | Event::Done => self.track(|tracker| tracker.event(who, event)),
+            _ => (vec![], Ok(())),
+        }
+    }
+
+    pub fn close(&self) -> (Vec<Operation>, Result<()>) {
+        self.track(Tracker::close)
+    }
+
+    pub fn inferred(&self, who: &str, reply: &rupi::Reply) -> Result<()> {
+        if let Some(log) = self.log.upgrade() {
+            let log = log.lock().unwrap();
+            if !log.closed {
+                log.writer.inference(who, reply)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn admitted(&self, text: &str) -> Result<()> {
+        if let Some(log) = self.log.upgrade() {
+            log.lock().unwrap().checkpoint(&super::Record::Correction {
+                text: text.to_owned(),
+            })?;
+        }
+        Ok(())
     }
 
     pub fn recording(&self) -> bool {

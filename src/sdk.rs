@@ -240,10 +240,16 @@ pub(crate) async fn infer(
     };
     let thinking = |s: &str| observer.event(agent, Event::Thinking(s));
     let progress = |p: ToolProgress<'_>| observer.event(agent, Event::Preparing(p));
-    observer.phase(agent, RunPhase::ModelRequest);
+    let reserve = || {
+        observer.reserve_request()?;
+        observer.phase(agent, RunPhase::ModelRequest);
+        Ok(())
+    };
+    reserve()?;
     let reply = model
         .complete(Request {
             agent,
+            retry: &reserve,
             options,
             system,
             messages,
@@ -254,6 +260,7 @@ pub(crate) async fn infer(
         })
         .await?;
     check_calls(&reply.calls)?;
+    observer.inferred(agent, &reply);
     // A provider can return the entire answer without calling delta. Give
     // every observer the text before Usage closes this inference.
     if !streamed.load(Ordering::Relaxed) && !reply.text.is_empty() {

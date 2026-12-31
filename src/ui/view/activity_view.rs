@@ -165,12 +165,16 @@ fn agents(f: &mut Frame, ui: &mut Ui, list: Rect, reader: Rect) {
         && let Some((name, m)) = ui.members.iter_mut().nth(ui.index)
     {
         let [status, transcript] = Layout::vertical([Length(1), Min(0)]).areas(reader);
-        f.render_widget(
-            Line::from(format!(" {name} · {}", m.timing()))
-                .fg(MINT)
-                .bold(),
-            status,
-        );
+        let mut title = format!(" {name} · {}", m.timing());
+        if let Some(op) = &m.operation {
+            if let Some(id) = &op.assignment_id
+                && op.tool.is_some()
+            {
+                title.push_str(&format!(" · {id}"));
+            }
+            title.push_str(&format!(" · {}", op.operation_id));
+        }
+        f.render_widget(Line::from(title).fg(MINT).bold(), status);
         let mut lines = m.live_lines(ui.thinking);
         if let Some(draft) = m.draft() {
             lines.extend(draft.live_lines(name))

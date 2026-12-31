@@ -9,7 +9,7 @@ fn cli_restores_tool_context_and_lists_sessions_offline() {
     let (base,h) = server(vec![
         catalog.clone(),
         json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"ls","arguments":"{}"}}]}}]}).to_string(),
-        json!({"choices":[{"message":{"content":"files listed","reasoning_content":"private thinking"}}]}).to_string(),
+        json!({"choices":[{"message":{"content":"files listed","reasoning_content":"private thinking"}}],"usage":{"completion_tokens":133,"prompt_tokens":312,"completion_tokens_details":{"reasoning_tokens":97}}}).to_string(),
         catalog,
         json!({"choices":[{"message":{"content":"I remember"}}]}).to_string(),
     ]);
@@ -47,8 +47,57 @@ fn cli_restores_tool_context_and_lists_sessions_offline() {
     assert_eq!(m[4]["content"], "files listed");
     assert_eq!(m[5]["content"], "recall");
     assert!(!m.to_string().contains("private thinking"));
+    let db = rusqlite::Connection::open_with_flags(
+        logs.join("sessions.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let saved: (String, u64, u64, u64, u64) = db
+        .query_row(
+            "SELECT reasoning,reasoning_tokens,input_tokens,output_tokens,request_seq
+         FROM inferences WHERE session_id=?1 AND agent='lead' AND reasoning<>''",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(saved, ("private thinking".into(), 97, 312, 133, 2));
+    let replay = invoke(&["--replay-session", id]);
+    let attempts: Vec<Value> = replay
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(attempts.len(), 3);
+    assert!(attempts[0]["usage"]["reasoning_tokens"].is_null());
+    assert_eq!(
+        attempts[1]["usage"],
+        json!({
+            "reasoning_tokens": 97, "input_tokens": 312, "output_tokens": 133
+        })
+    );
+    assert!(attempts[2]["usage"]["reasoning_tokens"].is_null());
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM turns WHERE session_id=?1",
+            [id],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert!(!logs.join(format!("{id}.jsonl")).exists());
     let out = invoke(&["--show-session", id]);
     assert!(out.contains("files listed") && out.contains("I remember"));
+    assert!(!out.contains("private thinking"));
+    let with_reasoning = invoke(&["--show-session", id, "--show-reasoning"]);
+    assert!(with_reasoning.contains("private thinking") && with_reasoning.contains("97"));
     assert_eq!(invoke(&["--sessions"]).lines().count(), 1);
 }
 
@@ -395,6 +444,54 @@ fn continuing_a_later_goal_does_not_renew_one_off_commit_instructions() -> anyho
         "completed tasks",
     ] {
         assert!(system.contains(expected), "missing {expected} in {system}");
+    }
+    Ok(())
+}
+
+#[test]
+fn continue_recovers_an_interrupted_followup_once_before_any_tool_runs() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = json!({"data":[{"id":"mock"}]}).to_string();
+    let (url, seen) = server(vec![
+        catalog.clone(),
+        reply(json!({"content":"READY"})),
+        catalog.clone(),
+        json!({"error":"interrupted"}).to_string(),
+        catalog.clone(),
+        reply(json!({"content":"DONE"})),
+        catalog,
+        reply(json!({"content":"still 9"})),
+    ]);
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .current_dir(dir.path())
+            .args(["--session-dir", "logs", "--base-url", &url])
+            .args(args)
+            .output()
+    };
+    assert!(run(&["-p", "name green and limit 7"])?.status.success());
+    assert!(!run(&["-c", "-p", "Correction: limit 9"])?.status.success());
+    assert!(run(&["-c", "-p", "continue"])?.status.success());
+    assert!(run(&["-c", "-p", "show values"])?.status.success());
+    let requests = seen.join().unwrap();
+    for n in [5, 7] {
+        let messages = requests[n].1["messages"].as_array().unwrap();
+        let users: Vec<_> = messages
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            users[..users.len().min(3)],
+            ["name green and limit 7", "Correction: limit 9", "continue"]
+        );
+        assert_eq!(
+            users
+                .iter()
+                .filter(|s| **s == "Correction: limit 9")
+                .count(),
+            1
+        );
     }
     Ok(())
 }

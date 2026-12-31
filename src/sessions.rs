@@ -1,7 +1,12 @@
-//! Local CLI journal. Each record is a newline-terminated commit. A partial
-//! final write is ignored on read and repaired only when the owner appends.
+//! Workspace-filtered SQLite conversation journal. Legacy newline-delimited
+//! sessions stay readable and migrate transactionally on first append.
 mod activity;
+mod capture;
+mod database;
+mod followup;
 mod index;
+pub use followup::Followup;
+mod playback;
 mod recorder;
 mod replay;
 use activity::{Activity, Checkpoint, Timing};
@@ -12,7 +17,7 @@ use rupi::{Message, Mode, Post, Session, Todo, discovery::Choice};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -113,6 +118,13 @@ fn recalled_mode(mode: Mode, explicit: Option<bool>) -> Option<Mode> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
+    Operation(crate::operations::Operation),
+    Plan {
+        todos: Vec<Todo>,
+    },
+    Objective {
+        task: Option<(Mode, String)>,
+    },
     Queue {
         items: Option<Vec<(String, Mode)>>,
     },
@@ -135,10 +147,15 @@ enum Record {
         #[serde(default)]
         kind: Checkpoint,
     },
+    Correction {
+        text: String,
+    },
     Interrupted {
         steering: Vec<String>,
     },
     Complete {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completion: Option<rupi::Completion>,
         // None identifies a legacy turn. An explicit empty list means that
         // all extra user-role messages came from the harness.
         #[serde(default)]
@@ -250,18 +267,8 @@ pub fn remember_interruption(
     state.messages.len() - start
 }
 
-fn remember_unfinished(state: &mut Session, turns: &[Turn]) -> usize {
-    if let Some(turn) = turns
-        .last()
-        .filter(|turn| !turn.active && turn.answer.is_none())
-    {
-        remember_interruption(state, &turn.prompt, &turn.actions, &turn.steering)
-    } else {
-        0
-    }
-}
-
 pub struct Saved {
+    pub followup: Followup,
     pub recovery: usize,
     pub waiting: Option<Vec<(String, Mode)>>,
     pub target: Target,
@@ -271,40 +278,35 @@ pub struct Saved {
 }
 struct Cursor {
     id: String,
-    len: u64,
-    complete: u64,
+    // For a legacy journal, revision is its byte length and legacy is the
+    // end of the last valid line. Otherwise revision is the event sequence.
+    revision: u64,
+    legacy: Option<u64>,
 }
 impl Cursor {
-    fn committed(id: String, len: u64) -> Self {
+    fn committed(id: String, revision: u64) -> Self {
         Self {
             id,
-            len,
-            complete: len,
+            revision,
+            legacy: None,
         }
     }
-    fn advance(&mut self, len: u64) {
-        self.len = len;
-        self.complete = len;
+    fn advance(&mut self, revision: u64) {
+        self.revision = revision;
+        self.legacy = None;
     }
 }
 struct Progress {
-    file: File,
+    writer: database::Writer,
     timing: Timing,
     recent: Vec<String>,
     written: u64,
     closed: bool,
 }
-impl Drop for Progress {
-    fn drop(&mut self) {
-        // Release the lock here even if a concurrent process launch still
-        // holds an inherited descriptor until exec.
-        let _ = self.file.unlock();
-    }
-}
 impl Progress {
     fn checkpoint(&mut self, record: &Record) -> Result<()> {
         ensure!(!self.closed, "session closed");
-        match append(&mut self.file, record) {
+        match self.writer.append(record) {
             Ok(len) => self.written = len,
             Err(err) => {
                 self.closed = true;
@@ -325,13 +327,6 @@ pub struct Journal {
     cursor: Option<Cursor>,
     pending: Option<Pending>,
 }
-fn new_id() -> Result<String> {
-    Ok(format!(
-        "{:016x}",
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    ))
-}
-
 /// All forward readers use the same commit boundary. Ignore an unterminated
 /// tail even if its JSON is valid. Return only the bytes safe to append after.
 fn records(mut reader: impl BufRead, mut visit: impl FnMut(&[u8]) -> Result<()>) -> Result<u64> {
@@ -345,13 +340,6 @@ fn records(mut reader: impl BufRead, mut visit: impl FnMut(&[u8]) -> Result<()>)
     Ok(committed)
 }
 
-fn append(file: &mut File, value: &impl Serialize) -> Result<u64> {
-    let mut line = serde_json::to_vec(value)?;
-    line.push(b'\n');
-    file.write_all(&line)?;
-    file.sync_data()?;
-    Ok(file.metadata()?.len())
-}
 impl Journal {
     pub fn new(dir: PathBuf, workspace: PathBuf) -> Self {
         Self {
@@ -365,37 +353,9 @@ impl Journal {
     /// pending queue contents, including items that have since been removed.
     pub fn fork(&self, root: PathBuf, title: &str) -> Result<Self> {
         let mut fork = Self::new(self.dir.clone(), root);
-        let Some(cursor) = &self.cursor else {
-            return Ok(fork);
-        };
-        let mut source = BufReader::new(self.open(&cursor.id, false)?);
-        let (mut header, pos) = self.header(&mut source)?;
-        header.title = title.into();
-        header.workspace = fork.workspace.clone();
-        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-        serde_json::to_writer(&mut file, &header)?;
-        file.write_all(b"\n")?;
-        let remaining = cursor
-            .complete
-            .checked_sub(pos)
-            .context("source journal changed")?;
-        let copied = records(source.take(remaining), |line| {
-            let mut record: Record = serde_json::from_slice(line)?;
-            match &mut record {
-                Record::Queue { .. } => return Ok(()),
-                Record::Prompt { waiting, .. } => *waiting = None,
-                _ => (),
-            }
-            serde_json::to_writer(&mut file, &record)?;
-            file.write_all(b"\n")?;
-            Ok(())
-        })?;
-        ensure!(copied == remaining, "source journal changed");
-        file.as_file().sync_data()?;
-        let len = file.as_file().metadata()?.len();
-        let id = new_id()?;
-        file.persist_noclobber(self.dir.join(format!("{id}.jsonl")))?;
-        fork.cursor = Some(Cursor::committed(id, len));
+        if self.cursor.is_some() {
+            fork.cursor = Some(self.writer(None)?.fork(&fork.workspace, title)?);
+        }
         Ok(fork)
     }
     pub fn id(&self) -> Option<&str> {
@@ -419,21 +379,6 @@ impl Journal {
         ensure!(f.metadata()?.is_file(), "expected regular log file");
         Ok(f)
     }
-    fn open_append(&self, cursor: &Cursor) -> Result<File> {
-        let file = self.open(&cursor.id, true)?;
-        file.try_lock()
-            .context("session busy in another terminal")?;
-        ensure!(
-            file.metadata()?.len() == cursor.len,
-            "session changed in another terminal · /restart to reload or /new to start fresh"
-        );
-        if cursor.len != cursor.complete {
-            // Repair a torn append only after locking the unchanged journal.
-            file.set_len(cursor.complete)?;
-        }
-        Ok(file)
-    }
-
     fn header(&self, file: &mut impl BufRead) -> Result<(Header, u64)> {
         let mut line = String::new();
         let n = file.read_line(&mut line)?;
@@ -450,12 +395,15 @@ impl Journal {
         if !self.dir.try_exists()? {
             return Ok(vec![]);
         }
-        let mut entries = vec![];
+        let mut entries = self.list_database()?;
         for f in fs::read_dir(&self.dir)? {
             let name = f?.file_name();
             let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl")) else {
                 continue;
             };
+            if entries.iter().any(|e| e.id == id) {
+                continue;
+            }
             let Ok(file) = self.open(id, false) else {
                 continue;
             };
@@ -484,12 +432,11 @@ impl Journal {
             mode: Option<String>,
             explicit: Option<bool>,
         }
+        let db = self.database()?;
         let mut prompts = vec![];
         for entry in self.list()?.into_iter().take(32) {
             let mut recent = vec![];
-            let mut reader = BufReader::new(self.open(&entry.id, false)?);
-            self.header(&mut reader)?;
-            records(reader, |line| {
+            let mut visit = |line: &[u8]| -> Result<()> {
                 if !index::is_payload(line)
                     && let Ok(Line {
                         prompt,
@@ -504,7 +451,23 @@ impl Journal {
                     recent.push((crate::clean(&prompt), command));
                 }
                 Ok(())
-            })?;
+            };
+            let mut found = false;
+            if let Some(db) = &db {
+                let mut q = db.prepare_cached(
+                    "SELECT data FROM events WHERE session_id=? AND kind='prompt' ORDER BY seq",
+                )?;
+                let mut rows = q.query([&entry.id])?;
+                while let Some(row) = rows.next()? {
+                    found = true;
+                    visit(row.get_ref(0)?.as_str()?.as_bytes())?;
+                }
+            }
+            if !found && self.dir.join(format!("{}.jsonl", entry.id)).try_exists()? {
+                let mut reader = BufReader::new(self.open(&entry.id, false)?);
+                self.header(&mut reader)?;
+                records(reader, visit)?;
+            }
             prompts.extend(recent.into_iter().rev());
             if prompts.len() >= 500 {
                 break;
@@ -513,8 +476,42 @@ impl Journal {
         prompts.truncate(500);
         Ok(prompts)
     }
-    pub fn load(&self, id: &str) -> Result<Saved> {
-        let id = if id == "latest" {
+    /// Local, bounded output. Never put journal search hits in a prompt.
+    pub fn search(&self, query: &str) -> Result<String> {
+        ensure!(!query.trim().is_empty(), "Use /search TEXT");
+        let query = query.to_lowercase();
+        let mut hits = vec![];
+        for entry in self.list()? {
+            let Ok(saved) = self.load(&entry.id) else {
+                continue;
+            };
+            for turn in saved.turns.iter().rev() {
+                let texts = std::iter::once(&turn.prompt)
+                    .chain(turn.steering.iter())
+                    .chain(turn.answer.iter());
+                if let Some(line) = texts
+                    .flat_map(|s| s.lines())
+                    .find(|s| s.to_lowercase().contains(&query))
+                {
+                    hits.push(format!(
+                        "{} · {}",
+                        entry.id,
+                        crate::activity::short(line, 160)
+                    ));
+                    if hits.len() == 20 {
+                        return Ok(hits.join("\n"));
+                    }
+                }
+            }
+        }
+        if hits.is_empty() {
+            return Ok("No matching saved conversations".into());
+        }
+        Ok(hits.join("\n"))
+    }
+
+    fn resolve_id(&self, id: &str) -> Result<String> {
+        Ok(if id == "latest" {
             self.list()?
                 .into_iter()
                 .next()
@@ -522,7 +519,14 @@ impl Journal {
                 .id
         } else {
             id.to_owned()
-        };
+        })
+    }
+
+    pub fn load(&self, id: &str) -> Result<Saved> {
+        let id = self.resolve_id(id)?;
+        if let Some(saved) = self.load_database(&id)? {
+            return Ok(saved);
+        }
         let file = self.open(&id, false)?;
         let len = file.metadata()?.len();
         let mut reader = BufReader::new((&file).take(len));
@@ -541,7 +545,14 @@ impl Journal {
                 Err(fs::TryLockError::Error(err)) => return Err(err.into()),
             }
         }
-        replay.finish(header.target, Cursor { id, len, complete })
+        replay.finish(
+            header.target,
+            Cursor {
+                id,
+                revision: len,
+                legacy: Some(complete),
+            },
+        )
     }
 
     pub fn load_for_resume(&self, id: &str) -> Result<Saved> {
@@ -559,15 +570,19 @@ impl Journal {
         saved.state
     }
     pub fn save_queue(&mut self, items: Option<Vec<(String, Mode)>>) -> Result<()> {
-        let record = Record::Queue { items };
+        self.save_record(Record::Queue { items })
+    }
+    pub fn save_objective(&mut self, task: Option<(Mode, String)>) -> Result<()> {
+        self.save_record(Record::Objective { task })
+    }
+    fn save_record(&mut self, record: Record) -> Result<()> {
         if let Some(pending) = &self.pending {
             pending.log.lock().unwrap().checkpoint(&record)?;
         } else {
-            let Some(cursor) = &self.cursor else {
+            if self.cursor.is_none() {
                 return Ok(());
-            };
-            let mut file = self.open_append(cursor)?;
-            let len = append(&mut file, &record)?;
+            }
+            let len = self.writer(None)?.append(&record)?;
             self.cursor.as_mut().unwrap().advance(len);
         }
         Ok(())
@@ -596,53 +611,31 @@ impl Journal {
             explicit,
         } = input;
         ensure!(self.pending.is_none(), "a turn is already being logged");
-        let mut file = if let Some(cursor) = &self.cursor {
-            self.open_append(cursor)?
-        } else {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.dir)?;
-            let id = new_id()?;
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .append(true)
-                .mode(0o600)
-                .open(self.dir.join(format!("{id}.jsonl")))?;
-            file.try_lock()?;
-            let len = append(
-                &mut file,
-                &Header {
-                    version: 1,
-                    workspace: self.workspace.clone(),
-                    target: target.clone(),
-                    title: crate::clean(prompt)
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(100)
-                        .collect(),
-                },
-            )?;
-            self.cursor = Some(Cursor::committed(id, len));
-            file
+        let header = Header {
+            version: 1,
+            workspace: self.workspace.clone(),
+            target: target.clone(),
+            title: crate::clean(prompt)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(100)
+                .collect(),
         };
-        let len = append(
-            &mut file,
-            &Record::Prompt {
-                waiting,
-                target: Some(target.clone()),
-                prompt: prompt.into(),
-                mode: mode_name(mode),
-                explicit: Some(explicit),
-                images,
-            },
-        )?;
-        self.cursor.as_mut().unwrap().advance(len);
+        let mut writer = self.writer(Some(&header))?;
+        let len = writer.append(&Record::Prompt {
+            waiting,
+            target: Some(target.clone()),
+            prompt: prompt.into(),
+            mode: mode_name(mode),
+            explicit: Some(explicit),
+            images,
+        })?;
+        self.cursor = Some(Cursor::committed(writer.id(), len));
         self.pending = Some(Pending {
             log: Arc::new(Mutex::new(Progress {
-                file,
+                writer,
                 timing: Timing::default(),
                 recent: Vec::new(),
                 written: len,
@@ -696,17 +689,15 @@ impl Journal {
             "session checkpoint failed · /restart to recover"
         );
         progress.closed = true;
-        let len = append(
-            &mut progress.file,
-            &Record::Complete {
-                steering: Some(steering),
-                kind,
-                messages: state.messages[pending.start..].to_vec(),
-                todos: state.todos.clone(),
-                posts: pending.swarm.then(|| state.posts.clone()),
-                answer: answer.into(),
-            },
-        )?;
+        let len = progress.writer.append(&Record::Complete {
+            completion: state.completion,
+            steering: Some(steering),
+            kind,
+            messages: state.messages[pending.start..].to_vec(),
+            todos: state.todos.clone(),
+            posts: pending.swarm.then(|| state.posts.clone()),
+            answer: answer.into(),
+        })?;
         self.cursor.as_mut().unwrap().advance(len);
         Ok(())
     }

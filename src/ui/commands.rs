@@ -2,6 +2,7 @@ use super::*;
 mod catalog;
 mod control;
 mod submit;
+mod workflow;
 use anyhow::Context;
 pub(super) use catalog::help;
 use catalog::{Entry, matches};
@@ -21,6 +22,7 @@ pub(super) struct Commands {
     pub live: TextArea<'static>,
     pub selected: usize,
     pub suggest: bool,
+    pub check: Option<String>,
     pub next: suggest::Suggestion,
 }
 impl Commands {
@@ -107,6 +109,15 @@ impl Ui {
         }
         if cmd == "/jobs" {
             return self.session.jobs.status(arg);
+        }
+        if cmd == "/background" {
+            ensure!(arg.is_empty(), "Use /background for the lead");
+            ensure!(
+                self.session.jobs.running() < 16,
+                "Background job table full"
+            );
+            self.shell_for("lead")?.1.background()?;
+            return Ok("Moving lead command to background · /jobs".into());
         }
         if cmd == "/bg" {
             let id = self

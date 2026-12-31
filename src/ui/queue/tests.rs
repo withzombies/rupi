@@ -555,19 +555,17 @@ async fn a_dispatched_prompt_checkpoints_the_remaining_queue_only_once() -> Resu
     ]);
     ui.resume_queued();
     let log = ui.journal.as_ref().unwrap();
-    let path = root
-        .path()
-        .join("logs")
-        .join(format!("{}.jsonl", log.id().unwrap()));
-    let size = std::fs::metadata(&path)?.len();
+    let db = rusqlite::Connection::open(root.path().join("logs/sessions.sqlite3"))?;
+    let size = || db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, usize>(0));
+    let before = size()?;
     assert_eq!(
         log.load("latest")?.waiting,
         Some(vec![("later".into(), Mode::Chat)])
     );
     assert!(ui.sync_queue());
     assert_eq!(
-        std::fs::metadata(&path)?.len(),
-        size,
+        size()?,
+        before,
         "duplicated the queue already committed by the prompt"
     );
     ui.cancel();
@@ -668,7 +666,7 @@ async fn a_removed_prompt_cannot_return_when_switching_sessions_in_the_same_key_
 #[tokio::test]
 async fn retrying_discard_after_a_busy_journal_actually_removes_saved_prompts() -> Result<()> {
     let (root, mut ui, id) = saved_followup().await?;
-    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.lock")))?;
     other.try_lock()?;
     assert!(!ui.submit("/quit discard"));
     assert!(testing::shown(&ui).contains("session busy"));
@@ -685,7 +683,7 @@ async fn retrying_discard_after_a_busy_journal_actually_removes_saved_prompts() 
 #[tokio::test]
 async fn failed_queue_saves_are_retried_on_exit_without_losing_new_edits() -> Result<()> {
     let (root, mut ui, id) = saved_followup().await?;
-    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.lock")))?;
     other.try_lock()?;
     ui.submit("/queue edit 1 revised");
     ui.tick().await;
@@ -703,7 +701,7 @@ async fn failed_queue_saves_are_retried_on_exit_without_losing_new_edits() -> Re
 async fn a_permanently_unwritable_queue_still_allows_an_explicit_exit_after_warning() -> Result<()>
 {
     let (root, mut ui, id) = saved_followup().await?;
-    let other = std::fs::File::open(root.path().join(format!("logs/{id}.jsonl")))?;
+    let other = std::fs::File::open(root.path().join(format!("logs/{id}.lock")))?;
     other.try_lock()?;
     assert!(!ui.submit("/quit discard"));
     let shown = testing::shown(&ui);

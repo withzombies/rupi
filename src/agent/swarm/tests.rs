@@ -90,3 +90,39 @@ fn partial_report_distinguishes_background_launch_from_success() -> Result<()> {
     assert!(!report.contains("succeeded"));
     Ok(())
 }
+
+#[test]
+#[ignore = "measure retained history for idle workers"]
+fn profile_idle_workers() {
+    let pool = Pool::default();
+    let mut state = pool.state.lock().unwrap();
+    for i in 0..8 {
+        let messages = (0..48)
+            .map(|_| {
+                Message::Assistant(Reply {
+                    text: "x".repeat(48 * 1024),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        state.idle.insert(format!("worker-{i}"), (messages, 0));
+    }
+    let bytes: usize = state
+        .idle
+        .values()
+        .flat_map(|(v, _)| v)
+        .map(|m| match m {
+            Message::Assistant(r) => r.text.capacity(),
+            _ => 0,
+        })
+        .sum();
+    drop(state);
+    let start = std::time::Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(pool.status("lead"));
+    }
+    eprintln!(
+        "8 idle workers with 48 replies of 48 KiB each retained {bytes} bytes of text. 200 roster updates took {:?}",
+        start.elapsed()
+    );
+}

@@ -38,8 +38,12 @@ impl Member {
         self.shell = None;
         self.phase = Phase::Working;
         let action = self.action.take();
-        if turn::supplies_answer(result) {
-            // finish_turn adds the unabridged report once it is accepted.
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.decision.is_some())
+        {
+            // The lead shows the next action or the unabridged final answer.
             return None;
         }
         let color = if result.error { Color::LightRed } else { MUTED };
@@ -80,7 +84,10 @@ impl Ui {
     }
 
     pub(super) fn update(&mut self, who: String, update: Update) {
-        if !matches!(update, Update::Text(..) | Update::Draft(_)) {
+        if !matches!(
+            update,
+            Update::Text(..) | Update::Batch(_) | Update::Draft(_)
+        ) {
             self.finish_partial(&who);
         }
         let mode = self.mode();
@@ -102,8 +109,10 @@ impl Ui {
         // User notices and board posts are never workers.
         let member = self.members.entry(who.clone());
         match update {
+            Update::Operation(op) => member.or_default().operation = Some(op),
             Update::Phase(phase) => member.or_default().phase = phase,
             Update::Changes(diff) => self.changes = diff,
+            Update::PromptUsage(tokens) => self.context.measured(tokens),
             Update::Context(history, overhead) => {
                 self.context.history = history;
                 self.context.overhead = overhead;
@@ -130,12 +139,25 @@ impl Ui {
                     self.partial_start = self.partial_answer.len();
                 }
             }
-            Update::Text(text, thinking, at) => {
+            update @ (Update::Text(..) | Update::Batch(_)) => {
+                let m = member.or_default();
+                let (text, thinking) = match update {
+                    Update::Text(text, thinking, at) => {
+                        m.received(&self.meter, text.len(), at);
+                        (text, thinking)
+                    }
+                    Update::Batch(batch) => {
+                        let chunk = batch.take();
+                        for (bytes, at) in chunk.received {
+                            m.received(&self.meter, bytes, at);
+                        }
+                        (chunk.text, chunk.thinking)
+                    }
+                    _ => unreachable!(),
+                };
                 if lead && !thinking {
                     self.partial_answer.push_str(&text);
                 }
-                let m = member.or_default();
-                m.received(&self.meter, text.len(), at);
                 if !matches!(m.phase, Phase::Assigning) {
                     m.phase = if thinking {
                         Phase::Thinking
@@ -218,10 +240,16 @@ impl Ui {
                 );
                 self.last_error = reason;
             }
+            Update::WorkerCancelled(reason) => {
+                let m = member.or_default();
+                m.finish(&mut self.meter, End::Cancelled);
+                m.transcript.push(Line::from(reason).fg(GOLD));
+                self.note(format!("  {who} cancelled"), GOLD);
+            }
             Update::Done => {
                 let m = member.or_default();
                 m.finish(&mut self.meter, End::Done);
-                if !m.failed() {
+                if matches!(m.phase, Phase::Finished(End::Done)) {
                     self.note(format!("  ✓ {who}"), MINT);
                 }
             }
@@ -236,7 +264,7 @@ impl Ui {
                     };
                 } else {
                     let m = member.or_default();
-                    if m.failed() {
+                    if m.failed() || matches!(m.phase, Phase::Finished(End::Cancelled)) {
                         // The worker failure is already visible in scrollback.
                         self.board.push(post, Some(kind));
                         return;

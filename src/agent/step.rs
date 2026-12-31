@@ -27,7 +27,7 @@ impl Agent {
             stage,
             remaining,
             access,
-            system: self.prompt(run, &tools, stage, access),
+            system: self.prompt(run, &tools, stage, access) + &files.nested_context(),
             options: recovery.options(run.mode, stage),
             tools,
         }
@@ -35,6 +35,10 @@ impl Agent {
 }
 
 impl Step<'_> {
+    pub fn add_tool(&mut self, tool: Tool) {
+        self.tools.push(tool);
+    }
+
     pub fn can_assign_changes(&self) -> bool {
         self.access != Access::Read && self.allows("subagent")
     }
@@ -51,8 +55,8 @@ impl Step<'_> {
         reminder: Option<Message>,
     ) -> Result<Reply> {
         let events = swarm::InferenceEvents {
-            pool: &run.board.pool,
-            observer: &*self.agent.observer,
+            board: run.board,
+            agent: self.agent,
             launching: self.stage.launching(),
         };
         if run.mode.is_swarm() && !run.lead() {

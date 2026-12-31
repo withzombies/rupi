@@ -625,3 +625,31 @@ async fn invalid_grep_filters_cannot_silently_broaden_a_search() -> anyhow::Resu
     }
     Ok(())
 }
+
+#[test]
+fn count_schemas_only_offer_values_accepted_by_the_parser() {
+    for t in definitions(true) {
+        for key in ["limit", "context", "offset", "byte_offset", "timeout"] {
+            if let Some(prop) = t.schema["properties"].get(key) {
+                assert_eq!(prop["type"], "integer", "{} {key}", t.name);
+                assert_eq!(
+                    prop["minimum"],
+                    u64::from(key == "offset"),
+                    "{} {key}",
+                    t.name
+                );
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn limited_search_warns_about_missing_results() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    fs::write(root.path().join("two"), "hit\nhit").unwrap();
+    let result = ws
+        .execute("grep", &json!({"pattern":"hit","limit":1}))
+        .await
+        .unwrap();
+    assert!(result.contains("limit reached"), "{result}");
+}

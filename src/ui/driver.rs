@@ -17,10 +17,14 @@ impl Ui {
         for notice in self.session.jobs.notifications() {
             self.note(format!("  Background {notice}"), LILAC);
         }
-        while let Some(run) = &mut self.run
-            && let Ok((who, u)) = run.updates.try_recv()
-        {
-            self.update(who, u)
+        // A continuous producer must not starve the poll for Esc or steering.
+        // Keep ordering across all sources, then poll without sleeping.
+        for _ in 0..256 {
+            let Some(run) = &mut self.run else { break };
+            let Ok((who, u)) = run.updates.try_recv() else {
+                break;
+            };
+            self.update(who, u);
         }
         self.commands.next.poll().await;
         if self.run.as_ref().is_some_and(|run| {
@@ -35,6 +39,9 @@ impl Ui {
         // Checkpoint before the terminal blocks for the next key.
         if self.queue.needs_checkpoint() {
             self.sync_queue();
+        }
+        if self.run.as_ref().is_some_and(|run| !run.updates.is_empty()) {
+            return Some(Duration::ZERO);
         }
         // Resting needs only a countdown. A key still wakes the event loop
         // immediately. Keep normal frame pacing while anyone is streaming.

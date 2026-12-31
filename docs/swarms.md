@@ -111,11 +111,17 @@ The assignment step temporarily hides the lead's file and shell tools. To verify
 
 ## How much parallelism?
 
+Use `/cancel NAME` to stop one active swarm assignment. Other workers keep running. Completed edits remain visible and the lead gets a failure report.
+
+For parallel experiments, `--worker-worktrees` creates a branch and checkout under `.agents/worktrees` for each worker name. Worktrees start from HEAD, exclude uncommitted parent edits and reuse the same checkout for follow-ups within a turn. Workers receive the checkout’s own instructions and no extra directory grants. Host Bash retains OS access. Use `--sandbox` for command isolation.
+
+Workers report their checkout paths. Inspect each with `git -C PATH status --short` and `git -C PATH diff`. Review untracked files separately. To integrate selected work, commit it in that checkout and cherry-pick the commit in the primary checkout when authorized. Rupi leaves these branches and worktrees in place for review. A passing test in a worker checkout covers only that checkout.
+
 `--workers` limits active workers. The lead is separate. An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
 The coding agent checks the complete batch for JSON object arguments, nonempty tool names and unique call IDs before dispatch. If the reply is malformed, it discards the batch and requests a correction once when a step is available. Individual tools still check their own parameters and permissions. A tool error doesn't undo earlier work.
 
-A regular swarm defaults to 48 steps per agent. With `--persistent --swarm` or `/persistent-swarm TASK`, the lead continues after its first report. Workers retain their 48-step default. Set `--max-steps` to bound every agent, including the persistent lead. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
+A regular swarm defaults to 48 steps per agent. With `--persistent --swarm` or `/persistent-swarm TASK`, the lead continues after its first report. Each persistent worker gets a fresh default allowance of 48 steps per assignment. An explicit `--max-steps` applies across all assignments for a given name during a turn, including follow-ups. The lead has its own limit. `--max-requests` adds a shared turn budget. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
 
 To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 

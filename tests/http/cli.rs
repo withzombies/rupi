@@ -330,6 +330,9 @@ fn a_declined_persistent_stop_is_neither_a_failure_nor_a_blocked_exit() -> anyho
     let status: Value = serde_json::from_str(stdout.lines().last().unwrap())?;
     assert_eq!(status["status"], "completed");
     assert_eq!(status["answer"], "Reached the configured step limit");
+    let stop: Value = serde_json::from_str(stdout.lines().nth(1).unwrap())?;
+    assert_eq!(stop["decision"], "continue");
+    assert!(status.get("completion").unwrap().is_null());
     assert_eq!(
         std::fs::read_to_string(workspace.path().join("regression"))?,
         "verified"
@@ -376,6 +379,9 @@ fn persistent_blockers_have_a_distinct_exit_status_in_text_and_json() -> anyhow:
         if json {
             let record: Value = serde_json::from_str(stdout.lines().last().unwrap())?;
             assert_eq!(record["status"], "blocked");
+            let stop: Value = serde_json::from_str(stdout.lines().nth(1).unwrap())?;
+            assert_eq!(stop["decision"], json!({"stop":"blocked"}));
+            assert_eq!(record["completion"], "blocked");
             assert!(
                 record["answer"]
                     .as_str()

@@ -4,7 +4,7 @@ use super::*;
 
 enum Decision {
     Recommend { action: String, reason: String },
-    Stop(String),
+    Stop(Completion, String),
     Yield,
 }
 
@@ -29,7 +29,12 @@ fn parse(reply: Reply) -> Result<Decision> {
                 matches!(status, "complete" | "blocked"),
                 "invalid review status"
             );
-            Ok(Decision::Stop(format!("{status}: {reason}")))
+            let completion = if status == "blocked" {
+                Completion::Blocked
+            } else {
+                Completion::Complete
+            };
+            Ok(Decision::Stop(completion, format!("{status}: {reason}")))
         }
         _ => bail!("unexpected review tool"),
     }
@@ -65,6 +70,7 @@ impl<'a> Reviewer<'a> {
             return Ok(None);
         }
         let observer = &self.agent.observer;
+        let mut completion = None;
         let stop = match decision {
             Ok(Decision::Recommend { action, reason }) => {
                 let normalized = action
@@ -91,13 +97,17 @@ impl<'a> Reviewer<'a> {
                 }
             }
             Ok(Decision::Yield) => Ok(None),
-            Ok(Decision::Stop(message)) => Ok(Some(message)),
+            Ok(Decision::Stop(status, message)) => {
+                completion = Some(status);
+                Ok(Some(message))
+            }
             Err(e) => Err(e),
         };
         // Never finish over an Enter accepted while deciding to stop.
         if !self.board.seal_if_empty() {
             return Ok(None);
         }
+        *self.board.completion.lock().unwrap() = completion;
         // Write a single answer for the user, journal and resumed thread.
         let answer = last_answer(history);
         let note = stop.map_err(|cause| {
@@ -174,9 +184,14 @@ impl<'a> Reviewer<'a> {
             let instructions = format!(
                 "Review the last answer against the request and tool results. Check tests, paths, numbers and claims. Recommend one concrete action for a material gap. Respect scope and denied permissions. Stop if complete, blocked or repeating work. Call exactly one of recommend or stop. {access}"
             );
+            let events = swarm::InferenceEvents {
+                board,
+                agent,
+                launching: false,
+            };
             let request = sdk::infer(
                 &*agent.model,
-                &*agent.observer,
+                &events,
                 "review",
                 &instructions,
                 &messages,

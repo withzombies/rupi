@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tokio::time::Instant;
 
+mod limit;
 mod next;
 
 const MAX_SLEEP_MS: u64 = 12 * 60 * 60 * 1_000;
@@ -23,7 +24,7 @@ Mark one specific new task in_progress and say why it helps.";
 
 pub(super) fn tools(stage: Stage) -> [Tool; 3] {
     let string = json!({"type":"string"});
-    let limit = json!({"type":"string","description":"Required for user_limit. Quote the user's exact stopping condition."});
+    let limit = json!({"type":"string","description":"Required for user_limit. Quote the complete affirmative stopping instruction exactly, including 'stop after' or 'until'. Never quote negations or examples."});
     let finish = if stage == Stage::Regroup {
         Tool::new(
             "finish_persistent",
@@ -167,7 +168,7 @@ pub(super) struct Work {
 }
 
 pub(super) enum Finish {
-    Stop(String),
+    Stop(Completion, String),
     Continue {
         notice: &'static str,
         prompt: String,
@@ -243,29 +244,22 @@ impl Work {
                     self.solo_steps = 0;
                     return Ok(next);
                 }
-                Ok(Finish::Stop(format!(
-                    "{summary}\nBlocked: {evidence}\nAlternatives: {tried}"
-                )))
+                Ok(Finish::Stop(
+                    Completion::Blocked,
+                    format!("{summary}\nBlocked: {evidence}\nAlternatives: {tried}"),
+                ))
             }
             "user_limit" => {
                 let limit = required("limit")?;
-                // Ask for a complete phrase. A lone word like 'stop' inside
-                // 'nonstop' or 'do not stop' cannot act as a user instruction.
-                let quoted = |text: &str| {
-                    text.trim() == limit
-                        || (limit.contains(char::is_whitespace) || limit.contains(char::is_numeric))
-                            && text.match_indices(limit).any(|(i, _)| {
-                                !text[..i].ends_with(char::is_alphanumeric)
-                                    && !text[i + limit.len()..].starts_with(char::is_alphanumeric)
-                            })
-                };
+                let quoted = |text: &str| limit::matches(text, limit);
                 ensure!(
                     quoted(objective) || input.any_steer(history, quoted),
                     "quote the full explicit stopping condition from the user, or continue working"
                 );
-                Ok(Finish::Stop(format!(
-                    "{summary}\nUser limit reached: {limit}\n{evidence}"
-                )))
+                Ok(Finish::Stop(
+                    Completion::UserLimit,
+                    format!("{summary}\nUser limit reached: {limit}\n{evidence}"),
+                ))
             }
             _ => bail!("continue improving the project until a user limit or an evidenced blocker"),
         }
@@ -304,12 +298,23 @@ impl Work {
             call.name.as_str(),
             "finish_persistent" | "sleep" | "current_time" | "update_plan"
         );
-        if result.error || matches!(call.name.as_str(), "current_time" | "update_plan") {
+        if result.error
+            || result.content == tools::UNCHANGED
+            || matches!(call.name.as_str(), "current_time" | "update_plan")
+        {
             return;
         }
         self.progressed |= self.recent.record(call, result);
     }
 
+    pub(super) fn check_idle(&self, agent: &Agent) -> Result<()> {
+        ensure!(
+            agent.max_idle_steps.is_none_or(|n| self.idle < n),
+            "Persistent lead stopped after {} steps with no new evidence",
+            self.idle
+        );
+        Ok(())
+    }
     pub(super) async fn after_step(
         &mut self,
         agent: &Agent,
@@ -321,6 +326,9 @@ impl Work {
             return;
         }
         self.idle = self.idle.saturating_add(1);
+        if agent.max_idle_steps.is_some_and(|n| self.idle >= n) {
+            return;
+        }
         if self.idle < 3 || run.board.has_queued_turn() {
             return;
         }

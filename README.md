@@ -6,7 +6,7 @@
 
 **A terminal coding agent for local models, written in Rust.** Ask Rupi to trace a bug, review a plan before it edits anything, or split a feature across workers. You can keep typing while they work.
 
-[Install](#install) · [Quick start](#quick-start) · [User guide](docs/guide.md) · [Swarm coordination](docs/swarms.md) · [Rust library](docs/guide.md#embed-rupi)
+[Install](#install) · [Quick start](#quick-start) · [User guide](docs/guide.md) · [Swarm coordination](docs/swarms.md) · [Rust library](docs/guide.md#embed-rupi) · [Harness review](docs/harness-roadmap.md)
 
 ![Rupi’s Activity view showing two workers and a live diff for port validation](docs/activity.png)
 
@@ -75,6 +75,8 @@ When **Plan ready** appears, choose **Implement now** or type a revision. After 
 | Keep command output in your terminal | `!!git status` |
 | Run a long check in the background | `/bg cargo test`, then `/jobs` |
 | Resume the last session in this workspace | `rupi -c` from your shell |
+| Inspect saved reasoning and reported token counts | `rupi --show-session latest --show-reasoning` |
+| [Replay recorded model requests](docs/guide.md#replaying-model-requests) offline | `rupi --replay-session latest > trace.jsonl` |
 
 For work with a clear finish line, use `/goal`. For independent changes, use `/swarm` and give each worker a distinct area to own.
 

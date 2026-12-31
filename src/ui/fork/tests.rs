@@ -49,6 +49,13 @@ async fn fork_keeps_dirty_original_and_separate_histories() -> Result<()> {
     ui.submit("/timeout 1800");
     let original = ui.settings.workspace.clone();
     ui.fork("--worktree trial")?;
+    assert!(
+        ui.settings
+            .workspace
+            .project_context()
+            .0
+            .contains("HEAD only")
+    );
     assert_eq!(ui.settings.workspace.bash_limits(), (1800, 1800));
     ui.submit("/timeout off");
     assert_eq!(original.bash_limits(), (1800, 1800));

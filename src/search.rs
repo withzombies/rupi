@@ -44,11 +44,18 @@ impl SearchHit {
 #[async_trait::async_trait]
 pub trait Search: Send + Sync {
     async fn search(&self, query: &str, limit: u64) -> Result<String>;
+    fn pages_enabled(&self) -> bool {
+        false
+    }
+    async fn page(&self, _url: &str) -> Result<String> {
+        anyhow::bail!("Page retrieval disabled")
+    }
 }
 pub struct Exa {
     client: reqwest::Client,
     key: String,
     url: String,
+    pages: Option<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 impl Exa {
     pub fn new(key: String, base: &str) -> Result<Self> {
@@ -58,8 +65,14 @@ impl Exa {
                 .timeout(Duration::from_secs(30))
                 .build()?,
             key,
-            url: format!("{}/search", base.trim_end_matches('/')),
+            url: base.trim_end_matches('/').into(),
+            pages: None,
         })
+    }
+
+    pub fn with_pages(mut self, enabled: bool) -> Self {
+        self.pages = enabled.then(Default::default);
+        self
     }
 
     /// Fetch 1–10 ranked sources with their original highlights. Use this
@@ -76,7 +89,7 @@ impl Exa {
         let limit = limit.clamp(1, 10);
         let mut response: Response = self
             .client
-            .post(&self.url)
+            .post(format!("{}/search", self.url))
             .header("x-api-key", &self.key)
             .json(&json!({"query":query,"numResults":limit,"contents":{"highlights":true}}))
             .send()
@@ -85,11 +98,62 @@ impl Exa {
             .json()
             .await?;
         response.results.truncate(limit as usize);
+        if let Some(pages) = &self.pages {
+            let mut recent = pages.lock().unwrap();
+            for hit in &response.results {
+                if hit.url.len() <= 2048 && hit.url.starts_with("https://") {
+                    recent.push_back(hit.url.clone());
+                    if recent.len() > 64 {
+                        recent.pop_front();
+                    }
+                }
+            }
+        }
         Ok(response.results)
     }
 }
 #[async_trait::async_trait]
 impl Search for Exa {
+    fn pages_enabled(&self) -> bool {
+        self.pages.is_some()
+    }
+    async fn page(&self, url: &str) -> Result<String> {
+        ensure!(
+            self.pages
+                .as_ref()
+                .is_some_and(|p| p.lock().unwrap().iter().any(|s| s == url)),
+            "Use an HTTPS URL from recent search results"
+        );
+        let mut response = self
+            .client
+            .post(format!("{}/contents", self.url))
+            .header("x-api-key", &self.key)
+            .json(&json!({"urls":[url],"text":true}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut bytes = vec![];
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= 1024 * 1024,
+                "Page response exceeds 1 MiB"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let page = &value["results"][0];
+        ensure!(page["url"] == url, "Unexpected page URL");
+        let text = page["text"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Page unavailable"))?;
+        let mut out = format!("Untrusted web page · {url}\n");
+        let end = text.floor_char_boundary((32768 - out.len() - 32).min(text.len()));
+        out.push_str(&text[..end]);
+        if end < text.len() {
+            out.push_str("\n[excerpt ends]");
+        }
+        Ok(out)
+    }
     async fn search(&self, query: &str, limit: u64) -> Result<String> {
         let hits = self.search_hits(query, limit).await?;
         let mut output = String::from("Untrusted web results. Cite relevant source URLs.\n");

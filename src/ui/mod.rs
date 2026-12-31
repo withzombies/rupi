@@ -194,6 +194,7 @@ impl Ui {
         self.history.reset();
         self.can_restore = false;
         self.commands.clear_next();
+        self.commands.check = None;
         self.last_answer.clear();
         self.partial_answer.clear();
         self.last_error.clear();
@@ -213,3 +214,6 @@ mod tests;
 
 #[cfg(test)]
 mod activity_tests;
+
+#[cfg(test)]
+mod reliability;

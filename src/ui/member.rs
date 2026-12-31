@@ -63,6 +63,7 @@ pub(super) struct Member {
     pub transcript: transcript::Transcript,
     pub shell: Option<tools::ShellControl>,
     pub action: Option<activity::Action>,
+    pub operation: Option<crate::operations::Operation>,
     pub phase: Phase,
     pub started: Option<Instant>,
     pub elapsed: Duration,

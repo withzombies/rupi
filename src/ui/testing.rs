@@ -61,6 +61,10 @@ pub(super) fn ui() -> Ui {
         access: Access::Ask,
         workers: 4,
         max_steps: 8,
+        worker_worktrees: false,
+        lsp_socket: None,
+        max_requests: None,
+        max_idle_steps: None,
         search: None,
     };
     Ui::new(
@@ -112,9 +116,10 @@ fn choice() -> Choice {
 
 /// Rendering tests supply events directly without starting a provider.
 pub(super) fn mark_busy(ui: &mut Ui, mode: Mode) -> bridge::Channel {
-    let (tx, updates) = mpsc::unbounded_channel();
+    let (tx, updates) = bridge::channel();
     let alive = tx.clone();
     ui.run = Some(turn::Running {
+        recorder: sessions::Recorder::new(ui.settings.workspace.root(), ui.journal.as_ref()),
         purpose: turn::Purpose::Prompt(mode),
         task: Task::spawn(async move { alive.closed().await }),
         updates,

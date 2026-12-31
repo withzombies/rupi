@@ -3,14 +3,11 @@
 use super::*;
 use tokio::sync::watch;
 
-pub(super) fn supplies_answer(result: &ToolResult) -> bool {
-    !result.error && matches!(result.name.as_str(), "finish_goal" | "finish_persistent")
-}
-
 /// One owner for everything that can affect a running agent. Taking it
 /// closes the update stream, including any buffered completion messages.
 pub(super) struct Running {
     pub purpose: Purpose,
+    pub recorder: sessions::Recorder,
     pub task: Task<()>,
     pub updates: mpsc::UnboundedReceiver<(String, Update)>,
     pub access: watch::Sender<Access>,
@@ -47,6 +44,7 @@ impl Purpose {
 
 pub(super) struct Turn {
     pub draft: String,
+    pub workspace: Option<Box<Workspace>>,
     pub purpose: Purpose,
     pub images: Vec<Image>,
     pub staged: shell::Staged,
@@ -83,6 +81,7 @@ impl Turn {
             purpose,
             images: vec![],
             staged: Default::default(),
+            workspace: None,
         }
     }
 
@@ -111,23 +110,47 @@ impl Ui {
         self.run.as_ref()?.swarm.as_ref()
     }
 
+    fn end_run(&mut self) -> Option<Purpose> {
+        let Running {
+            purpose, recorder, ..
+        } = self.run.take()?;
+        let (remaining, saved) = recorder.close();
+        for op in remaining {
+            let member = self.members.entry(op.agent.clone()).or_default();
+            member.operation = Some(op);
+        }
+        if let Err(error) = saved {
+            self.note(format!("Session write failed: {error:#}"), GOLD);
+        }
+        Some(purpose)
+    }
+
     pub(super) fn finish_turn(&mut self, session: Session, result: Result<String>) {
-        let Some(purpose) = self.run.take().map(|run| run.purpose) else {
+        let Some(purpose) = self.end_run() else {
             return;
         };
         self.hint.clear();
-        // A successful finish tool supplies the final answer itself. A
-        // regular step-limit report has already streamed to the transcript.
-        let finish_tool = matches!(
-            session.messages.iter().rev().nth(1),
-            Some(Message::Results(rs)) if matches!(rs.as_slice(), [r] if supplies_answer(r))
-        );
+        let finish_tool = session.completion.is_some() && purpose.mode() != Mode::Reviewed;
+        // A logged interruption is reconstructed from the journal. Preserve
+        // the paired in-memory exchanges when logging is disabled.
+        let mut session = session;
+        if turn_answer(&result).is_none() {
+            if self.journal.is_some() {
+                session.messages.truncate(self.session.messages.len());
+            } else if session.messages.len() > self.session.messages.len() {
+                // In-memory recovery already contains this prompt.
+                self.context.followup = Default::default();
+            }
+        }
         self.session = session;
         self.recount();
         let next = self.queue.finished(result.is_ok());
         let answer = turn_answer(&result);
         let kind = purpose.answer_kind(&next, answer);
         self.log_finish(answer, kind);
+        if result.is_ok() && self.context.auto && self.budget().is_some_and(|b| b.warn()) {
+            self.compact("");
+        }
         if let Some(text) = answer {
             self.last_answer = clean(text);
             self.partial_answer.clear();
@@ -180,7 +203,7 @@ impl Ui {
     }
 
     pub(super) fn cancel(&mut self) {
-        if self.run.take().is_none() {
+        if self.end_run().is_none() {
             return;
         }
         self.queue.recover();
@@ -238,16 +261,25 @@ impl Ui {
             .choice
             .as_ref()
             .context("No model · /models to refresh")?;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = bridge::channel();
         let plan = matches!(purpose, Purpose::PlanDecision(_)).then(|| self.last_answer.clone());
-        let (provider, model) = model::live(choice, tx.clone(), self.model_for.clone(), plan);
-        let mut agent = self.settings.agent(
-            provider,
-            Arc::new(Bridge(
-                tx.clone(),
-                sessions::Recorder::new(self.settings.workspace.root(), self.journal.as_ref()),
-            )),
+        let (provider, model) = model::live(
+            choice,
+            tx.clone(),
+            self.model_for.clone(),
+            plan,
+            self.journal.as_ref().and_then(sessions::Journal::trace),
         );
+        let recorder =
+            sessions::Recorder::new(self.settings.workspace.root(), self.journal.as_ref());
+        let mut agent = self
+            .settings
+            .agent(provider, Arc::new(Bridge(tx.clone(), recorder.clone())));
+        self.session.begin_task(mode, task);
+        if let Some(workspace) = turn.workspace.take() {
+            agent.workspace = *workspace;
+        }
+        agent.approved_check = self.commands.check.clone();
         let access = agent.access_channel();
         if mode.yields_to_queue() {
             agent.yield_to_queue(self.queue.watch());
@@ -262,6 +294,9 @@ impl Ui {
         }
         let prompt = task.to_owned();
         let mut session = self.session.clone();
+        self.context
+            .followup
+            .begin(&mut session, task, mode, images.len());
         let context = std::mem::take(&mut turn.staged);
         self.clear_members();
         self.members.insert("lead".into(), Member::default());
@@ -321,6 +356,7 @@ impl Ui {
             let _ = tx.send(("lead".into(), Update::Finished(session, result)));
         });
         self.run = Some(Running {
+            recorder,
             purpose,
             task,
             updates: rx,

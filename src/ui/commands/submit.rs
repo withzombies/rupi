@@ -43,6 +43,31 @@ impl Ui {
             }
             "/changes" => self.note(self.changes.clone(), LILAC),
             "/review" => self.start_command(Turn::review(arg), Some(draft)),
+            "/restore" => {
+                let ws = &self.settings.workspace;
+                let msg = if arg.is_empty() {
+                    let paths = self.session.files.paths(ws);
+                    ensure!(!paths.is_empty(), "No retained file-tool changes");
+                    paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else if let Some(name) = arg.strip_prefix("--apply ") {
+                    self.session.files.restore(ws, name)?
+                } else {
+                    self.session.files.preview(ws, arg)?
+                };
+                self.note(clean(&msg), LILAC);
+            }
+            "/search" => {
+                let hits = self
+                    .journal
+                    .as_ref()
+                    .context("Session logging is off")?
+                    .search(arg)?;
+                self.note(clean(&hits), LILAC);
+            }
             "/fork" => self.fork(arg)?,
             "/compact" => self.compact(arg),
             "/scope" => {
@@ -53,7 +78,29 @@ impl Ui {
             "/quit" | "/exit" | "/new" | "/clear" => return Ok(self.leave_session(cmd, arg)),
             "/sessions" | "/resume" | "/restart" => self.session_command(cmd, arg)?,
             "/history" => self.open(Panel::History),
+            "/skills" => {
+                let names = self.settings.workspace.skills()?;
+                self.note(
+                    if names.is_empty() {
+                        "No skills in .agents/skills".into()
+                    } else {
+                        names.join("\n")
+                    },
+                    LILAC,
+                );
+            }
+            "/skill" => {
+                let (name, task) = split(arg);
+                ensure!(!task.is_empty(), "Use /skill NAME TASK");
+                let mut turn = Turn::new(task, self.default_mode);
+                turn.workspace = Some(Box::new(self.settings.workspace.with_skill(name)?));
+                self.start_command(turn, Some(draft));
+            }
+            "/allow-check" => self.allow_check(arg)?,
             "/sandbox" => {
+                if !arg.is_empty() {
+                    self.commands.check = None;
+                }
                 crate::workspace::sandbox_command(&mut self.settings.workspace, arg)
                     .map_err(|e| anyhow::anyhow!("Sandbox · {e}"))?;
                 self.open(Panel::Sandbox);

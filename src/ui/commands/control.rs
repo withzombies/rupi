@@ -72,9 +72,70 @@ impl Ui {
             "/queue" => self.queue_command(arg, origin),
             "/usage" if arg.is_empty() => self.show_usage(),
             "/limits" | "/effort" | "/tokens" => self.model_command(cmd, arg),
+            "/background" => self.bash_command(cmd, arg),
             "/bg" => self.bash_command(cmd, &origin.text(&self.pastes, arg)),
             "/jobs" if !arg.is_empty() => self.bash_command(cmd, arg),
             "/timeout" | "/kill" | "/logs" => self.bash_command(cmd, arg),
+            "/objective" => {
+                if let Err(e) = self.objective(arg) {
+                    self.control_error(e.to_string());
+                }
+            }
+            "/cancel" => {
+                match self
+                    .swarm()
+                    .context("No active swarm")
+                    .and_then(|s| s.cancel(arg))
+                {
+                    Ok(()) => self.hint = format!("Cancelling {arg}"),
+                    Err(e) => self.control_error(e.to_string()),
+                }
+            }
+            "/access" if arg.is_empty() => {
+                if let Some(check) = &self.commands.check {
+                    self.note(
+                        format!("Session · ask · sandboxed lead check · {check}"),
+                        GOLD,
+                    );
+                }
+                let ws = &self.settings.workspace;
+                let mode = self
+                    .run
+                    .as_ref()
+                    .map_or(self.default_mode, |run| run.purpose.mode());
+                let access = if mode == Mode::Plan {
+                    Access::Read
+                } else {
+                    self.settings.access
+                };
+                let roots = ws
+                    .roots()
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} · {}",
+                            p.display(),
+                            if ws.is_read_only(p) {
+                                "read only"
+                            } else {
+                                "project grant"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.note(
+                    format!(
+                        "Workspace · {access:?} · Bash {}\n{roots}",
+                        if ws.shell_sandbox() {
+                            "sandboxed"
+                        } else {
+                            "on host"
+                        }
+                    ),
+                    LILAC,
+                );
+            }
             "/access" => match Access::from_str(arg, true) {
                 Ok(access) => self.set_access(access),
                 Err(_) => self.control_error("Choose read, ask, auto or yolo"),

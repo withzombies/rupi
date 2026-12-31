@@ -154,6 +154,7 @@ mod launch;
 mod modes;
 mod ownership;
 mod persistent;
+mod reliability;
 mod reports;
 mod reviewed;
 mod worker_recovery;

@@ -207,6 +207,9 @@ impl Agent {
             role,
             format!("Workspace: {}", self.workspace.root().display()),
         ];
+        if self.worker_worktrees {
+            lines.push("Workers use separate worktrees from HEAD. Report paths and verification separately. Worker changes need explicit integration. Do not merge or commit without user authorization.".into());
+        }
         for path in self.workspace.read_files() {
             lines.push(format!("Read-only file: {}", path.display()));
         }

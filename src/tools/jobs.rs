@@ -34,6 +34,9 @@ struct Table {
     logs: std::collections::VecDeque<(String, Arc<Mutex<Vec<u8>>>)>,
     next: u64,
     jobs: Vec<Job>,
+    // One-shot strict reporting outlives the bounded display history.
+    evicted_failures: Option<Vec<String>>,
+    failures: u64,
 }
 /// Lightweight read-only listing. Fetch output for the selected ID with status().
 pub struct JobSnapshot {
@@ -130,6 +133,15 @@ impl Table {
         id
     }
 }
+pub(crate) enum Foreground {
+    Finished {
+        result: Result<String>,
+        log: Option<String>,
+        launched: bool,
+    },
+    Moved(String),
+}
+
 impl ShellJobs {
     pub fn retain_logs(&self, on: bool) {
         let mut table = self.table.lock().unwrap();
@@ -221,11 +233,66 @@ impl ShellJobs {
             table.running() < MAX_RUNNING,
             "{MAX_RUNNING} background shells running · stop or wait for one"
         );
+        Ok(self.register(&mut table, control, run, actor, None))
+    }
+
+    /// Move the same pinned future on a user request. Until registration
+    /// dropping this future still tears down the foreground process group.
+    pub(crate) async fn foreground(
+        &self,
+        workspace: Workspace,
+        command: String,
+        seconds: usize,
+        started: impl FnOnce(ShellControl) + Send + 'static,
+    ) -> Result<Foreground> {
+        let supervision = shell::Supervision::new(seconds, &command)?;
+        let control = supervision.control.clone();
+        let log = self.capture(&control);
+        let request = Arc::new(Notify::new());
+        let signal = request.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let mut run = Box::pin(async move {
+            supervision
+                .run(&workspace, &command, move |mut shell| {
+                    shell.background = Some(signal);
+                    let _ = tx.send(());
+                    started(shell);
+                })
+                .await
+        });
+        loop {
+            tokio::select! {
+                biased;
+                result=&mut run=>return Ok(Foreground::Finished{result,log,launched:rx.try_recv().is_ok()}),
+                _=request.notified()=>{
+                    let mut table=self.table.lock().unwrap();
+                    if table.running()<MAX_RUNNING {
+                        let id=self.register(&mut table,control,run,"lead",log);
+                        return Ok(Foreground::Moved(id));
+                    }
+                }
+            }
+        }
+    }
+
+    fn register(
+        &self,
+        table: &mut Table,
+        control: ShellControl,
+        run: impl Future<Output = Result<String>> + Send + 'static,
+        actor: &str,
+        log: Option<String>,
+    ) -> String {
         if table.jobs.len() >= RETAINED_JOBS {
             let old = table.jobs.iter().position(|j| j.result.is_some()).unwrap();
-            table.jobs.remove(old);
+            let job = table.jobs.remove(old);
+            if matches!(job.result, Some(Err(_)))
+                && let Some(ids) = &mut table.evicted_failures
+            {
+                ids.push(job.id.clone());
+            }
         }
-        let id = table.register(&control);
+        let id = log.unwrap_or_else(|| table.register(&control));
         // Publish the result under the same lock used by status and delivery.
         // A running task must never keep its own job table alive.
         let owner = Arc::downgrade(&self.table);
@@ -237,6 +304,7 @@ impl ShellJobs {
                 let mut table = owner.lock().unwrap();
                 // Only finished jobs can be evicted.
                 let index = table.index(&job_id).expect("running job retained");
+                table.failures += u64::from(result.is_err());
                 let job = &mut table.jobs[index];
                 job.elapsed = Some(job.control.elapsed());
                 job.result = Some(result);
@@ -252,7 +320,7 @@ impl ShellJobs {
             task,
             shown: false,
         });
-        Ok(id)
+        id
     }
     /// Reading a snapshot does not acknowledge completion for any consumer.
     pub fn snapshots(&self) -> Vec<JobSnapshot> {
@@ -270,22 +338,38 @@ impl ShellJobs {
             })
             .collect()
     }
-    /// Latest state of each retained job at the end of a one-shot run.
-    pub fn outcomes(&self) -> Vec<(String, &'static str, String)> {
+    /// Keep failure IDs for strict one-shot reporting without retaining output.
+    pub fn track_failures(&self) {
         self.table
             .lock()
             .unwrap()
-            .jobs
-            .iter()
-            .map(|job| {
+            .evicted_failures
+            .get_or_insert_with(Vec::new);
+    }
+
+    /// Include failures evicted from the interactive history when tracking.
+    pub fn outcomes(&self) -> Vec<(String, &'static str, String)> {
+        let table = self.table.lock().unwrap();
+        let older = table.evicted_failures.iter().flatten().map(|id| {
+            (
+                id.clone(),
+                "failed",
+                format!("{id} · failed · output expired"),
+            )
+        });
+        older
+            .chain(table.jobs.iter().map(|job| {
                 let status = match &job.result {
                     None => "unfinished",
                     Some(Ok(_)) => "completed",
                     Some(Err(_)) => "failed",
                 };
                 (job.id.clone(), status, job.report(false))
-            })
+            }))
             .collect()
+    }
+    pub(crate) fn failure_count(&self) -> u64 {
+        self.table.lock().unwrap().failures
     }
     pub fn running(&self) -> usize {
         self.table.lock().unwrap().running()

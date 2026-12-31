@@ -55,7 +55,9 @@ impl Ui {
         };
         self.edit = recovered_turn.editable(self.default_mode);
 
-        let mut hint = if recovered == 0 {
+        let mut hint = if self.context.followup.available() {
+            "Interrupted follow-up restored as a draft · send it or type ‘continue’ in the same mode to include it."
+        } else if recovered == 0 {
             "The unfinished request is only in the draft · send it in full. Typing ‘continue’ won't include it."
         } else {
             "Unfinished prompt restored as a draft · check for prior edits before retrying"
@@ -132,10 +134,14 @@ impl Ui {
                 GOLD,
             );
         }
+        self.context.followup = std::mem::take(&mut saved.followup);
         if let Some(turn) = saved.turns.last().filter(|t| t.answer.is_none()) {
             if first.is_empty() {
                 self.restore_interruption(turn, saved.recovery);
-            } else if saved.recovery == 0 {
+            } else if saved.recovery == 0
+                && !(self.context.followup.available()
+                    && first.trim().eq_ignore_ascii_case("continue"))
+            {
                 self.note("New prompt supplied · the interrupted request isn't in model history. Use ↑ to recall it.", GOLD);
             }
         }
@@ -199,7 +205,7 @@ impl Ui {
                 self.note(format!("Could not save corrections · {err:#}"), GOLD);
             }
         }
-        self.context.recovery = sessions::remember_interruption(
+        self.context.recovery = self.context.followup.interrupt(
             &mut self.session,
             &self.last_prompt,
             &actions,
@@ -212,6 +218,7 @@ impl Ui {
             return self.log_interruption();
         };
         self.context.recovery = 0;
+        self.context.followup = Default::default();
         let steering = self.delivered_input();
         if let Some(log) = &mut self.journal
             && let Err(err) = log.finish(&self.session, answer, kind, steering)

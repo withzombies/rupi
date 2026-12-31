@@ -14,6 +14,8 @@ mod cli;
 mod options;
 mod reasoning;
 mod recovery;
+mod reliability;
+mod replay;
 mod research;
 mod sessions;
 mod streaming;

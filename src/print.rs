@@ -55,9 +55,14 @@ impl Model for VerboseModel {
 
 #[async_trait::async_trait]
 impl Observer for Print {
+    fn inferred(&self, who: &str, reply: &Reply) {
+        if let Err(e) = self.progress.recorder.inferred(who, reply) {
+            eprintln!("Session write failed: {e:#}");
+        }
+    }
     fn phase(&self, who: &str, phase: RunPhase) {
-        if who == "lead" && phase == RunPhase::ModelRequest {
-            self.outcomes.lock().unwrap().next_lead_step();
+        if phase == RunPhase::ModelRequest {
+            self.outcomes.lock().unwrap().requests += 1;
         }
         if let Err(e) = self.progress.recorder.phase(who, phase) {
             eprintln!("Session write failed: {e:#}");
@@ -72,18 +77,16 @@ impl Observer for Print {
         }
     }
     fn event(&self, who: &str, event: Event<'_>) {
-        if let Event::Tool(call) = &event
-            && (self.json || matches!(call.name.as_str(), "finish_goal" | "finish_persistent"))
-        {
-            self.outcomes.lock().unwrap().start(who, call);
+        let (operations, saved) = self.progress.recorder.operations(who, &event);
+        if let Err(error) = saved {
+            eprintln!("Session write failed: {error:#}");
         }
-        if let Event::Result(r) = &event {
-            let (check_id, resolves) = self.outcomes.lock().unwrap().record(who, r);
-            if self.json {
-                println!(
-                    "{}",
-                    serde_json::json!({"type":"tool_result","agent":who,"result":r,"check_id":check_id,"resolves":resolves})
-                );
+        if self.json && !operations.is_empty() {
+            let mut log = self.outcomes.lock().unwrap();
+            for op in operations {
+                if let Some(row) = log.operation(op, Some(&event)) {
+                    println!("{row}");
+                }
             }
         }
         match self.progress.recorder.observe(who, &event) {
@@ -131,6 +134,7 @@ impl Progress {
             Event::WorkerFailed(error) => {
                 return Some(format!("  ! {who} failed · {}\n", clean(error)));
             }
+            Event::WorkerCancelled(_) => format!("{who} cancelled"),
             Event::Done => format!("{who} idle"),
             Event::Review => "reviewing the result".into(),
             Event::Next(text) => format!("{who} next  {}", clean(text)),
@@ -166,7 +170,7 @@ pub(super) struct Options {
 }
 
 pub(super) async fn run(
-    choice: rupi::discovery::Choice,
+    mut choice: rupi::discovery::Choice,
     settings: Settings,
     Startup {
         mode,
@@ -179,21 +183,31 @@ pub(super) async fn run(
     options: Options,
     outcomes: OutcomeLog,
 ) -> Result<()> {
-    let mut session = match saved {
-        Some(saved) => journal.as_mut().unwrap().resume(saved),
-        None => Session::default(),
+    let (mut session, mut followup) = match saved {
+        Some(mut saved) => {
+            let followup = std::mem::take(&mut saved.followup);
+            (journal.as_mut().unwrap().resume(saved), followup)
+        }
+        None => Default::default(),
     };
     if let Some(log) = &mut journal {
         log.begin(&(&choice).into(), &first, mode, images.len(), &session)?;
+        choice.endpoint.trace = log.trace();
+    }
+    followup.begin(&mut session, &first, mode, images.len());
+    if options.json {
+        session.jobs.track_failures();
     }
     session.jobs.retain_logs(options.shell_logs);
+    let recorder = sessions::Recorder::new(settings.workspace.root(), journal.as_ref());
+    outcomes.lock().unwrap().turn_id = Some(recorder.turn_id());
     let mut agent = settings.agent(
         Arc::new(choice.endpoint.model(&choice.id)),
         Arc::new(Print {
             json: options.json,
             outcomes: outcomes.clone(),
             progress: Progress {
-                recorder: sessions::Recorder::new(settings.workspace.root(), journal.as_ref()),
+                recorder: recorder.clone(),
                 verbose: options.verbose,
                 thinking,
             },
@@ -204,16 +218,30 @@ pub(super) async fn run(
     }
     let result = tokio::select! {
         result=agent.run_with_images(&mut session,&first,images,mode)=>result,
-        _ = tokio::signal::ctrl_c()=>{outcomes.lock().unwrap().interrupted=true;bail!("cancelled")}
+        _ = tokio::signal::ctrl_c()=>{
+            outcomes.lock().unwrap().interrupted=true;
+            Err(anyhow::anyhow!("cancelled"))
+        }
     };
+    let (unfinished, saved) = recorder.close();
+    if let Err(error) = saved {
+        eprintln!("Session write failed: {error:#}");
+    }
+    outcomes.lock().unwrap().finish(session.completion);
     if options.json {
+        let turn_id = recorder.turn_id();
+        for operation in unfinished {
+            if let Some(row) = outcomes.lock().unwrap().operation(operation, None) {
+                println!("{row}");
+            }
+        }
         for (id, status, report) in session.jobs.outcomes() {
             if status != "completed" {
                 outcomes.lock().unwrap().fail_background(&id);
             }
             println!(
                 "{}",
-                serde_json::json!({"type":"background_result","id":id,"status":status,"report":report})
+                serde_json::json!({"type":"background_result","turn_id":turn_id,"version":1,"id":id,"status":status,"report":report})
             );
         }
     }

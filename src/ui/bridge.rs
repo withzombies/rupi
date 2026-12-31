@@ -1,21 +1,27 @@
 use super::*;
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use tokio::sync::oneshot;
+mod channel;
+pub(super) use channel::{Channel, channel};
 
 pub(super) enum Update {
+    Operation(crate::operations::Operation),
     Changes(String),
     Context(context::HistorySize, u64),
+    PromptUsage(u64),
     Inference(Instant, oneshot::Sender<()>),
     Phase(Phase),
     Lead(LeadInput),
     Swarm(SwarmInput),
     Shell(tools::ShellControl),
     Text(String, bool, Instant),
+    Batch(channel::Batch),
     Preparing(String, usize, usize, Instant),
     Draft(code::Draft),
     Tool(Call),
     Result(ToolResult, Option<String>),
     Start(String),
     WorkerFailed(String),
+    WorkerCancelled(String),
     Done,
     Review,
     Note(String),
@@ -39,7 +45,6 @@ impl Update {
     }
 }
 
-pub(super) type Channel = UnboundedSender<(String, Update)>;
 pub(super) struct Bridge(pub Channel, pub sessions::Recorder);
 impl Bridge {
     fn record<T>(&self, who: &str, result: Result<T>) -> Option<T> {
@@ -61,6 +66,9 @@ impl Bridge {
 }
 #[async_trait::async_trait]
 impl Observer for Bridge {
+    fn inferred(&self, who: &str, reply: &Reply) {
+        self.record(who, self.1.inferred(who, reply));
+    }
     fn phase(&self, who: &str, phase: RunPhase) {
         let display = match phase {
             RunPhase::PlanningAssignments => Some(Phase::Assigning),
@@ -73,6 +81,9 @@ impl Observer for Bridge {
         }
         self.record(who, self.1.phase(who, phase));
     }
+    fn admitted(&self, text: &str) {
+        self.record("lead", self.1.admitted(text));
+    }
     fn lead_input(&self, input: LeadInput) {
         let _ = self.0.send(("lead".into(), Update::Lead(input)));
     }
@@ -84,6 +95,11 @@ impl Observer for Bridge {
         let _ = self.0.send((who.into(), Update::Post(post.clone(), kind)));
     }
     fn event(&self, who: &str, event: Event<'_>) {
+        let (operations, saved) = self.1.operations(who, &event);
+        self.record(who, saved);
+        for op in operations {
+            let _ = self.0.send((op.agent.clone(), Update::Operation(op)));
+        }
         let recap = self.record(who, self.1.observe(who, &event)).flatten();
         let u = match event {
             Event::Shell(control) => Update::Shell(control),
@@ -94,10 +110,12 @@ impl Observer for Bridge {
             Event::Plan(t) => Update::Plan(t.to_vec()),
             Event::Preparing(p) => Update::preparing(short(p.name, 48), p.bytes, p.added),
             Event::Tool(c) => Update::Tool(c.clone()),
+            Event::FinishDecision { .. } => return,
             Event::Result(t) => Update::Result(t.clone(), recap),
             Event::Post(p) => Update::Post(p.clone(), PostKind::Update),
             Event::Start(task) => Update::Start(clean(task)),
             Event::WorkerFailed(reason) => Update::WorkerFailed(clean(reason)),
+            Event::WorkerCancelled(reason) => Update::WorkerCancelled(clean(reason)),
             Event::Done => Update::Done,
             Event::Review => Update::Review,
             Event::Next(s) => Update::Note(format!("Next  {}", clean(s))),

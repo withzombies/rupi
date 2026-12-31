@@ -1,6 +1,34 @@
 use super::*;
 use rupi::{Call, Event, Image, Reply, ShellPhase, Status, ToolResult};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+
+fn payload(log: &Journal) -> Result<String> {
+    Ok(log.database()?.unwrap().query_row(
+        "SELECT group_concat(data) FROM events WHERE session_id=?",
+        [log.id().unwrap()],
+        |r| r.get(0),
+    )?)
+}
+fn legacy(log: &Journal, id: &str) -> Result<File> {
+    std::fs::create_dir_all(&log.dir)?;
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .read(true)
+        .open(log.dir.join(format!("{id}.jsonl")))?;
+    writeln!(
+        file,
+        "{}",
+        serde_json::to_string(&Header {
+            version: 1,
+            workspace: log.workspace.clone(),
+            target: target(),
+            title: "legacy".into()
+        })?
+    )?;
+    Ok(file)
+}
 
 fn store(root: &std::path::Path) -> Journal {
     Journal::new(root.join("logs"), root.to_path_buf())
@@ -47,11 +75,7 @@ fn worker_lifecycle_records_never_become_actions_or_replayed_instructions() -> R
     observer.observe("qa", &Event::Done)?;
     observer.observe("qa", &Event::Start("PRIVATE retry"))?;
     observer.observe("qa", &Event::Done)?;
-    let contents = std::fs::read_to_string(
-        root.path()
-            .join("logs")
-            .join(format!("{}.jsonl", journal.id().unwrap())),
-    )?;
+    let contents = payload(&journal)?;
     assert_eq!(contents.matches("qa · worker started").count(), 2);
     assert_eq!(contents.matches("qa · worker failed").count(), 1);
     assert_eq!(contents.matches("qa · worker finished").count(), 1);
@@ -70,20 +94,16 @@ async fn long_response_activity_is_bounded_content_free_and_never_replayed() -> 
     let mut journal = store(temp.path());
     journal.begin(&target(), "inspect", Mode::Goal, 0, &Session::default())?;
     let observer = journal.recorder();
-    let path = temp
-        .path()
-        .join("logs")
-        .join(format!("{}.jsonl", journal.id().unwrap()));
-    let start_len = path.metadata()?.len();
+    let start_len = payload(&journal)?.len();
     observer.observe("lead", &Event::Thinking("PRIVATE analysis"))?;
-    let first_len = path.metadata()?.len();
+    let first_len = payload(&journal)?.len();
     assert!(first_len > start_len);
     for _ in 0..500 {
         observer.observe("lead", &Event::Delta("PRIVATE partial answer"))?;
     }
     tokio::time::advance(std::time::Duration::from_secs(14)).await;
     observer.observe("lead", &Event::Delta("PRIVATE"))?;
-    assert_eq!(path.metadata()?.len(), first_len);
+    assert_eq!(payload(&journal)?.len(), first_len);
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     observer.observe(
         "lead",
@@ -93,7 +113,7 @@ async fn long_response_activity_is_bounded_content_free_and_never_replayed() -> 
             added: 18,
         }),
     )?;
-    let text = std::fs::read_to_string(&path)?;
+    let text = payload(&journal)?;
     assert_eq!(text.matches("lead · model response activity").count(), 2);
     assert!(!text.contains("PRIVATE"));
     assert!(journal.load("latest")?.turns[0].active);
@@ -104,10 +124,10 @@ async fn long_response_activity_is_bounded_content_free_and_never_replayed() -> 
     assert_eq!(saved.turns[0].details().count(), 1);
     // A late event from a cancelled turn cannot pollute its successor.
     journal.begin(&target(), "second", Mode::Chat, 0, &saved.state)?;
-    let len = path.metadata()?.len();
+    let len = payload(&journal)?.len();
     tokio::time::advance(std::time::Duration::from_secs(15)).await;
     observer.observe("lead", &Event::Delta("stale"))?;
-    assert_eq!(path.metadata()?.len(), len);
+    assert_eq!(payload(&journal)?.len(), len);
     Ok(())
 }
 
@@ -176,9 +196,11 @@ fn unfinished_first_record_cannot_hide_a_resumable_session() -> Result<()> {
     log.finish(&state, "ok", AnswerKind::Reply, vec![])?;
     let id = log.id().unwrap().to_owned();
     log.reset();
-    log.begin(&target(), "partial", Mode::Chat, 0, &state)?;
-    log.interrupt();
-    let file = log.open(log.id().unwrap(), true)?;
+    let mut file = legacy(&log, "0000000000001234")?;
+    writeln!(
+        file,
+        r#"{{"type":"prompt","prompt":"partial","mode":"chat","images":0}}"#
+    )?;
     let len = file.metadata()?.len();
     file.set_len(len - 1)?;
     let entries = log.list()?;
@@ -276,8 +298,8 @@ fn resume_replays_only_complete_exchanges_and_omits_blobs() -> Result<()> {
     });
     log.finish(&state, "done", AnswerKind::Reply, vec![])?;
     let id = log.list()?.remove(0).id;
-    let path = temp.path().join("logs").join(format!("{id}.jsonl"));
-    let bytes = std::fs::read_to_string(&path)?;
+    let path = temp.path().join("logs/sessions.sqlite3");
+    let bytes = payload(&log)?;
     assert!(!bytes.contains("private thoughts") && !bytes.contains("c2VjcmV0"));
     assert_eq!(
         std::fs::metadata(&path)?.permissions().mode() & 0o777,
@@ -345,7 +367,7 @@ fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Re
     writer.finish(&state, "done", AnswerKind::Reply, vec![])?;
     assert!(other.save_queue(None).is_err());
     let id = writer.id().unwrap().to_owned();
-    let mut file = writer.open(&id, true)?;
+    let mut file = legacy(&writer, "0000000000004321")?;
     file.write_all(br#"{"type":"prompt","prompt":"partial"}"#)?;
     assert_eq!(other.prompts()?, [("work".into(), None)]);
     other.resume(other.load(&id)?);
@@ -353,8 +375,8 @@ fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Re
     let saved = writer.load(&id)?;
     assert_eq!(saved.waiting, Some(vec![("later".into(), Mode::Chat)]));
     assert_eq!(saved.turns.len(), 1);
-    assert_eq!(saved.cursor.len, saved.cursor.complete);
-    assert_eq!(saved.cursor.len, file.metadata()?.len());
+    assert_eq!(saved.cursor.revision, 3);
+    assert!(saved.cursor.legacy.is_none());
     Ok(())
 }
 
@@ -374,11 +396,6 @@ fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
     a.begin(&target(), "interrupted", Mode::Chat, 0, &state)?;
     drop(a);
     let id = b.list()?.remove(0).id;
-    let path = temp.path().join("logs").join(format!("{id}.jsonl"));
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)?
-        .write_all(b"{\"type\":")?;
     let saved = b.load("latest")?;
     assert_eq!(saved.turns.len(), 2);
     assert_eq!(saved.turns[1].prompt, "interrupted");
@@ -492,14 +509,12 @@ fn recovery_keeps_test_counts_and_action_time_without_reinterpreting_the_exit_st
 #[test]
 fn legacy_and_explicit_mode_recall_agree_in_workspace_history_and_replay() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut log = store(temp.path());
-    log.begin(&target(), "implicit", Mode::Goal, 0, &Session::default())?;
-    log.interrupt();
-    let file = temp
-        .path()
-        .join("logs")
-        .join(format!("{}.jsonl", log.id().unwrap()));
-    let mut file = OpenOptions::new().append(true).open(file)?;
+    let log = store(temp.path());
+    let mut file = legacy(&log, "0000000000001234")?;
+    writeln!(
+        file,
+        r#"{{"type":"prompt","mode":"goal","images":0,"prompt":"implicit","explicit":false}}"#
+    )?;
     for row in [
         r#"{"type":"prompt","mode":"goal","images":0,"prompt":"legacy"}"#,
         r#"{"type":"prompt","mode":"chat","images":0,"prompt":"/goal literal"}"#,
@@ -581,5 +596,175 @@ fn canceling_a_pending_shell_scan_keeps_the_skipped_action() -> Result<()> {
         actions.len() == 1 && actions[0].contains("Skipped before execution"),
         "{actions:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn sqlite_migrates_only_complete_legacy_records_without_modifying_the_original() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut log = store(temp.path());
+    let id = "0000000000004567";
+    let mut file = legacy(&log, id)?;
+    writeln!(
+        file,
+        r#"{{"type":"prompt","mode":"goal","images":0,"prompt":"legacy"}}"#
+    )?;
+    file.write_all(b"{\"type\":")?;
+    let path = log.dir.join(format!("{id}.jsonl"));
+    let bytes = std::fs::read(&path)?;
+    let state = log.resume(log.load_for_resume(id)?);
+    log.begin(&target(), "second", Mode::Chat, 0, &state)?;
+    log.finish(&state, "done", AnswerKind::Reply, vec![])?;
+    assert_eq!(std::fs::read(&path)?, bytes);
+    assert_eq!(log.list()?.len(), 1);
+    assert_eq!(log.load(id)?.turns.len(), 2);
+    assert_eq!(log.prompts()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn sqlite_parallel_conversations_are_independent_and_preserve_worker_reasoning_on_fork()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut a = store(temp.path());
+    let mut b = store(temp.path());
+    let session = Session::default();
+    a.begin(&target(), "first", Mode::Swarm, 0, &session)?;
+    b.begin(&target(), "second", Mode::Goal, 0, &session)?;
+    a.recorder().inferred(
+        "tester",
+        &Reply {
+            reasoning: "testing plan".into(),
+            reasoning_tokens: Some(14),
+            ..Default::default()
+        },
+    )?;
+    b.finish(&session, "ok", AnswerKind::Reply, vec![])?;
+    assert!(b.load_for_resume(a.id().unwrap()).is_err());
+    a.interrupt();
+    let child = a.fork(temp.path().into(), "fork")?;
+    let saved = child.load(child.id().unwrap())?;
+    assert!(child.reasoning(&saved)?[&1][0].contains("testing plan"));
+    assert!(child.reasoning(&saved)?[&1][0].contains("14 tokens"));
+    assert!(b.reasoning(&b.load(b.id().unwrap())?)?.is_empty());
+    assert_eq!(a.list()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn sqlite_first_writers_can_start_concurrently() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let gate = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        let mut joins = vec![];
+        for _ in 0..6 {
+            joins.push(scope.spawn(|| -> Result<()> {
+                let mut log = store(temp.path());
+                gate.wait();
+                log.begin(&target(), "task", Mode::Chat, 0, &Session::default())?;
+                let trace = log.trace().unwrap();
+                let body = serde_json::json!({
+                    "messages": [{"role":"user","content":"identical".repeat(2048)}]
+                });
+                for _ in 0..8 {
+                    let (_, finish) = trace.begin("lead", "http://localhost", "messages", &body)?;
+                    finish(rupi::http::Exchange {
+                        state: "completed",
+                        status: Some(200),
+                        ..Default::default()
+                    });
+                }
+                log.finish(&Session::default(), "done", AnswerKind::Reply, vec![])?;
+                Ok(())
+            }));
+        }
+        for join in joins {
+            join.join().unwrap()?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })?;
+    assert_eq!(store(temp.path()).list()?.len(), 6);
+    let db = store(temp.path()).database()?.unwrap();
+    let count: usize = db.query_row(
+        "SELECT count(*) FROM requests WHERE state='completed'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 48);
+    Ok(())
+}
+
+#[test]
+fn recorded_requests_intern_repeated_text_and_copy_to_forks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut log = store(root.path());
+    log.begin(&target(), "profile", Mode::Chat, 0, &Session::default())?;
+    let trace = log.trace().unwrap();
+    let body = serde_json::json!({"system":"stable","tools":[{"name":"read"}],"messages":[{"role":"user","content":"x".repeat(40*1024)}]});
+    for _ in 0..100 {
+        let (_, finish) = trace.begin("lead", "http://localhost", "messages", &body)?;
+        finish(rupi::http::Exchange {
+            state: "completed",
+            status: Some(200),
+            bytes: b"{}".to_vec(),
+            ..Default::default()
+        });
+    }
+    log.interrupt();
+    let child = log.fork(root.path().to_owned(), "copy")?;
+    let db = log.database()?.unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM fragments", [], |r| r
+            .get::<_, usize>(0))?,
+        3
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM requests WHERE session_id=?",
+            [child.id().unwrap()],
+            |r| r.get::<_, usize>(0)
+        )?,
+        100
+    );
+    let stored: usize = db.query_row(
+        "SELECT sum(length(data))+(SELECT sum(length(body)) FROM requests) FROM fragments",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(stored < 64 * 1024);
+    let data: String = db.query_row(
+        "SELECT body FROM requests WHERE session_id=? LIMIT 1",
+        [child.id().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(capture::expand(&db, &data)?, body);
+    Ok(())
+}
+
+#[test]
+fn older_sqlite_usage_survives_upgrade_without_guessing_a_request_number() -> Result<()> {
+    for version in [1, 2] {
+        let root = tempfile::tempdir()?;
+        let mut journal = store(root.path());
+        fs::create_dir_all(&journal.dir)?;
+        let db = rusqlite::Connection::open(journal.dir.join("sessions.sqlite3"))?;
+        db.execute_batch(
+            "CREATE TABLE inferences (
+                 id INTEGER PRIMARY KEY, session_id TEXT, turn INTEGER, agent TEXT,
+                 input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, reasoning TEXT
+             );
+             INSERT INTO inferences VALUES(1,'old',1,'lead',5,3,2,'old reasoning');"
+        )?;
+        db.pragma_update(None, "user_version", version)?;
+        drop(db);
+        journal.begin(&target(), "new", Mode::Chat, 0, &Session::default())?;
+        let db = journal.database()?.unwrap();
+        let row: (String, Option<i64>) = db.query_row(
+            "SELECT reasoning,request_seq FROM inferences WHERE session_id='old'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(row, ("old reasoning".into(), None));
+    }
     Ok(())
 }

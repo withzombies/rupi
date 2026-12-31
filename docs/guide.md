@@ -19,7 +19,11 @@ Start a tool-capable inference server separately. File tools start in the projec
 
 Place `AGENTS.md` in the directory where you start Rupi. Use it for project conventions, build commands and checks. At the start of each turn Rupi reads up to 16 KiB of `AGENTS.md` and 2 KiB of `README.md`. The README provides background. The current request and permissions take precedence.
 
-The lead, workers and optional reviewer share that snapshot. Edits take effect next turn. The text goes to the selected model and stays out of saved history unless quoted or read through a tool. By default Rupi skips symlinks and uses only the launch directory.
+The lead, workers and optional reviewer share that snapshot. Edits take effect next turn. The text goes to the selected model and stays out of saved history unless quoted or read through a tool. Rupi skips linked instruction files. When a file tool enters a subdirectory, Rupi looks for nearer `AGENTS.md` files within the project. Each assignment can load up to 16 files and 16 KiB total this way. A change under newly discovered guidance waits for the next model step. The agent needs to request the change again.
+
+Use `/skills` to list local `.agents/skills/NAME/SKILL.md` files. `/skill NAME TASK` includes one text skill for one turn, with a 16 KiB limit. These files cannot grant permissions.
+
+For opt-in symbol navigation, `--lsp-socket PATH` connects the lead's `references` tool to a trusted language server listening on a Unix socket. Each lookup opens a fresh LSP session and sends a project document of up to 1 MiB. Locations use one-based lines and UTF-16 columns. Rupi refuses server edit requests, reports up to 200 project locations and stops after ten seconds.
 
 From a subdirectory use `/scope` to preview applicable instruction files and the Git boundary. `/scope repo` opts into ancestor `AGENTS.md` files from the closest repository root down to the launch directory, and gives the model repository-wide Git status and diff. `/scope local` restores local scope. You can also start with `--repo-scope`. Parent directories do not become writable file-tool roots. Host Bash retains its usual OS access.
 
@@ -59,6 +63,8 @@ Rupi instructs agents to stage or commit only when asked for the current task or
 
 The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
 
+Goal and persistent checklists belong to their objective. A same-mode `continue` or `/objective resume` restores its list, even after a separate chat. Starting another objective, revising it or clearing it retires its old list. A goal with open items gets a chance to verify them and update the list. Goal mode also checks for running background shells, background failures during the goal and failed foreground commands in this turn. A successful retry by the same agent clears a foreground failure. A different successful command leaves it unresolved unless it explicitly identifies the check it replaces. If the last step still claims completion with any of these checks outstanding, Rupi reports a blocker and exits 2 in print mode. Inspect the actual evidence. A command can exit successfully even when its output contains errors.
+
 ### Keep improving a project
 
 Enter `/persistent`, then send a task with **Enter**. Selecting the mode by itself leaves Rupi idle. To start immediately, use `/persistent TASK` or `/persistent-swarm TASK`. From a persistent session, `/swarm TASK` uses both. For a bounded run from the command line, try the following.
@@ -75,6 +81,8 @@ After the original task, Rupi asks the lead to propose and carry out one useful 
 
 Rupi tries up to three directions across stop requests, covering missing tests, user workflows and reliability. A fresh file edit or write by the lead or a worker renews the search. Repeating the same recent write or updating the plan alone does not. If the lead still reports that all useful work is blocked, it must explain the evidence and alternatives. A blocked run can end with open checklist items.
 
+For a stopping condition, use a direct instruction such as `stop after verification`, `stop at 3 PM` or a separate `Limit: 1 full build` clause. The model must quote the condition in `finish_persistent`. Rupi checks the wording to reject negated instructions, quoted examples and unrelated numbers. This check uses a limited set of phrases and cannot independently verify every natural-language condition. For a hard inference cap use `--max-requests`.
+
 There's no minimum runtime. A run can continue overnight while useful work remains or finish much earlier if the project is missing, the remaining work is blocked or a limit is reached. Rupi leaves room for the final report when a step limit is close.
 
 In **persistent swarm**, a worker can take another assignment on the same board. When everyone is idle, the lead plans the next round after a progress report or four solo work steps. If only the lead can proceed, it gives a reason and rechecks after a few steps. [How the swarm stays active](swarms.md#how-persistent-swarms-stay-active)
@@ -85,6 +93,10 @@ When offering choices, a model must mark one **recommended**. Persistent mode re
 
 An explicit `--max-steps` applies per agent, per turn. Plan, goal, swarm, reviewed and persistent modes reserve a final step for reporting. If a later model request fails in persistent mode, Rupi keeps the completed tool history and shows a partial summary with changed paths, the latest Bash result and open tasks when available.
 
+Use `--max-requests N` to cap inference attempts across the lead, workers and reviewer in one turn. Each retry consumes another slot, including after a capacity error, an unsupported request option, context overflow or a manual restart. The budget is checked before starting the next attempt. `--max-idle-steps N` stops a persistent lead after consecutive steps without progress. These controls are optional.
+
+`/objective` shows the last goal or persistent task. `/objective pause` cancels its current turn and leaves completed edits in place. Use `/objective revise TASK` to change the text, `/objective resume` to start another turn in its original mode, or `/objective clear` to forget the objective. Restoring a conversation never starts it automatically. Reattach any images needed for the new turn.
+
 ### Ask for a separate review
 
 The previous review loop is available as `/reviewed TASK` or `--reviewed`. A separate reviewer sees the request, answers, tool calls, results and permissions. Reasoning blocks stay with the lead. Rupi retries an incomplete review once without replaying earlier work.
@@ -94,6 +106,10 @@ If review still fails, the lead's answer is marked **unreviewed**. The CLI print
 If a reviewed turn runs out of room for another action and report, Rupi saves the next recommendation with the answer.
 
 ### Inspect and review changes
+
+Use `/restore` for a list of paths changed through file tools, including changes made before cancellation. Preview with `/restore PATH` and confirm with `/restore --apply PATH`. Restoring a newly created file removes it. Rupi checks that current contents match its last output and reports a conflict otherwise. Each invocation restores one saved change. The live history keeps up to 128 changes and 16 MiB of combined file contents. It excludes shell edits and resets on fork, restart or a new session.
+
+An agent replacing an existing file with `write` needs a complete read of the current version or a user-approved replacement preview. A stale observation requires another read. A targeted `edit` can still replace an exact unique match. File tools serialize changes within a workspace. External editors and shell commands can still race a filesystem operation.
 
 While the lead or a worker streams an `edit` or `write`, watch the latest four lines above the prompt. Retrying or stopping the request clears the draft. When the tool call arrives, the terminal keeps a preview of the proposed code in scrollback. Edits show green `+` additions, red `−` deletions and nearby context. Writes show the numbered file content. Long previews keep the first and last 12 lines. Use **Ctrl-O**, then **1** for a longer excerpt or `/changes` after the turn to see what changed on disk.
 
@@ -110,6 +126,8 @@ Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** 
 Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](swarms.md)
 
 ### Set permissions, even mid-run
+
+`/access` shows the current mode, workspace grants and Bash policy. In Ask mode with `--sandbox`, `/allow-check cargo test` approves that exact foreground command for the lead in this live conversation. The project can change what a build or test command executes. A different command, background launch, worker request or explicit timeout still needs approval. Revoke with `/allow-check clear`. Restarting, forking or changing the sandbox clears this grant.
 
 | Command | Permission |
 | --- | --- |
@@ -164,6 +182,10 @@ You can use `/limits`, `/tokens` and `/effort` while the team works, including a
 
 ### Managing a long conversation
 
+When available, the meter reports the last lead request's provider input count and uses it to scale the next estimate. Switching models clears the calibration. The estimate includes reasoning on routes that send it. Use `/compact auto` to compact locally after a successful turn at 80% of the known input budget. `/compact off` disables automatic compaction and `/compact undo` restores the full transcript.
+
+Each tool batch shares 96 KiB of result text. When a result exceeds its share, Rupi keeps the beginning and end with a `result_page` ID. Retrieve 8 KiB at a time by UTF-8 byte offset or literal search. The last 32 excerpted tool pages stay in memory for this assignment, including under `--no-log`. The original per-tool limits still apply. File reads can continue by line or by the reported `byte_offset`. Up to four independent consecutive lead reads run together while workers are idle. Results remain in call order and no read runs ahead of another kind of tool.
+
 Rupi estimates text input from the main agent’s messages, instructions and tools at roughly four bytes per token. The footer shows usage against the advertised input budget after reserving output in a shared window. At 80% it suggests `/compact`. The estimate excludes image tokens and can differ from the provider’s tokenizer. Use `/context` for details.
 
 `/usage` shows how much of the history comes from tool results, measured as compact JSON. This is a local estimate of context size. The provider's request format and token count can differ. When tool results take up at least half the history and 64 KiB or more, resume suggests `/compact`. You choose whether to run it.
@@ -175,6 +197,8 @@ Between turns, `/compact` replaces the live transcript with local excerpts of re
 ### Web search
 
 Run `rupi --provider superalloy --web` to advertise `web_search` to the lead and workers, including in plan mode. When enabled, Rupi uses an exported `EXA_API_KEY` if present or prompts privately for a key. Queries go to [Exa](https://exa.ai/docs/reference/search) and may incur charges. Shell network policy is independent.
+
+Add `--web-pages` alongside `--web` to verify an excerpt via [Exa Contents](https://exa.ai/docs/reference/get-contents). `web_page` accepts HTTPS URLs from the last 64 search hits. The server response is capped at 1 MiB and the result at 32 KiB. Retrieved content is untrusted and the extra request may incur charges.
 
 The `web` badge means search is available. The model decides when to use it. Rupi encourages comparing open-source implementations and checking official docs or standards to refine designs and tests. It suggests skipping searches for routine local edits unless you ask. To request research explicitly, try `/plan Use web_search to compare how nginx handles idle connections with the HTTP/1.1 specification. Cite the sources and propose regression tests.`
 
@@ -216,6 +240,8 @@ Both use the current host or sandbox setting and Bash deadline. Your commands wo
 Prefix a literal `!` prompt with a space. In a shell draft, Tab completes paths. Only Enter in the interactive editor runs a command. Startup prompts and `-p` treat the prefix as text.
 
 ### Background shells
+
+Use `/background` during a lead command to move that process into `/jobs`. Its elapsed time, deadline and retained log ID stay the same. A successful handoff acknowledges that the job is running. Inspect the job result to verify its exit.
 
 Ask Rupi to “run the tests in the background while you review the diff” or type `/bg cargo test --locked` yourself. You can keep typing while the command runs. The footer shows the running count.
 
@@ -274,16 +300,22 @@ rupi --provider superalloy --swarm --workers 3 --access yolo --sandbox --allow-l
 
 ### Script outcomes
 
-Run `rupi --json -p "Check the project"` for JSON Lines on stdout. Each `tool_result` includes the agent and the result’s ID, tool name, error flag and content. Retained background shells emit `background_result` records at shutdown. The final record has `type` set to `final`, with `status`, `answer`, `error` and `unresolved_tools`.
+Run `rupi --json -p "Check the project"` for JSON Lines on stdout. Records include `version` 1. Match a tool or worker to its SQLite events by `turn_id` and `operation_id`. Provider `call_id` values can repeat. The same worker can start another `assignment_id` in the same turn. Without a journal, turn IDs are local to the process.
+
+- `tool_result` includes the agent, tool, result and error flag. Its `effect` distinguishes `file_changed`, `unchanged` and `backgrounded`. Check the live state after an interruption. An unknown effect can include a completed edit.
+- `worker_result` identifies the assignment, status, error and any earlier failures cleared by an identical successful reassignment. A canceled worker has status `interrupted`.
+- `background_result` reports job status at shutdown. A successful launch can still lead to a failed job. Failed IDs survive eviction of job details.
+
+A valid `finish_goal` or `finish_persistent` call reports a `decision` of `"continue"` or a stop such as `{"stop":"blocked"}`. The `final` record includes `turn_id`, `status`, `completion` (the accepted decision or `null`), `answer`, `error`, `requests`, `file_changes`, `unresolved_tools` and `unresolved_workers`. File changes count effective file-tool operations. Shell edits are outside that count.
 
 | Status | Exit | Meaning |
 | --- | --- | --- |
-| completed | 0 | The run returned an answer without an unresolved tool failure in JSON mode. |
-| failed | 1 | A runtime error occurred, or JSON mode detected unresolved tool failures or unfinished jobs. |
-| blocked | 2 | A goal or persistent lead reported a blocker. This also applies in plain print mode. |
+| completed | 0 | The run returned an answer without outstanding failures in JSON mode. |
+| failed | 1 | A runtime error occurred, or JSON mode detected unresolved tool failures, worker failures or unfinished jobs. |
+| blocked | 2 | A goal, persistent lead or reviewer reported a blocker. This also applies in plain print mode. |
 | interrupted | 130 | Ctrl-C interrupted the running agent. |
 
-Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. Plain print mode retains its answer-based behavior for tool errors.
+Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. If a different command replaces a failed check, the agent can set the Bash argument `supersedes` to the earlier command's exact text. Only a successful foreground result by the same agent clears that failure. Rupi does not infer equivalence from command syntax. A background launch does not count as a successful exit. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. In plain print mode, ordinary chat reports the answer. Goal mode still checks its checklist and shell results.
 
 ### Fork a conversation
 
@@ -305,11 +337,75 @@ Completed turns show the messages you sent during the run, both on resume and in
 
 An interrupted turn shows its previous mode. Resuming keeps your current default mode and permissions. After a Goal with recorded actions, send `/goal continue` to keep the verification and finish requirements for one turn. Plain `continue` uses the current mode. With no actions or corrections, the unfinished request is only in your draft. Submit the full draft and keep or add `/goal` to run it as a Goal.
 
-After Esc or a failed request, Rupi keeps delivered corrections in the conversation. On resume, the latest delivered correction becomes the editable draft, or the original prompt if there were no corrections. A recovered planning draft retains its read-only mode. When actions were logged, the next model request includes the interrupted prompt and a recap of its last 16 recorded changes, commands or errors. Use `--show-session latest` to see the full action list. Resume never replays old tool calls. Check the files before retrying a task with side effects.
+After Esc or a failed request, Rupi keeps delivered corrections in the conversation. On resume, the latest delivered correction becomes the editable draft, or the original prompt if there were no corrections. If an interrupted text follow-up in an existing conversation had no recorded actions, typing `continue` in the same mode includes it once. An unrelated prompt leaves that draft out. Resubmit an interrupted first request in full and reattach omitted images. A recovered planning draft retains its read-only mode. When actions were logged, the next model request includes the interrupted prompt and a recap of its last 16 recorded changes, commands or errors. Use `--show-session latest` to see the full action list. Resume never replays old tool calls. Check the files before retrying a task with side effects.
 
-Logs are local **plaintext** JSONL under `~/.rupi/sessions` or `--session-dir DIR`. They can contain source, tool results and web queries. Image bytes and separate reasoning blocks are omitted. `--no-log` disables reading and writing logs.
+Saved conversations share one **unencrypted SQLite database** at `~/.rupi/sessions/sessions.sqlite3` or `DIR/sessions.sqlite3` with `--session-dir DIR`. Rupi creates the database with owner-only permissions. The directory also holds session lock files and SQLite may maintain write-ahead log and shared memory files. Use the SQLite backup command to copy a live database. `--no-log` disables reading and writing conversation logs.
+
+Saved data can include source, tool results, web queries and **provider-returned reasoning**. Inspect reasoning locally with `rupi --show-session ID --show-reasoning`. For each validated model reply Rupi records the agent, reasoning text and reported input, output and reasoning token counts. Missing counts are SQL `NULL`. Reasoning stays out of ordinary session display, resumed model input and `/search TEXT`, which searches saved prompts, corrections and answers for this workspace. Image bytes are omitted.
+
+The `turns` view exposes prompts and answers. `inferences` holds per-request usage and reasoning. `events` contains ordered recovery records. For example, the following query sums reported reasoning tokens across agents for each conversation.
+
+```sql
+SELECT session_id, sum(reasoning_tokens) AS reported_reasoning_tokens
+FROM inferences GROUP BY session_id
+```
+
+To see worker assignments and calls in order, bind `:id` to the session ID. A `started` record without a terminal record can mean the writer is still running or exited abruptly.
+
+```sql
+SELECT turn, json_extract(data,'$.turn_id') AS turn_id,
+       json_extract(data,'$.operation_id') AS operation_id,
+       json_extract(data,'$.assignment_id') AS assignment_id,
+       json_extract(data,'$.agent') AS agent, json_extract(data,'$.tool') AS tool,
+       json_extract(data,'$.status') AS status, json_extract(data,'$.effect') AS effect
+FROM events WHERE session_id = :id AND kind = 'operation' ORDER BY seq
+```
+
+Old JSONL sessions remain readable. The first append or fork imports complete records into SQLite under the existing ID. Rupi leaves the original file in place. Use one version of Rupi to write a conversation after import.
 
 `-p` and piped prompts run once. The final answer goes to stdout and `-v` sends activity to stderr, including separate progress updates for [slow model requests and commands](evaluation.md#reading-a-slow-run). Add `--log` to save a one-shot run. No interactive questions or approvals are available in print mode.
+
+### Replaying model requests
+
+Use replay to answer a specific question about a run, such as whether a different system prompt would have changed a worker's next tool call. Record the run, inspect the sequence, then select a request by its one-based `seq`. Run these commands in the original workspace. For concurrent experiments, use the ID from `rupi --sessions` in place of `latest` and repeat any `--session-dir` setting.
+
+```sh
+rupi --base-url http://127.0.0.1:8080/v1 --log -p "Inspect the failing test"
+rupi --show-session latest --show-reasoning
+rupi --replay-session latest > trace.jsonl
+rupi --replay-session latest --replay-request 2 > request.json
+```
+
+These inspection commands work offline. Each line of `trace.jsonl` describes one inference attempt in dispatch order, including retries, workers and reviews. The `request` object contains the actual model ID, system prompt, tool schemas, message history, tool results and generation settings sent on that step. It reflects any context reduction and any prior reasoning sent to the model. The `response` string contains the captured JSON or server-sent events. Selecting just one request exports its JSON body.
+
+To test a change, save the **entire replacement system prompt** in `candidate.txt`. This example holds every other input fixed and sends only request 2 to a local inference server.
+
+```sh
+rupi --replay-session latest --replay-request 2 \
+  --replay-system candidate.txt --replay-to http://127.0.0.1:8080/v1 > comparison.json
+```
+
+The comparison includes the request as sent, the original response and a `candidate` object with the new status, elapsed microseconds and response. Omit `--replay-to` to inspect the modified request offline. Omit both `--replay-request` and `--replay-system` to compare an entire recording against the selected server.
+
+**Replay never executes tool calls or changes the saved conversation.** Each request uses its original context, even if the candidate returned a different answer on the previous step. Replay sends requests sequentially. It does not recreate the checkout, scheduling, server state or randomness. Use a separate disposable workspace for a fresh end-to-end trial.
+
+Rupi accepts a numeric loopback HTTP base URL for `--replay-to` and disables proxies and redirects. It uses the recorded Chat Completions or Messages route. It does not store or forward authentication headers. Recordings and exports can still contain private prompts, source code, tool output and reasoning. Treat them as sensitive.
+
+For large runs, query the database first to find a useful request.
+
+```sql
+SELECT r.seq, r.turn, r.agent, r.status, r.state, r.elapsed_us,
+       i.input_tokens, i.output_tokens, i.reasoning_tokens,
+       r.images_omitted, r.truncated
+FROM requests AS r
+LEFT JOIN inferences AS i
+  ON i.session_id = r.session_id AND i.request_seq = r.seq
+WHERE r.session_id = 'YOUR_SESSION_ID' ORDER BY r.seq
+```
+
+Rupi stores repeated messages, system prompts and tool definitions once in `fragments`. The replay command expands these references and decompresses responses. Each attempt starts as `incomplete` and can become `completed`, `failed` or `retry`. The `usage` field links reported token counts to the corresponding attempt, even if workers finish out of order.
+
+Capture retains up to 16 MiB of response data per attempt and flags truncation. Capacity retries may have only a status, and abrupt exits can leave an incomplete row without a response. The offline timeline marks omitted images. Exact export and server replay reject requests that need those images. Older sessions have no request captures for turns recorded before this feature.
 
 ## Embed rupi
 
@@ -325,6 +421,8 @@ cargo run --locked --no-default-features --example research -- 'What needs repli
 ```
 
 Use `sdk::Driver::step` for one inference, `step_with` for a per-call budget or tool request, and `restore` to load a transcript. Inspect calls before dispatching through `ToolSet`. Enable `features = ["coding"]` for [the coding agent](../examples/plan.rs), sandboxed workspace and swarm loop without terminal dependencies.
+
+If you implement `Model::complete`, call `(request.retry)()?` before each additional inference attempt and propagate a refusal. The driver reserves the first attempt. Code that constructs a `Request` directly must now provide `retry`, for example `retry: &|| Ok(())` for unlimited attempts. Observers matching all events should handle `Event::WorkerCancelled` separately from `WorkerFailed` and, with coding enabled, `Event::FinishDecision` before the tool result. Coding sessions use `paused_todos` for an objective's suspended checklist. Use `Session::default()` for a new session.
 
 For research with [Exa](https://exa.ai/docs/reference/search), `search::Exa::search_hits` returns ranked sources with URLs, titles, publication dates and full highlights. The `Search` trait returns a compact model-facing excerpt with space reserved for each source.
 

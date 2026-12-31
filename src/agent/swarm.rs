@@ -105,7 +105,7 @@ impl Progress {
             let command = call.args["command"].as_str()?;
             let status = if result.error {
                 "error"
-            } else if call.is_background_shell() {
+            } else if call.is_background_shell() || result.moved_to_background() {
                 "started in background"
             } else {
                 "succeeded"
@@ -151,7 +151,7 @@ pub(super) fn project_change<'a>(
     call: &'a Call,
     result: &ToolResult,
 ) -> Option<&'a std::path::Path> {
-    if result.error || !matches!(call.name.as_str(), "write" | "edit") {
+    if !result.changed_file() {
         return None;
     }
     call.args["path"].as_str().map(std::path::Path::new)
@@ -187,6 +187,7 @@ fn brief(s: &str) -> String {
 #[derive(Default)]
 pub(super) struct Inbox {
     pending: Mutex<Pending>,
+    cancellations: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     steering: tokio::sync::Notify,
     wake: tokio::sync::Notify,
 }
@@ -262,6 +263,20 @@ impl LeadInput {
 #[derive(Clone)]
 pub struct SwarmInput(Weak<Inbox>);
 impl SwarmInput {
+    /// Interrupt only the currently active assignment with this name. A
+    /// later reuse gets its own sender, never a stale cancellation.
+    pub fn cancel(&self, name: &str) -> Result<()> {
+        let inbox = self.0.upgrade().context("swarm ended")?;
+        let tx = inbox
+            .cancellations
+            .lock()
+            .unwrap()
+            .remove(name)
+            .context("worker is not active")?;
+        tx.send(())
+            .map_err(|_| anyhow::anyhow!("assignment already ended"))
+    }
+
     pub fn post(&self, to: Option<&str>, message: &str) -> Result<()> {
         ensure!(
             !message.trim().is_empty() && message.len() <= 4096,
@@ -358,6 +373,16 @@ impl Board {
             None
         }
     }
+    // Steering and accepting a batch have one ordering point. Neither
+    // the inbox nor the pool guard is held while workers run.
+    pub(super) fn accept_jobs(&self, jobs: Vec<Job>, limit: usize, mode: Mode) -> Result<String> {
+        let pending = self.inbox.pending.lock().unwrap();
+        ensure!(
+            pending.messages.is_empty(),
+            "Skipped delegation due to user steering. Reconsider the pending request."
+        );
+        self.pool.submit(jobs, limit, mode)
+    }
     pub(super) fn has_steering(&self) -> bool {
         !self.inbox.pending.lock().unwrap().messages.is_empty()
     }
@@ -372,6 +397,7 @@ impl Board {
         history: &mut Vec<Message>,
         input: &mut overflow::TurnInput,
         last: bool,
+        observer: &dyn Observer,
     ) {
         let mut receipts: Vec<tokio::sync::oneshot::Sender<()>> = vec![];
         loop {
@@ -396,6 +422,7 @@ impl Board {
             {
                 receipts.push(received);
                 history.extend(context.await.into_iter().map(Message::User));
+                observer.admitted(&message);
                 input.steer(history, message);
             }
         }
@@ -507,6 +534,7 @@ impl Run<'_> {
 
 #[derive(Default)]
 pub(super) struct Pool {
+    checkouts: tokio::sync::Mutex<HashMap<String, Workspace>>,
     state: Mutex<State>,
     launch: tokio::sync::Notify,
     pub owners: Owners,
@@ -517,6 +545,7 @@ struct State {
     jobs: VecDeque<Job>,
     reports: Vec<String>,
     idle: HashMap<String, (Vec<Message>, usize)>,
+    remaining: HashMap<String, usize>,
     first_batch: usize,
     completed: usize,
     files: files::Recent,
@@ -574,6 +603,22 @@ impl Pool {
         }
     }
 
+    pub fn remaining(&self, who: &str, limit: usize) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .remaining
+            .get(who)
+            .copied()
+            .unwrap_or(limit)
+    }
+    pub fn spend(&self, who: &str, remaining: usize) {
+        self.state
+            .lock()
+            .unwrap()
+            .remaining
+            .insert(who.to_owned(), remaining);
+    }
     pub fn is_active(&self, name: &str) -> bool {
         self.state.lock().unwrap().active.contains_key(name)
     }
@@ -623,6 +668,11 @@ impl Pool {
         );
         state.reuse_workers(&mut jobs)?;
         for job in &jobs {
+            ensure!(
+                state.remaining.get(&job.name) != Some(&0),
+                "{} exhausted its step limit for this turn",
+                job.name
+            );
             ensure!(
                 !state.active.contains_key(&job.name),
                 "{} is already active",
@@ -729,6 +779,25 @@ impl Pool {
             }
         }
     }
+    async fn checkout(&self, agent: &Agent, name: &str) -> Result<Agent> {
+        // Serialize Git metadata updates, then let the workers run independently.
+        let mut checkouts = self.checkouts.lock().await;
+        let mut worker = agent.clone();
+        if let Some(ws) = checkouts.get(name) {
+            worker.workspace = ws.clone();
+        } else {
+            let base = agent.workspace.clone();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let branch = format!("rupi-{stamp:x}-{name}");
+            let ws = tokio::task::spawn_blocking(move || base.worktree(&branch)).await??;
+            checkouts.insert(name.into(), ws.clone());
+            worker.workspace = ws;
+        }
+        Ok(worker)
+    }
+
     async fn worker(
         &self,
         agent: &Agent,
@@ -745,6 +814,13 @@ impl Pool {
             .idle
             .remove(&name)
             .unwrap_or_default();
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        board
+            .inbox
+            .cancellations
+            .lock()
+            .unwrap()
+            .insert(name.clone(), cancel);
         agent.observer.event(&name, Event::Start(&job.task));
         // Keep the system prefix stable across peer changes and follow-ups.
         // Model-authored assignments belong in the conversation.
@@ -765,17 +841,43 @@ impl Pool {
             cursor,
             last_check: cursor,
         };
-        let result = agent.turn(run, &mut history).await;
+        let mut location = None;
+        let result = tokio::select! {
+            biased;
+            _ = cancelled => None,
+            result=async {
+                if agent.worker_worktrees {
+                    let isolated=self.checkout(agent,&name).await?;
+                    let path=isolated.workspace.root().display().to_string();
+                    agent.observer.event(&name,Event::Next(&format!("Working in {path}")));
+                    location=Some(path);
+                    isolated.turn(run,&mut history).await
+                } else {
+                    agent.turn(run,&mut history).await
+                }
+            } => Some(result),
+        };
+        board.inbox.cancellations.lock().unwrap().remove(&name);
         let mut report = match result {
-            Ok(text) if mode.is_swarm() => format!("Report: {text}"),
-            Ok(text) => text,
-            Err(e) => {
+            Some(Ok(text)) if mode.is_swarm() => format!("Report: {text}"),
+            Some(Ok(text)) => text,
+            None => {
+                history.clear();
+                let reason = progress.summary("assignment cancelled by user".into());
+                agent.observer.event(&name, Event::WorkerCancelled(&reason));
+                format!("CANCELLED: {reason}")
+            }
+            Some(Err(e)) => {
                 // Don't replay a failed request with an incomplete tool exchange.
                 history.clear();
                 agent.worker_failure(&name, e, &progress)
             }
         };
         progress.annotate(&mut report);
+        if let Some(path) = location {
+            report =
+                format!("[Worker checkout {path} · review and integrate explicitly]\n{report}");
+        }
         let cursor = board.posts.lock().unwrap().len();
         {
             let mut state = self.state.lock().unwrap();
@@ -825,13 +927,20 @@ impl Pool {
 /// Forward only inference events. Approval and input go straight to the
 /// application's observer in Agent::invoke.
 pub(super) struct InferenceEvents<'a> {
-    pub pool: &'a Pool,
-    pub observer: &'a dyn Observer,
+    pub board: &'a Board,
+    pub agent: &'a Agent,
     pub launching: bool,
 }
 impl Observer for InferenceEvents<'_> {
+    fn reserve_request(&self) -> Result<()> {
+        self.agent.observer.reserve_request()?;
+        self.board.reserve_request(self.agent)
+    }
+    fn inferred(&self, who: &str, reply: &Reply) {
+        self.agent.observer.inferred(who, reply);
+    }
     fn phase(&self, who: &str, phase: RunPhase) {
-        self.observer.phase(who, phase);
+        self.agent.observer.phase(who, phase);
     }
 
     fn event(&self, who: &str, event: Event<'_>) {
@@ -841,12 +950,12 @@ impl Observer for InferenceEvents<'_> {
             return;
         }
         if let Event::Preparing(p) = &event
-            && let Some(active) = self.pool.state.lock().unwrap().active.get_mut(who)
+            && let Some(active) = self.board.pool.state.lock().unwrap().active.get_mut(who)
         {
             let name = p.name.chars().take(48).collect::<String>();
             active.preparing = Some(format!("{name} ({} bytes)", p.bytes));
         }
-        self.observer.event(who, event);
+        self.agent.observer.event(who, event);
     }
 }
 

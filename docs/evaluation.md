@@ -63,6 +63,10 @@ Use a project and prompt that go together. This example assumes an existing C++ 
 
 To compare ordinary delegation with a swarm, omit `--swarm` and keep the prompt unchanged. To isolate the cost of reasoning on a supported model, repeat with `--effort none`. Inspect correctness as well as elapsed time. A passing example project doesn't establish compatibility with all of nginx.
 
+To test a prompt revision at a specific decision, [replay the recorded request](guide.md#replaying-model-requests) from the same checkout with `--session-dir "$run/logs"`. This preserves the original observations and tool results. The [prompt evaluation walkthrough](prompt-eval.md) shows how to find one decision and compare prompts on Superalloy. Run the complete task again to measure whether the change improves the final outcome.
+
+For a comparison across CLIs, see the [paired local trials](harness-evaluation.md). They include the fixture checks and cache observations for each run.
+
 ### Test responsiveness under load
 
 A server can pass every HTTP check on cached files and still block its event loop during slow disk or DNS work. Check the starting source before judging a rewrite. The README may describe an older implementation.
@@ -84,4 +88,4 @@ On NemoChonk, start with the discovered profile for implementation. [Mistral's m
 
 A model can consume the output limit or return thousands of reasoning tokens with no answer or tool call. On a normal coding step, rupi discards that response and retries once if the budget permits. The automatic Superalloy NemoChonk profile requests `none` on the retry and returns to the usual setting on the following step. This keeps the same tool permissions and output budget. An incomplete review also gets a direct retry, with its decision budget raised from 2,048 to 4,096 tokens within the configured ceiling. An explicit effort setting, including `/effort default`, overrides automatic effort choices.
 
-Rupi keeps previous reasoning in the active OpenAI-compatible conversation when the server supplies it, in line with [Mistral's multi-turn guidance](https://docs.mistral.ai/inference/conversations/reasoning#multi-turn-conversations). This consumes context. Saved sessions omit separate reasoning blocks, so a resumed run can behave differently.
+Rupi keeps previous reasoning in the active OpenAI-compatible conversation when the server supplies it, in line with [Mistral's multi-turn guidance](https://docs.mistral.ai/inference/conversations/reasoning#multi-turn-conversations). This consumes context. The SQLite database retains provider reasoning and reported token counts separately. Resume omits the saved reasoning from model input, so a resumed run can behave differently.

@@ -105,9 +105,10 @@ async fn streaming_usage_and_thinking_events_are_distinct() {
             Api::OpenAi => sse(vec![
                 json!({"choices":[{"delta":{"reasoning_content":"checking"}}]}),
                 json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}),
-                json!({"choices":[],"usage":{"completion_tokens":23}}),
+                json!({"choices":[],"usage":{"prompt_tokens":177,"completion_tokens":23}}),
             ]),
             Api::Anthropic => sse(vec![
+                json!({"type":"message_start","message":{"usage":{"input_tokens":117,"cache_read_input_tokens":60}}}),
                 json!({"type":"content_block_delta","delta":{"thinking":"checking"}}),
                 json!({"type":"content_block_delta","delta":{"text":"done"}}),
                 json!({"type":"message_delta","usage":{"output_tokens":23}}),
@@ -125,6 +126,7 @@ async fn streaming_usage_and_thinking_events_are_distinct() {
         let reply = driver.step().await.unwrap();
         assert_eq!(reply.text, "done");
         assert_eq!(reply.reasoning, "checking");
+        assert_eq!(reply.input_tokens, Some(177));
         assert_eq!(
             *observer.0.lock().unwrap(),
             ["thinking checking", "text done", "tokens 23"]

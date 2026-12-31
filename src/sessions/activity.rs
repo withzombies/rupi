@@ -77,6 +77,11 @@ impl Progress {
     pub(super) fn observe(&mut self, who: &str, event: &rupi::Event<'_>) -> Result<()> {
         use rupi::Event;
         let worker = match event {
+            Event::Plan(todos) if who == "lead" && !self.closed => {
+                return self.checkpoint(&Record::Plan {
+                    todos: todos.to_vec(),
+                });
+            }
             Event::Shell(control) => {
                 return self.notice(
                     who,
@@ -87,6 +92,10 @@ impl Progress {
             Event::Start(_) => {
                 self.timing.failed.remove(who);
                 "worker started"
+            }
+            Event::WorkerCancelled(_) => {
+                self.timing.failed.insert(who.into());
+                "worker cancelled"
             }
             Event::WorkerFailed(_) => {
                 self.timing.failed.insert(who.into());

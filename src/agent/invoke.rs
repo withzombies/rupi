@@ -12,6 +12,16 @@ impl Agent {
     ) -> Result<String> {
         let a = &call.args;
         match call.name.as_str() {
+            "references" => {
+                files
+                    .references(
+                        self.lsp_socket
+                            .as_deref()
+                            .context("Language server disabled")?,
+                        a,
+                    )
+                    .await
+            }
             "current_time" => Ok(time::OffsetDateTime::now_utc().to_string()),
             "sleep" => self.rest(run, count(a, "duration_ms", 0)?).await,
             "update_plan" => {
@@ -80,6 +90,13 @@ impl Agent {
                     .await
                     .ok_or_else(|| anyhow::anyhow!("user dismissed the question"))
             }
+            "web_page" => {
+                self.search
+                    .as_ref()
+                    .context("Search disabled")?
+                    .page(field(a, "url")?)
+                    .await
+            }
             "web_search" => {
                 let limit = count(a, "limit", 5)?;
                 ensure!((1..=10).contains(&limit), "expected limit between 1 and 10");
@@ -142,6 +159,19 @@ impl Agent {
         if name == "bash" {
             files.prepare_shell_scratch()?;
         }
+        if matches!(name, "read" | "write" | "edit")
+            && let Some(path) = a["path"].as_str()
+        {
+            if files.discover(path) {
+                self.observer
+                    .event(run.who, Event::Next(&files.nested_context()));
+            }
+            if name != "read" && files.needs_review(path) {
+                bail!(
+                    "New nested project instructions discovered. Review them before retrying this change."
+                );
+            }
+        }
         let preview = self.prepare(run, call, files).await?;
         if call.is_background_shell() {
             let (command, timeout) = files.bash_request(a, preview.as_ref())?;
@@ -156,13 +186,41 @@ impl Agent {
         let claim = run.claim(files, call)?;
         let mut launched = false;
         let mut log = None;
-        let result = files
-            .execute_checked(name, a, preview, |control| {
-                launched = true;
-                log = run.board.jobs.capture(&control);
-                self.observer.event(run.who, Event::Shell(control))
-            })
-            .await;
+        let result = if run.lead() && name == "bash" {
+            let (command, seconds) = files.bash_request(a, preview.as_ref())?;
+            let observer = self.observer.clone();
+            match run
+                .board
+                .jobs
+                .foreground(files.clone(), command.into(), seconds, move |c| {
+                    observer.event("lead", Event::Shell(c))
+                })
+                .await?
+            {
+                tools::Foreground::Moved(id) => {
+                    return Ok(format!(
+                        "Moved to background shell {id}. Still running. Use shell_status to verify its exit."
+                    ));
+                }
+                tools::Foreground::Finished {
+                    result,
+                    log: id,
+                    launched: ran,
+                } => {
+                    launched = ran;
+                    log = id;
+                    result
+                }
+            }
+        } else {
+            files
+                .execute_checked(name, a, preview, |control| {
+                    launched = true;
+                    log = run.board.jobs.capture(&control);
+                    self.observer.event(run.who, Event::Shell(control))
+                })
+                .await
+        };
         if let Some(progress) = &mut run.progress
             && let Err(error) = &result
             && let Some(stop) = error.downcast_ref::<tools::ShellInterrupted>()
@@ -181,8 +239,9 @@ impl Agent {
         } else {
             result
         };
-        claim.finish(run, result.is_ok());
-        if result.is_ok() && run.mode.is_swarm() && !run.lead() {
+        let changed = result.as_deref().is_ok_and(|text| text != tools::UNCHANGED);
+        claim.finish(run, changed);
+        if changed && run.mode.is_swarm() && !run.lead() {
             run.board.pool.remember_file(run.who, files, call);
         }
         result
@@ -230,6 +289,19 @@ impl Agent {
             let preview = match access {
                 Access::All => None,
                 Access::Write if call.name != "bash" => None,
+                Access::Ask
+                    if call.name == "bash"
+                        && run.lead()
+                        && files.shell_sandbox()
+                        && !call.is_background_shell()
+                        && call.args.get("timeout").is_none()
+                        && self
+                            .approved_check
+                            .as_deref()
+                            .is_some_and(|cmd| Some(cmd) == call.args["command"].as_str()) =>
+                {
+                    Some(files.preview(&call.name, &call.args)?)
+                }
                 Access::Ask => {
                     let preview = files.preview(&call.name, &call.args)?;
                     self.observer.phase(run.who, RunPhase::WaitingForApproval);
@@ -259,5 +331,75 @@ impl Agent {
                 return Ok(preview);
             }
         }
+    }
+}
+
+// Only the lead with no live workers can skip claim and affinity handling.
+// Never look past another tool, an unresolvable path or a repeated target.
+fn read_group(calls: &[Call], resolve: impl Fn(&str) -> Result<PathBuf>) -> usize {
+    let mut seen = HashSet::new();
+    for call in calls.iter().take(4) {
+        if call.name != "read" {
+            break;
+        }
+        let Some(path) = call.args["path"].as_str().and_then(|s| resolve(s).ok()) else {
+            break;
+        };
+        if !seen.insert(path) {
+            break;
+        }
+    }
+    seen.len()
+}
+
+pub(super) async fn reads(
+    files: &mut Workspace,
+    calls: &[Call],
+    observer: &dyn Observer,
+) -> std::collections::VecDeque<Result<String>> {
+    let width = read_group(calls, |p| files.resolve(p));
+    if width < 2 {
+        return Default::default();
+    }
+    let group = &calls[..width];
+    for call in group {
+        if let Some(path) = call.args["path"].as_str()
+            && files.discover(path)
+        {
+            observer.event("lead", Event::Next(&files.nested_context()));
+        }
+    }
+    let mut snapshot = files.clone();
+    snapshot.observations = files
+        .observations
+        .as_ref()
+        .map(tools::Observations::pending);
+    let results =
+        futures_util::future::join_all(group.iter().map(|c| snapshot.execute("read", &c.args)))
+            .await;
+    if let (Some(seen), Some(pending)) = (&files.observations, snapshot.observations) {
+        seen.publish(pending);
+    }
+    results.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    #[test]
+    fn read_group_respects_barriers_aliases_and_concurrency_bound() {
+        let paths = ["a", "b", "c", "d", "e", "a"];
+        let mut calls = paths.map(|p| Call {
+            id: p.into(),
+            name: "read".into(),
+            args: json!({"path":p}),
+        });
+        let width = |calls: &[Call]| read_group(calls, |p| Ok(PathBuf::from(p)));
+        assert_eq!(width(&calls), 4);
+        calls[2].name = "bash".into();
+        assert_eq!(width(&calls), 2);
+        assert_eq!(width(&calls[2..]), 0);
+        assert_eq!(read_group(&calls, |_| Ok("alias".into())), 1);
     }
 }

@@ -15,6 +15,7 @@ use std::{
 mod activity;
 mod attachments;
 mod changes;
+mod operations;
 mod outcomes;
 mod print;
 use outcomes::Outcomes;
@@ -50,6 +51,21 @@ struct Cli {
     /// Print a saved conversation without contacting a server
     #[arg(long, value_name="ID", conflicts_with_all=["models","resume","latest","print","prompt"])]
     show_session: Option<String>,
+    /// Include locally saved model reasoning when inspecting a conversation
+    #[arg(long, requires = "show_session")]
+    show_reasoning: bool,
+    /// Export recorded inference exchanges as JSON Lines, without executing tools
+    #[arg(long,value_name="ID",conflicts_with_all=["sessions","models","show_session","resume","latest","print","prompt","no_log","sandbox_check"])]
+    replay_session: Option<String>,
+    /// Select one recorded request by number. Without --replay-to, emit its JSON body
+    #[arg(long,requires="replay_session",value_parser=clap::value_parser!(u64).range(1..))]
+    replay_request: Option<u64>,
+    /// Send frozen request contexts to an explicit loopback model server for comparison
+    #[arg(long, requires = "replay_session", value_name = "URL")]
+    replay_to: Option<String>,
+    /// Replace the selected request's system prompt with the contents of FILE
+    #[arg(long, requires = "replay_request", value_name = "FILE")]
+    replay_system: Option<PathBuf>,
     /// Save a one-shot conversation too
     #[arg(long)]
     log: bool,
@@ -142,12 +158,27 @@ struct Cli {
     /// Enable Exa search. Prefer EXA_API_KEY or the private prompt
     #[arg(long, value_name="EXA_KEY",num_args=0..=1)]
     web: Option<Option<String>>,
+    /// Allow Exa contents retrieval for recent HTTPS search results
+    #[arg(long, requires = "web")]
+    web_pages: bool,
+    /// Enable lead references using a trusted local LSP server's Unix socket
+    #[arg(long)]
+    lsp_socket: Option<PathBuf>,
+    /// Give each worker a separate Git worktree from HEAD for manual integration
+    #[arg(long)]
+    worker_worktrees: bool,
     /// Maximum concurrently active workers
     #[arg(long, default_value_t = 8)]
     workers: usize,
     /// Steps per agent (default 48, unlimited for persistent leads)
     #[arg(long)]
     max_steps: Option<usize>,
+    /// Limit inference attempts per turn, including workers, reviewers, retries and restarts
+    #[arg(long)]
+    max_requests: Option<usize>,
+    /// Stop a persistent lead after N steps with no new evidence
+    #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+    max_idle_steps: Option<u32>,
     /// Override maximum output tokens per request
     #[arg(long)]
     max_tokens: Option<u32>,
@@ -296,10 +327,14 @@ struct Startup {
 
 #[derive(Clone)]
 struct Settings {
+    lsp_socket: Option<PathBuf>,
+    worker_worktrees: bool,
     workspace: Workspace,
     access: Access,
     workers: usize,
     max_steps: usize,
+    max_requests: Option<usize>,
+    max_idle_steps: Option<u32>,
     search: Option<Arc<dyn search::Search>>,
 }
 impl Settings {
@@ -308,7 +343,11 @@ impl Settings {
         agent.access = self.access;
         agent.observer = observer;
         agent.workers = self.workers;
+        agent.worker_worktrees = self.worker_worktrees;
         agent.max_steps = self.max_steps;
+        agent.max_requests = self.max_requests;
+        agent.max_idle_steps = self.max_idle_steps;
+        agent.lsp_socket = self.lsp_socket.clone();
         agent.search = self.search.clone();
         agent
     }
@@ -324,7 +363,19 @@ async fn main() -> std::process::ExitCode {
     if json {
         println!(
             "{}",
-            serde_json::json!({"type":"final","status":status,"answer":log.answer,"error":result.err().map(|e|format!("{e:#}")),"unresolved_tools":log.unresolved()})
+            serde_json::json!({
+                "version": 1,
+                "type": "final",
+                "turn_id": log.turn_id,
+                "status": status,
+                "completion": log.completion,
+                "answer": log.answer,
+                "error": result.err().map(|e| format!("{e:#}")),
+                "requests": log.requests,
+                "file_changes": log.changes,
+                "unresolved_tools": log.unresolved(),
+                "unresolved_workers": log.unresolved_workers(),
+            })
         );
     } else if let Err(e) = result {
         eprintln!("Error: {e:#}");
@@ -335,6 +386,10 @@ async fn run(mut cli: Cli, outcomes: OutcomeLog) -> Result<()> {
     ensure!(
         cli.max_steps != Some(0) && cli.workers > 0,
         "worker and step limits must be positive"
+    );
+    ensure!(
+        cli.max_requests != Some(0),
+        "request limit must be positive"
     );
     if cli.sandbox_check {
         let ws = cli.workspace()?;
@@ -384,6 +439,7 @@ fi"#;
             || cli.session_dir.is_some()
             || resume.is_some()
             || cli.sessions
+            || cli.replay_session.is_some()
             || cli.show_session.is_some())
     {
         let dir = cli
@@ -398,6 +454,18 @@ fi"#;
     } else {
         None
     };
+    if let Some(id) = &cli.replay_session {
+        return journal
+            .as_ref()
+            .context("Session logging disabled")?
+            .playback(
+                id,
+                cli.replay_request,
+                cli.replay_to.as_deref(),
+                cli.replay_system.as_deref(),
+            )
+            .await;
+    }
     if cli.sessions {
         let entries = journal.as_ref().unwrap().list()?;
         if entries.is_empty() {
@@ -419,12 +487,22 @@ fi"#;
             .as_ref()
             .context("session logs disabled")?
             .load(id)?;
-        for t in saved.turns {
+        let reasoning = if cli.show_reasoning {
+            journal.as_ref().unwrap().reasoning(&saved)?
+        } else {
+            Default::default()
+        };
+        for (index, t) in saved.turns.into_iter().enumerate() {
             for message in t.prompts() {
                 println!("› {}", clean(message));
             }
             if t.images > 0 {
                 println!("[{} image(s) omitted]", t.images);
+            }
+            if let Some(items) = reasoning.get(&(index + 1)) {
+                for item in items {
+                    println!("{}", clean(item));
+                }
             }
             if t.answer.is_none() || cli.verbose {
                 for action in t.details() {
@@ -474,7 +552,10 @@ fi"#;
             !key.chars().any(char::is_whitespace),
             "expected one Exa key after --web · use --web -- PROMPT or --web -p PROMPT"
         );
-        Some(Arc::new(search::Exa::new(key, "https://api.exa.ai")?) as Arc<dyn search::Search>)
+        Some(
+            Arc::new(search::Exa::new(key, "https://api.exa.ai")?.with_pages(cli.web_pages))
+                as Arc<dyn search::Search>,
+        )
     } else {
         None
     };
@@ -535,10 +616,14 @@ fi"#;
         );
     }
     let settings = Settings {
+        lsp_socket: cli.lsp_socket.take(),
+        worker_worktrees: cli.worker_worktrees,
         workspace: cli.workspace()?,
         access,
         workers: cli.workers,
         max_steps: cli.max_steps.unwrap_or(usize::MAX),
+        max_requests: cli.max_requests,
+        max_idle_steps: cli.max_idle_steps,
         search,
     };
     let startup = Startup {

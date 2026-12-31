@@ -320,7 +320,7 @@ async fn live_bash_controls_target_one_worker_and_keep_the_others_running() {
     let mut ui = testing::ui();
     let tmp = tempfile::tempdir().unwrap();
     ui.settings.workspace = Workspace::new(tmp.path()).unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = bridge::channel();
     let mut agent = Agent::new(Arc::new(TwoBuilds), ui.settings.workspace.clone());
     agent.access = Access::All;
     agent.observer = Arc::new(Bridge(tx, sessions::Recorder::new(tmp.path(), None)));

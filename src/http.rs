@@ -2,6 +2,7 @@
 mod preview;
 pub use preview::{FileField, FilePreview};
 mod retry;
+mod trace;
 use crate::*;
 use anyhow::{Context, Result, bail, ensure};
 use eventsource_stream::Eventsource;
@@ -11,6 +12,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
+pub use trace::{Exchange, Finish, MAX_CAPTURE_BYTES, Trace};
+
+/// Protocol version used for both live and replayed Messages requests.
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// No redirects. A client restricted to plain HTTP needs no system trust
 /// store. In particular a local inference server works on a minimal Linux
@@ -66,6 +71,7 @@ impl Effort {
 }
 #[derive(Clone)]
 pub struct Endpoint {
+    pub trace: Option<Arc<dyn Trace>>,
     client: Client,
     api: Api,
     base: String,
@@ -160,6 +166,9 @@ impl Endpoint {
     pub fn reasoning_effort(&self) -> Option<Effort> {
         self.effort.or(self.profile_effort)
     }
+    pub fn api(&self) -> Api {
+        self.api
+    }
     pub fn set_api(&mut self, api: Api) {
         self.api = api
     }
@@ -193,12 +202,13 @@ impl Endpoint {
             effort: None,
             profile_effort: None,
             stream: true,
+            trace: None,
             capacity: None,
         })
     }
     fn auth(&self, mut b: RequestBuilder) -> RequestBuilder {
         if self.api == Api::Anthropic {
-            b = b.header("anthropic-version", "2023-06-01")
+            b = b.header("anthropic-version", ANTHROPIC_VERSION)
         }
         match (&self.key, self.api) {
             (Some(k), Api::OpenAi) => b.bearer_auth(k),
@@ -389,18 +399,40 @@ pub struct HttpModel {
 impl HttpModel {
     /// Retry only explicit capacity failures, never a broken connection
     /// after generation started. A long Retry-After goes back to the caller.
-    async fn send(&self, path: &str, body: &Value) -> Result<Response> {
+    async fn send(
+        &self,
+        request: &Request<'_>,
+        path: &str,
+        body: &Value,
+    ) -> Result<(Response, trace::Attempt)> {
         let ep = &self.endpoint;
+        let who = request.agent;
         for attempt in 0..=2 {
+            if attempt > 0 {
+                (request.retry)()?;
+            }
             let request = ep.client.post(format!("{}/{path}", ep.base)).json(body);
-            let res = ep.auth(request).send().await?;
+            let mut trace = trace::Attempt::new(ep, who, path, body);
+            let res = ep
+                .auth(request)
+                .send()
+                .await
+                .inspect_err(|_| trace.exchange.state = "failed")?;
+            trace.exchange.status = Some(res.status().as_u16());
+            trace.exchange.stream = res
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.starts_with("text/event-stream"));
             let Some(delay) = retry::delay(
                 res.status().as_u16(),
                 attempt,
                 res.headers().get(reqwest::header::RETRY_AFTER),
             ) else {
-                return Ok(res);
+                return Ok((res, trace));
             };
+            trace.exchange.state = "retry";
+            drop(trace);
             drop(res);
             tokio::time::sleep(delay).await;
         }
@@ -598,6 +630,39 @@ impl Output {
         if !v["error"].is_null() {
             bail!("provider: {}", v["error"])
         }
+        let usage = &v["usage"];
+        if let Some(n) = usage["completion_tokens_details"]["reasoning_tokens"]
+            .as_u64()
+            .or_else(|| usage["output_tokens_details"]["reasoning_tokens"].as_u64())
+            .or_else(|| usage["reasoning_tokens"].as_u64())
+        {
+            self.reply.reasoning_tokens = Some(n);
+        }
+        let input = match api {
+            Api::OpenAi => usage["prompt_tokens"].as_u64(),
+            Api::Anthropic => {
+                let usage = if v["type"] == "message_start" {
+                    &v["message"]["usage"]
+                } else {
+                    usage
+                };
+                usage["input_tokens"].as_u64().map(|n| {
+                    n.saturating_add(
+                        usage["cache_read_input_tokens"]
+                            .as_u64()
+                            .unwrap_or_default(),
+                    )
+                    .saturating_add(
+                        usage["cache_creation_input_tokens"]
+                            .as_u64()
+                            .unwrap_or_default(),
+                    )
+                })
+            }
+        };
+        if input.is_some() {
+            self.reply.input_tokens = input;
+        }
         if let Some(n) = v["usage"]["completion_tokens"]
             .as_u64()
             .or_else(|| v["usage"]["output_tokens"].as_u64())
@@ -609,6 +674,16 @@ impl Output {
                 let choice = &v["choices"][0];
                 let m = choice.get("message").unwrap_or(&choice["delta"]);
 
+                // A transport sentinel can follow an unsuccessful generation.
+                // Never expose its accumulated calls to the dispatcher.
+                if let Some(reason @ ("error_finish" | "error")) = choice["finish_reason"].as_str()
+                {
+                    let message = m["content"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&self.reply.text);
+                    bail!("provider {reason}: {message}");
+                }
                 let thought = m["reasoning_content"]
                     .as_str()
                     .or_else(|| m["reasoning"].as_str())
@@ -764,7 +839,7 @@ impl Model for HttpModel {
             None => None,
         };
         let mut body = self.body(&r, max_tokens);
-        let mut response = self.send(path, &body).await?;
+        let (mut response, mut trace) = self.send(&r, path, &body).await?;
         // Downgrade each optional hint at most once, and only on an explicit
         // pre-generation rejection. Never change a user's effort setting.
         while matches!(response.status().as_u16(), 400 | 422)
@@ -772,24 +847,59 @@ impl Model for HttpModel {
         {
             let status = response.status();
             let msg = response.text().await?;
+            trace.chunk(msg.as_bytes());
+            trace.exchange.state = "failed";
             if !retry::downgrade(&mut body, ep.effort.is_none(), &msg) {
                 return Err(rejection(status, &msg));
             }
-            response = self.send(path, &body).await?;
+            trace.exchange.state = "retry";
+            drop(trace);
+            (r.retry)()?;
+            (response, trace) = self.send(&r, path, &body).await?;
         }
-        let res = checked(response).await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let message = response.text().await?;
+            trace.chunk(message.as_bytes());
+            trace.exchange.state = "failed";
+            return Err(rejection(status, &message));
+        }
+        let mut result = self.decode(response, &mut trace, max_tokens, &r).await;
+        if let Ok(reply) = &mut result {
+            reply.request_seq = trace.seq();
+        }
+        trace.exchange.state = if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        result
+    }
+}
+
+impl HttpModel {
+    async fn decode(
+        &self,
+        res: Response,
+        trace: &mut trace::Attempt,
+        max_tokens: u32,
+        r: &Request<'_>,
+    ) -> Result<Reply> {
+        let ep = &self.endpoint;
         let mut output = Output {
             max_tokens,
             preview: self.preview.clone(),
             ..Default::default()
         };
-        if res
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.starts_with("text/event-stream"))
-        {
-            let mut stream = res.bytes_stream().eventsource();
+        if trace.exchange.stream {
+            let mut stream = res
+                .bytes_stream()
+                .inspect(|chunk| {
+                    if let Ok(data) = chunk {
+                        trace.chunk(data)
+                    }
+                })
+                .eventsource();
             while let Some(event) = stream.next().await {
                 let data = event?.data;
                 if data.trim() == "[DONE]" {
@@ -799,14 +909,16 @@ impl Model for HttpModel {
                 if data.trim().is_empty() {
                     continue;
                 }
-                output.push(ep.api, &serde_json::from_str(&data)?, &r)?;
+                output.push(ep.api, &serde_json::from_str(&data)?, r)?;
                 if ep.api == Api::Anthropic && output.finished {
                     break;
                 }
             }
             ensure!(output.finished, "incomplete provider stream")
         } else {
-            output.push(ep.api, &res.json().await?, &r)?
+            let data = res.bytes().await?;
+            trace.chunk(&data);
+            output.push(ep.api, &serde_json::from_slice(&data)?, r)?
         }
         output.finish(r.messages.len())
     }

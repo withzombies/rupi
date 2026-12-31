@@ -9,9 +9,17 @@ use std::{
     sync::atomic::AtomicU64,
 };
 mod edit;
+mod files;
+mod history;
+mod references;
+mod skills;
 use edit::{replace, write_result};
+pub use files::Observations;
+pub(crate) use files::UNCHANGED;
+pub use history::FileHistory;
 mod git;
 mod jobs;
+pub(crate) use jobs::Foreground;
 pub use jobs::{JobSnapshot, ShellJobs};
 mod shell;
 pub use shell::ShellControl;
@@ -23,13 +31,13 @@ pub fn definitions(writable: bool) -> Vec<Tool> {
 }
 pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec<Tool> {
     let string = json!({"type":"string"});
-    let number = json!({"type":"number"});
+    let number = json!({"type":"integer","minimum":0});
     let boolean = json!({"type":"boolean"});
     let path = json!({"type":"string","description":"Path relative to the workspace or absolute inside it"});
     let mut tools = vec![Tool::new(
         "read",
-        "Read a text file. Include path on every call, even when only offset changes. Lines start at 1. Defaults to 2000 lines, up to 50 KiB.",
-        json!({"path":path,"offset":number,"limit":number}),
+        "Read a text file. Include path on every call, even when only offset changes. Lines start at 1. Defaults to 2000 lines, up to 50 KiB. Use byte_offset alone for byte paging (starts at 0).",
+        json!({"path":path,"offset":{"type":"integer","minimum":1},"limit":number,"byte_offset":number}),
         &["path"],
     )];
     if writable {
@@ -50,8 +58,10 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
                 Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. \
                 Verify counts of tests discovered and how many actually ran. Report only configurations and dependency paths exercised. Check the full log for warnings before claiming a clean build. \
                 Commit style rules alone grant no permission. If authorized, commit only requested hunks. Preserve earlier staged changes even in the same file. Verify and report commit scope."),
-            json!({"command":string,"timeout":{
-                "type":"number", "minimum":0, "maximum":max,
+            json!({"command":string,
+                "supersedes":{"type":"string","description":"If this foreground check replaces a different failed check, give that earlier command verbatim. Use only for equivalent verification."},
+                "timeout":{
+                "type":"integer", "minimum":0, "maximum":max,
                 "description":"Optional wall-clock limit in seconds. Omit or use zero for the workspace default."
             }}),
             &["command"],
@@ -67,7 +77,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         ));
         tools.push(Tool::new(
             "write",
-            "Create or overwrite a file in the active project, creating parent directories. Use project-relative paths. Add regression tests to the project's test suite.",
+            "Create a file in the active project or replace one after reading it completely. Prefer edit for targeted changes. Creates parent directories. Use project-relative paths. Add regression tests to the project's test suite.",
             json!({"path":path,"content":string}),
             &["path", "content"],
         ));
@@ -184,6 +194,11 @@ pub struct Workspace {
     scratch: Option<Arc<tempfile::TempDir>>,
     timeout: Arc<AtomicU64>,
     mutations: Arc<std::sync::Mutex<()>>,
+    pub(crate) observations: Option<Observations>,
+    pub(crate) history: Option<FileHistory>,
+    skill: Option<(String, String)>,
+    nested: BTreeMap<PathBuf, String>,
+    unseen: Vec<PathBuf>,
 }
 impl Workspace {
     pub fn new(root: impl AsRef<Path>) -> Result<Self> {
@@ -201,6 +216,11 @@ impl Workspace {
             scratch: None,
             timeout: Default::default(),
             mutations: Default::default(),
+            observations: None,
+            history: None,
+            skill: None,
+            nested: Default::default(),
+            unseen: vec![],
         };
         ws.grant(root)?;
         Ok(ws)
@@ -400,6 +420,10 @@ impl Workspace {
     pub fn project_context(&self) -> (String, String) {
         let mut sections = vec![];
         let mut inventory = vec![];
+        if Self::git_metadata(self.root()).is_some_and(|p| p != self.root().join(".git")) {
+            sections.push("Isolated worktree created from HEAD only. Inherited paths and file contents may refer to the parent checkout. Use this workspace and reread files before editing.".into());
+            inventory.push("Isolated worktree · check inherited paths".into());
+        }
         if let Some(repo) = &self.repo_scope {
             let parents = self
                 .root()
@@ -425,6 +449,10 @@ impl Workspace {
             ("README.md", "background reference only", 2048),
         ] {
             self.include_document(name, label, excerpt, &mut sections, &mut inventory);
+        }
+        if let Some((path, text)) = &self.skill {
+            sections.push(format!("{path} (selected project skill)\n{text}"));
+            inventory.push(format!("{path} · selected skill · {} bytes", text.len()));
         }
         (sections.join("\n\n"), inventory.join("\n"))
     }
@@ -481,6 +509,62 @@ impl Workspace {
             sections.push(format!("{name} ({label})\n{content}"));
         }
         inventory.push(info);
+    }
+    pub(crate) fn instructions_sent(&mut self) {
+        self.unseen.clear();
+    }
+
+    pub(crate) fn needs_review(&self, name: &str) -> bool {
+        !self.unseen.is_empty()
+            && self
+                .resolve(name)
+                .is_ok_and(|path| self.unseen.iter().any(|dir| path.starts_with(dir)))
+    }
+
+    pub(crate) fn nested_context(&self) -> String {
+        self.nested
+            .iter()
+            .map(|(path, text)| {
+                format!(
+                    "\nNested instructions for {} ({} bytes)\n{text}",
+                    path.display(),
+                    text.len()
+                )
+            })
+            .collect()
+    }
+
+    /// Only descend inside the original project. Directory grants do not
+    /// grant authority to add instructions. Load each scope once per assignment.
+    pub(crate) fn discover(&mut self, name: &str) -> bool {
+        let Ok(path) = self.resolve(name) else {
+            return false;
+        };
+        let Ok(rel) = path.strip_prefix(self.root()) else {
+            return false;
+        };
+        let Some(parent) = rel.parent() else {
+            return false;
+        };
+        let mut changed = false;
+        let mut budget = 16384usize.saturating_sub(self.nested.values().map(String::len).sum());
+        for dir in parent.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            if budget == 0 || self.nested.len() >= 16 {
+                break;
+            }
+            let file = dir.join("AGENTS.md");
+            if !self.nested.contains_key(&file)
+                && let Some(file_name) = file.to_str()
+                && let Some((text, _)) = self.project_document(file_name, budget)
+                && !text.trim().is_empty()
+            {
+                budget -= text.len();
+                self.unseen.push(self.root().join(dir));
+                self.nested.insert(file, text);
+                changed = true;
+            }
+        }
+        changed
     }
     fn project_document(&self, name: &str, limit: usize) -> Option<(String, usize)> {
         let dir = &self.dirs[0];
@@ -671,8 +755,21 @@ impl Workspace {
                 .run(self, command, started)
                 .await;
         }
-        let (w, n, a) = (self.clone(), name.to_owned(), args.clone());
-        tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await?
+        let (mut w, n, a) = (self.clone(), name.to_owned(), args.clone());
+        let pending = if name == "read" {
+            self.observations.as_ref().map(Observations::pending)
+        } else {
+            None
+        };
+        if pending.is_some() {
+            w.observations = pending.clone();
+        }
+        let result =
+            tokio::task::spawn_blocking(move || w.file_tool(&n, &a, preview).map(clip)).await??;
+        if let (Some(seen), Some(observed)) = (&self.observations, pending) {
+            seen.publish(observed);
+        }
+        Ok(result)
     }
     fn file_tool(&self, name: &str, a: &Value, preview: Option<Preview>) -> Result<String> {
         if matches!(name, "git_status" | "git_diff") {
@@ -691,6 +788,7 @@ impl Workspace {
         if matches!(name, "write" | "edit") {
             self.require_writable(&path)?;
         }
+        let approved = preview.is_some();
         if let Some(checked) = preview {
             ensure!(
                 self.preview(name, a)? == checked,
@@ -706,50 +804,17 @@ impl Workspace {
                 let (dir, rel) = self.locate(&path)?;
                 read_text(dir, &rel)?
             };
-            let start = count(a, "offset", 1)?;
-            ensure!(start > 0, "offset starts at 1");
-            let limit = count(a, "limit", 2000)?;
-
-            let lines = text.lines().skip(start - 1);
-            let mut out = String::new();
-            for (i, line) in lines.enumerate() {
-                if i >= limit || out.len() >= MAX {
-                    out.push_str(&format!("\n[continue with offset={}]", start + i));
-                    break;
-                }
-                if i > 0 {
-                    out.push('\n')
-                }
-                out.push_str(line);
+            let (page, full) = files::page(&text, a)?;
+            if let Some(seen) = &self.observations {
+                seen.remember(path, &text, full);
             }
-            return Ok(out);
+            return Ok(page);
+        }
+        if matches!(name, "write" | "edit") {
+            return self.mutate(&path, name, a, approved, None);
         }
         let (dir, path) = self.locate(&path)?;
         match name {
-            "write" | "edit" => {
-                ensure!(path.file_name().is_some(), "expected file");
-                let (content, changes) = if name == "write" {
-                    (field(a, "content")?.to_owned(), vec![])
-                } else {
-                    replace(&read_text(dir, &path)?, a)?
-                };
-                let parent = path.parent().context("missing parent")?;
-                let parent = if parent.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    parent
-                };
-                dir.create_dir_all(parent)?;
-                let target = dir.open_dir(parent)?;
-                let mut temp = cap_tempfile::TempFile::new(&target)?;
-                if let Ok(m) = dir.metadata(&path) {
-                    ensure!(m.is_file(), "expected regular file");
-                    temp.as_file().set_permissions(m.permissions())?
-                }
-                temp.as_file_mut().write_all(content.as_bytes())?;
-                temp.replace(path.file_name().context("expected file")?)?;
-                Ok(write_result(&content, changes))
-            }
             "ls" => {
                 let mut entries = dir
                     .read_dir(path)?
@@ -920,6 +985,12 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
             output.push_str(&format!("{}\n", rel.display()));
             left -= 1
         }
+    }
+    if left == 0 || output.len() >= MAX {
+        let marker = "[result limit reached, narrow the search or raise limit]";
+        output.truncate(output.floor_char_boundary((MAX - marker.len() - 1).min(output.len())));
+        output.push('\n');
+        output.push_str(marker);
     }
     Ok(output.trim_end_matches('\n').into())
 }

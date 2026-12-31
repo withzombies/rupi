@@ -11,12 +11,18 @@ pub(super) struct HistorySize {
 
 impl HistorySize {
     pub fn measure(messages: &[Message]) -> Self {
+        Self::for_route(messages, false)
+    }
+    pub fn for_route(messages: &[Message], sends_reasoning: bool) -> Self {
         let mut count = ByteCount(2 + messages.len().saturating_sub(1)); // brackets and commas
         let mut tools = 0;
         for message in messages {
             let start = count.0;
             if serde_json::to_writer(&mut count, message).is_err() {
                 return Self::default();
+            }
+            if sends_reasoning && let Message::Assistant(reply) = message {
+                count.0 += reply.reasoning.len();
             }
             if matches!(message, Message::Results(_)) {
                 tools += count.0 - start;
@@ -74,17 +80,29 @@ impl std::io::Write for ByteCount {
 pub(super) struct Context {
     pub history: HistorySize,
     pub overhead: u64,
+    // Baseline estimate and measured prompt for the last lead request.
+    pub calibration: Option<(u64, u64)>,
+    pub auto: bool,
     original: Vec<Message>,
     summary_len: usize,
     // Keep the latest interrupted task, delivered steering and action recap
     // intact until the next completed response. This count comes from the
     // journal, never from recognizing a prefix in model-generated text.
     pub recovery: usize,
+    pub followup: sessions::Followup,
 }
 
 impl Context {
     pub fn tokens(&self) -> u64 {
-        self.history.tokens() + self.overhead
+        let raw = self.history.tokens().saturating_add(self.overhead);
+        match self.calibration {
+            Some((estimate, actual)) => raw.saturating_mul(actual).div_ceil(estimate.max(1)),
+            None => raw,
+        }
+    }
+    pub fn measured(&mut self, actual: u64) {
+        let estimate = self.history.tokens().saturating_add(self.overhead);
+        self.calibration = (estimate > 0 && actual > 0).then_some((estimate, actual));
     }
 
     // On a second compaction, add only the turns since the previous one.
@@ -127,11 +145,15 @@ impl Ui {
         })
     }
     pub(super) fn recount(&mut self) {
-        self.context.history = HistorySize::measure(&self.session.messages);
+        let open = self
+            .choice
+            .as_ref()
+            .is_some_and(|c| c.endpoint.api() == rupi::http::Api::OpenAi);
+        self.context.history = HistorySize::for_route(&self.session.messages, open);
     }
     pub(super) fn usage_label(&self) -> String {
         let used = self.context.tokens();
-        if let Some(budget) = self.budget() {
+        let mut label = if let Some(budget) = self.budget() {
             let Budget {
                 limit,
                 reserve,
@@ -143,7 +165,11 @@ impl Ui {
             )
         } else {
             format!("~{used} input · window unknown")
+        };
+        if let Some((_, actual)) = self.context.calibration {
+            label.push_str(&format!(" · {actual} reported last request"));
         }
+        label
     }
     pub(super) fn show_context(&mut self, arg: &str) {
         self.note(self.usage_label(), GOLD);
@@ -167,6 +193,10 @@ impl Ui {
     }
 
     pub(super) fn compact(&mut self, arg: &str) {
+        if matches!(arg, "auto" | "off") {
+            self.context.auto = arg == "auto";
+            return self.note(format!("Automatic local compaction · {arg}"), MINT);
+        }
         if arg == "undo" {
             if self.context.summary_len != 0 {
                 self.context
@@ -180,7 +210,7 @@ impl Ui {
             return;
         }
         if !arg.is_empty() {
-            self.note("Use /compact or /compact undo", GOLD);
+            self.note("Use /compact [undo|auto|off]", GOLD);
             return;
         }
         // Allocate separate space so a large worker report can't evict the

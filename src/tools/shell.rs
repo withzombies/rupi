@@ -8,7 +8,11 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, sync::watch, time::Instant};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{Notify, watch},
+    time::Instant,
+};
 
 pub(super) const DEFAULT_LIMITS: (u64, u64) = (0, *Workspace::BASH_TIMEOUT_SECONDS.end());
 
@@ -24,6 +28,13 @@ fn validate(seconds: u64) -> Result<()> {
 }
 
 impl crate::Call {
+    /// Command text is opaque. Only compare exact strings.
+    pub fn covers_shell_check(&self, previous: &str) -> bool {
+        self.name == "bash"
+            && !self.is_background_shell()
+            && (self.args["command"] == previous || self.args["supersedes"] == previous)
+    }
+
     /// A successful result from this call acknowledges a launch, not an exit.
     pub fn is_background_shell(&self) -> bool {
         self.name == "bash" && self.args["background"] == true
@@ -188,6 +199,7 @@ impl std::error::Error for ShellInterrupted {}
 #[derive(Clone)]
 pub struct ShellControl {
     command: Arc<str>,
+    pub(super) background: Option<Arc<Notify>>,
     started: Instant,
     deadline: watch::Sender<Timer>,
     output: Arc<Mutex<Output>>,
@@ -209,6 +221,7 @@ impl Supervision {
         };
         let (deadline, changes) = watch::channel(timer);
         let control = ShellControl {
+            background: None,
             command: command
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -227,6 +240,15 @@ impl Supervision {
 
 impl ShellControl {
     /// Single-line preview. Treat as untrusted terminal text.
+    /// Hand the existing process to the conversation's job table.
+    pub fn background(&self) -> Result<()> {
+        ensure!(self.active(), "Command already stopped");
+        self.background
+            .as_ref()
+            .context("Only the lead's foreground shell can move to the background")?
+            .notify_one();
+        Ok(())
+    }
     pub fn command(&self) -> &str {
         &self.command
     }
