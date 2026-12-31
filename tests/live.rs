@@ -27,6 +27,7 @@ struct Stats {
     writers: BTreeMap<String, String>,
     calls: usize,
     first_edit: Option<(Instant, usize)>,
+    task_before_edit: Option<String>,
     reports: BTreeSet<String>,
     reviews: usize,
     shells: usize,
@@ -62,6 +63,12 @@ impl Observer for Trace {
             Event::Review => {
                 stats.reviews += 1;
                 eprintln!("  reviewing");
+            }
+            Event::Plan(todos) if stats.first_edit.is_none() => {
+                if let Some(todo) = todos.iter().find(|t| t.status == rupi::Status::InProgress) {
+                    eprintln!("  selected task: {}", todo.step);
+                    stats.task_before_edit = Some(todo.step.clone());
+                }
             }
             Event::Tool(call) => {
                 stats.calls += 1;
@@ -477,6 +484,10 @@ async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Resul
         );
     }
     verify_fee_fix(&workspace).await?;
+    ensure!(
+        trace.stats.lock().unwrap().task_before_edit.is_some(),
+        "no visible task selected before editing"
+    );
     ensure!(
         answer.contains("User limit reached:"),
         "missed the explicit user limit"

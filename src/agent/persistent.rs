@@ -18,9 +18,11 @@ If a checklist item is blocked, keep it open and look for independent work beyon
 Repeat passing checks only for new changes or unresolved risks. Use sleep for external waits. \
 Use finish_persistent only for an explicit user limit or evidence that all useful work is blocked.";
 
+const SHOW_TASK: &str = "Before starting the improvement, call update_plan with one concrete in_progress task. Keep blocked items pending. Say why the task helps, then proceed within your permissions.";
+
 pub(super) fn tools(stage: Stage) -> [Tool; 3] {
     let string = json!({"type":"string"});
-    let limit = json!({"type":"string","description":"Quote the user's exact stopping condition."});
+    let limit = json!({"type":"string","description":"Required for user_limit. Quote the user's exact stopping condition."});
     let finish = if stage == Stage::Regroup {
         Tool::new(
             "finish_persistent",
@@ -372,7 +374,7 @@ impl Work {
         let open = open_items(&run.board.todos.lock().unwrap());
         history.push(Message::User(format!(
             "[Persistent follow-up] Honor user constraints, including review-only scope. Finish open requirements first. \
-             Remaining checklist: {open}. Choose one useful improvement. {suggestion} Update the plan with the result."
+             Remaining checklist: {open}. Choose one useful improvement. {suggestion} {SHOW_TASK}"
         )));
     }
 }

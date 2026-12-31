@@ -183,7 +183,10 @@ async fn open_checklist_triggers_distinct_next_tasks_before_a_genuine_blocker() 
                     "{reply:?}"
                 );
                 assert!(
-                    reply.content.contains("review-only") && reply.content.contains("update_plan"),
+                    reply.content.contains("review-only")
+                        && reply.content.contains("update_plan")
+                        && reply.content.contains("in_progress")
+                        && reply.content.contains("pending"),
                     "{reply:?}"
                 );
                 assert!(!reply.content.contains("web_search"));

@@ -69,7 +69,7 @@ impl Search {
             prompt: format!(
                 "[Persistent follow-up] Keep working within the user's scope and permissions. \
                  Open checklist items: {open}. Complete any actionable ones. Keep blocked items open and look beyond them. \
-                 {suggestion}{research} State the next task and why it helps. Track it with update_plan. \
+                 {suggestion}{research} {SHOW_TASK} \
                  {action}{team} Avoid repeating reviews or passing checks. If nothing useful remains, explain each blocker and the alternatives you tried."
             ),
         })
