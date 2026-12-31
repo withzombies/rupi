@@ -13,6 +13,21 @@ from pathlib import Path
 capture = runpy.run_path(str(Path(__file__).resolve().with_name("prompt-eval")))
 
 
+def strings(job, key):
+    values = job.get(key, [])
+    if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+        raise ValueError(f"Expected a list of names or paths for {key}")
+    return values
+
+
+def files(job, key):
+    for value in strings(job, key):
+        path = Path(value)
+        if not path.name or path.is_absolute() or ".." in path.parts or "\0" in value:
+            raise ValueError("Expected a project-relative file")
+        yield str(path)
+
+
 def jobs(reply):
     for call in reply.get("tool_calls", []):
         if call["function"]["name"] != "subagent":
@@ -24,19 +39,45 @@ def jobs(reply):
         tasks = batch.get("tasks", [batch])
         if not isinstance(tasks, list) or not tasks:
             raise ValueError("Invalid task list")
+        owners, jobs_by_name = {}, {}
         for t in tasks:
             if not isinstance(t, dict) or t.get("reuse_for") is not None:
                 raise ValueError("Expected a fresh named task without reuse_for")
             name, task = t.get("name"), t.get("task")
             if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name):
                 raise ValueError("Invalid worker name")
-            if name in {"lead", "review", "all", "you"}:
-                raise ValueError("Reserved worker name")
+            if name in {"lead", "review", "all", "you"} or name in jobs_by_name:
+                raise ValueError("Reserved or repeated worker name")
             if not isinstance(task, str) or not task.strip():
                 raise ValueError("Empty assignment")
             if shared:
                 task = f"[Shared instructions]\n{shared}\n\n[Your assignment]\n{task}"
-            yield {"name": name, "task": task, "after": []}
+            outputs = list(files(t, "outputs"))
+            for path in outputs:
+                if path in owners:
+                    raise ValueError("Expected one output owner per file")
+                owners[path] = name
+            if outputs:
+                task += f"\n[Owned outputs] {json.dumps(outputs)}. Implement these files. Publish new interfaces early and keep them stable."
+            jobs_by_name[name] = {"name": name, "task": task, "after": strings(t, "after")}
+        # Only a producer from this call can satisfy a file dependency. A later
+        # batch may legitimately assign the same file to someone else.
+        for t in tasks:
+            job = jobs_by_name[t["name"]]
+            reports = set(job["after"])
+            if len(reports) != len(job["after"]) or not reports <= jobs_by_name.keys():
+                raise ValueError("Expected unique prerequisites from this batch")
+            for path in files(t, "inputs"):
+                if path not in owners:
+                    raise ValueError("Input has no output owner in this batch")
+                owner = owners[path]
+                if owner not in job["after"]:
+                    job["after"].append(owner)
+                wait = job.setdefault("after_write", {}).setdefault(
+                    owner, {"files": [], "report": owner in reports}
+                )
+                wait["files"].append(path)
+            yield job
 
 
 def extract(args):

@@ -188,6 +188,36 @@ class Replay(unittest.TestCase):
         self.assertNotEqual(self.workflow("1").returncode, 0)
         self.assertEqual(json.loads(dest.read_text())["tasks"], tasks)
 
+    def test_workflow_export_preserves_recorded_handoffs_and_ownership(self):
+        self.record(1, response(call("subagent", {"tasks": [
+            {"name": "join", "task": "verify", "after": ["api", "tests"], "inputs": ["api.rs"]},
+            {"name": "tests", "task": "cover", "inputs": ["./api.rs", "types.rs"]},
+            {"name": "api", "task": "build", "outputs": ["api.rs", "types.rs"]},
+        ]})))
+        result = self.workflow("1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        join, tests, api = json.loads((self.root / "plan.json").read_text())["tasks"]
+        self.assertEqual(join["after"], ["api", "tests"])
+        self.assertEqual(join["after_write"]["api"], {"files": ["api.rs"], "report": True})
+        self.assertEqual(tests["after"], ["api"])
+        self.assertEqual(tests["after_write"]["api"], {"files": ["api.rs", "types.rs"], "report": False})
+        self.assertIn("api.rs", api["task"])
+        self.assertIn("types.rs", api["task"])
+
+    def test_workflow_export_rejects_unresolved_recorded_dependencies(self):
+        for i, bad in enumerate([
+            {"after": ["unknown"]}, {"outputs": ["./file"]}, {"inputs": ["absent"]},
+            {"inputs": "file"}, {"outputs": ["../file"]}, {"inputs": ["self"], "outputs": ["self"]},
+        ], 1):
+            self.record(i, response(call("subagent", {"tasks": [
+                {"name": "api", "task": "build", "outputs": ["file"]},
+                {"name": "other", "task": "work", **bad},
+            ]})))
+            result = self.workflow(str(i))
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse((self.root / "plan.json").exists())
+
     def test_workflow_export_rejects_partial_or_ambiguous_plans(self):
         for index, agent in enumerate(("lead", "lead", "worker"), 1):
             self.record(index, response(call("subagent", {"name":"code","task":"fix"})), agent)

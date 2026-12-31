@@ -9,7 +9,7 @@ This experiment asks whether starting dependent work on completion helps coding 
 | `workflow` | Ordinary background workers | When all declared prerequisites have finished successfully and a slot is available |
 | `hybrid` | Swarm workers with the board | Same prerequisites and slot rules as workflow |
 
-The two direct trials isolate dependency scheduling. Comparing the board with ordinary workers also changes their prompts and tool lists. In all three trials, the dispatcher listens for completion events. It does not ask the model to poll. A regular swarm with a model directing work can revise the plan, integrate changes or create additional tasks. Measure that separately.
+Compare `direct` to `workflow` or `board` to `hybrid` to isolate dependency scheduling. Comparing the board with ordinary workers also changes their prompts and tool lists. In all four trials, the dispatcher listens for completion events. It does not ask the model to poll. A regular swarm with a model directing work can revise the plan, integrate changes or create additional tasks. Measure that separately.
 
 ## Test whether the lead can plan the work
 
@@ -55,6 +55,8 @@ TRIAL=$(mktemp -d "$RUPI/target/workflow.XXXXXXXX")
 Use the request numbers and names from your own recording. Both commands support `--session-dir DIR`. Export reads SQLite offline, retains the complete task and shared instructions, and creates a private file. It never runs a recorded command. Check for scope changes, obsolete instructions, absolute paths and references to coordination tools. Apply any edits to the same file for all three trials. Keep the file outside the projects being tested.
 
 Each task can name prerequisites in `after`. A task can appear before its prerequisites in the file. A failed or cancelled assignment skips its descendants. Unrelated work continues. A successor receives the first 1,600 bytes of each prerequisite's final answer as evidence. Completion means that the worker returned a report. It does not certify that a file exists or a test passed.
+
+Recorded `--workflow` calls export their existing dependencies. The exporter includes owned files in the task, matches each input to its producer in that call and refuses ambiguous or missing producers. For a task waiting on two files from one worker, the exported handoff can look like `"after_write": {"parser": {"files": ["types.rs", "parser.rs"], "report": false}}`. Both files must change. If the recorded assignment also named that producer in `after`, the exporter sets `report` to true so the task waits for its return as well. Use `--after` for assignments that have no recorded prerequisites.
 
 ### Test an earlier handoff
 

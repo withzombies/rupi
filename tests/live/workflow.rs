@@ -10,9 +10,25 @@ struct Task {
     task: String,
     #[serde(default)]
     after: Vec<String>,
-    /// For a named dependency wait for the first successful change of this file.
+    /// For each named dependency, wait for the first successful change of each input.
     #[serde(default)]
-    after_write: BTreeMap<String, PathBuf>,
+    after_write: BTreeMap<String, Handoff>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum Handoff {
+    File(PathBuf),
+    Group { files: Vec<PathBuf>, report: bool },
+}
+
+impl Handoff {
+    fn files(&self) -> &[PathBuf] {
+        match self {
+            Self::File(path) => std::slice::from_ref(path),
+            Self::Group { files, .. } => files,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -54,13 +70,14 @@ impl Queue {
                 "duplicate prerequisite for {}",
                 t.name
             );
-            for (parent, path) in &t.after_write {
+            for (parent, wait) in &t.after_write {
                 ensure!(
                     t.after.contains(parent)
-                        && !path.as_os_str().is_empty()
-                        && path
-                            .components()
-                            .all(|c| matches!(c, std::path::Component::Normal(_))),
+                        && !wait.files().is_empty()
+                        && wait.files().iter().all(|path| !path.as_os_str().is_empty()
+                            && path
+                                .components()
+                                .all(|c| matches!(c, std::path::Component::Normal(_)))),
                     "expected a declared prerequisite and a project-relative output for {}",
                     t.name
                 );
@@ -103,14 +120,17 @@ impl Queue {
         if self.skipped.contains(parent) || done == Some(false) {
             return Some(false);
         }
-        let Some(file) = task.after_write.get(parent) else {
+        let Some(wait) = task.after_write.get(parent) else {
             return done;
         };
         if self
             .written
             .get(parent)
-            .is_some_and(|paths| paths.contains(file))
+            .is_some_and(|paths| wait.files().iter().all(|file| paths.contains(file)))
         {
+            if matches!(wait, Handoff::Group { report: true, .. }) {
+                return done;
+            }
             return Some(true);
         }
         // Returning a report without writing the input leaves no way to produce it.
@@ -289,8 +309,10 @@ impl Dispatch {
         {
             let mut task = t.task.clone();
             for p in &t.after {
-                if let Some(file) = t.after_write.get(p) {
-                    task.push_str(&format!("\n\n[Input from {p}] {} was written. The author may still be working. Read the current interface before relying on it.", file.display()));
+                if let Some(wait) = t.after_write.get(p) {
+                    for file in wait.files() {
+                        task.push_str(&format!("\n\n[Input from {p}] {} was written. The author may still be working. Read the current interface before relying on it.", file.display()));
+                    }
                 }
                 if let Some(report) = s.reports.get(p) {
                     task.push_str(&format!(
@@ -381,11 +403,11 @@ impl Observer for Dispatch {
                     reads.readers.insert(who.into());
                 }
                 if r.changed_file()
-                    && s.queue
-                        .plan
-                        .tasks
-                        .iter()
-                        .any(|t| t.after_write.get(who) == Some(&file))
+                    && s.queue.plan.tasks.iter().any(|t| {
+                        t.after_write
+                            .get(who)
+                            .is_some_and(|wait| wait.files().contains(&file))
+                    })
                     && s.queue.written.entry(who.into()).or_default().insert(file)
                 {
                     self.wake.notify_one();
@@ -529,6 +551,31 @@ fn interface_plan() -> Plan {
 }
 
 #[test]
+fn workflow_export_waits_for_all_named_files_and_optional_report() -> Result<()> {
+    for report in [false, true] {
+        let plan = serde_json::from_value(json!({"tasks":[
+            {"name":"api","task":"publish"},
+            {"name":"tests","task":"verify","after":["api"],
+             "after_write":{"api":{"files":["api.rs","types.rs"],"report":report}}}
+        ]}))?;
+        let mut q = Queue::new(plan, 2, true)?;
+        assert_eq!(q.take_ready(), ["api"]);
+        q.written
+            .entry("api".into())
+            .or_default()
+            .insert("api.rs".into());
+        assert!(q.take_ready().is_empty());
+        q.written.get_mut("api").unwrap().insert("types.rs".into());
+        if report {
+            assert!(q.take_ready().is_empty());
+            q.done("api", true);
+        }
+        assert_eq!(q.take_ready(), ["tests"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn workflow_rejects_ambiguous_early_inputs() {
     for (owner, path) in [
         ("other", "api.rs"),
@@ -537,7 +584,7 @@ fn workflow_rejects_ambiguous_early_inputs() {
         ("api", ""),
     ] {
         let mut plan = interface_plan();
-        plan.tasks[1].after_write = BTreeMap::from([(owner.into(), PathBuf::from(path))]);
+        plan.tasks[1].after_write = BTreeMap::from([(owner.into(), Handoff::File(path.into()))]);
         assert!(Queue::new(plan, 2, true).is_err());
     }
     let mut plan = interface_plan();
