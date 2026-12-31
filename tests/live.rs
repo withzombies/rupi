@@ -406,6 +406,92 @@ fn unchanged_fee_project(workspace: &Workspace) -> Result<()> {
     Ok(())
 }
 
+/// Start at the exact decision where a lead used to stop. Only the setup
+/// is scripted. The local model has to choose and implement a useful task.
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Result<()> {
+    use rupi::{Call, Model, Reply, Request};
+    use std::sync::atomic::AtomicUsize;
+
+    struct EarlyStop(AtomicUsize, Arc<dyn Model>);
+    #[async_trait::async_trait]
+    impl Model for EarlyStop {
+        async fn complete(&self, request: Request<'_>) -> Result<Reply> {
+            let index = self.0.fetch_add(1, Ordering::Relaxed);
+            let (name, args) = match index {
+                0 => ("ls", json!({})),
+                1 => (
+                    "update_plan",
+                    json!({"plan":[
+                        {"step":"Inventory the local files","status":"completed"},
+                        {"step":"Verify shipping against the carrier service","status":"pending"}
+                    ]}),
+                ),
+                2 => (
+                    "finish_persistent",
+                    json!({
+                        "status":"blocked",
+                        "summary":"The only remaining checklist item is blocked.",
+                        "evidence":"The carrier service is offline.",
+                        "alternatives":"No staging service or test credentials are available."
+                    }),
+                ),
+                _ => return self.1.complete(request).await,
+            };
+            Ok(Reply {
+                calls: vec![Call {
+                    id: format!("setup-{index}"),
+                    name: name.into(),
+                    args,
+                }],
+                ..Default::default()
+            })
+        }
+    }
+
+    let (_directory, workspace) = fee_project()?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    agent.model = Arc::new(EarlyStop(AtomicUsize::new(0), agent.model));
+    agent.access = Access::Write;
+    agent.max_steps = 16;
+    let task = "Improve this shipping library and its existing tests. Shipping costs 499 cents \
+                below 5000 cents and is free at or above 5000. The carrier service is offline. \
+                I will run the compiler. Stop after one local fix with a regression test.";
+    let mut session = Session::default();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(300),
+        agent.run(&mut session, task, Mode::Persistent),
+    )
+    .await??;
+    {
+        let stats = trace.stats.lock().unwrap();
+        eprintln!(
+            "{} calls, writers {:?}, answer {answer:?}",
+            stats.calls, stats.writers
+        );
+        assert_eq!(stats.shells, 0);
+        ensure!(
+            stats.writers.contains_key("fee.cpp") && stats.writers.contains_key("test.cpp"),
+            "the local improvement was not completed"
+        );
+    }
+    verify_fee_fix(&workspace).await?;
+    ensure!(
+        answer.contains("User limit reached:"),
+        "missed the explicit user limit"
+    );
+    ensure!(
+        session
+            .todos
+            .iter()
+            .any(|todo| todo.status != rupi::Status::Completed
+                && todo.step.to_lowercase().contains("carrier")),
+        "lost the blocked carrier check"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
 async fn superalloy_swarm_change_and_review_fix() -> Result<()> {
