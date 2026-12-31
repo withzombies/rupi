@@ -128,7 +128,8 @@ def operations(db, session, agent, start):
            ORDER BY seq DESC""",
         (session,),
     )
-    changes = failures = successes = before_edits = 0
+    failures = successes = before_edits = 0
+    changes, first_by_agent = Counter(), {}
     first = None
     edited = set()
     for turn, data in rows:
@@ -137,8 +138,10 @@ def operations(db, session, agent, start):
         if op["status"] == "completed" and op.get("effect") == "file_changed":
             edited.add(turn)
             if selected:
-                changes += 1
-                first = op.get("at_ns")
+                changes[op["agent"]] += 1
+                at = op.get("at_ns")
+                first = (at - start) // 1000 if at and at >= start else None
+                first_by_agent[op["agent"]] = first
         if not selected:
             continue
         if op["status"] == "failed":
@@ -151,11 +154,14 @@ def operations(db, session, agent, start):
             successes += 1
             before_edits += turn in edited
     return dict(
-        file_changes=changes,
+        file_changes=sum(changes.values()),
+        file_changes_by_agent=changes,
+        editing_workers=len(changes.keys() - {"lead"}),
         failed_operations=failures,
         foreground_successes=successes,
         successes_before_later_edits=before_edits,
-        first_change_us=(first - start) // 1000 if first and first >= start else None,
+        first_change_us=first,
+        first_change_us_by_agent=first_by_agent,
     )
 
 

@@ -118,7 +118,14 @@ rows and totals. The last line contains the session `profile`.
   comparing partial sessions.
 - `first_change_us` starts at the first request and ends at the first
   recorded effective file edit. Shell effects and proposed writes do not
-  count. Older operations have no timestamp. `repeated_cross_agent_inspections`
+  count. Older operations have no timestamp.
+- `editing_workers` counts distinct worker names that changed files, excluding
+  the lead. Compare with `requests_by_agent` to see who ran. The maps
+  `file_changes_by_agent` and `first_change_us_by_agent` include the lead
+  when it edited files. Times are relative to the first selected request.
+  Each successful change counts once, even on the same file. A worker
+  without edits may have supplied test results, advice or other help.
+- `repeated_cross_agent_inspections`
   counts proposals for the same read, grep, find or ls with identical
   arguments from another agent in the same turn. A repeat may be warranted
   after a file changes.

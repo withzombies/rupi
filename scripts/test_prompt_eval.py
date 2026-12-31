@@ -351,6 +351,37 @@ class Replay(unittest.TestCase):
         self.assertEqual(all_agents["foreground_successes"], 3)
         self.assertEqual(all_agents["successes_before_later_edits"], 2)
         self.assertEqual(all_agents["file_changes"], 2)
+        self.assertEqual(all_agents["editing_workers"], 1)
+        self.assertEqual(all_agents["first_change_us_by_agent"], {"dev": None})
+
+    def test_profile_counts_workers_who_changed_files_and_when(self):
+        for seq, name in enumerate(["lead", "logic", "tests", "reader"], 1):
+            self.record(seq, response(call("write", {"path": "private"})), agent=name)
+        self.add_times([1, 2, 2, 2])
+        for seq, (name, status, effect) in enumerate([
+            ("reader", "failed", "unknown"),
+            ("reader", "completed", "unchanged"),
+            ("logic", "completed", "file_changed"),
+            ("tests", "completed", "file_changed"),
+            ("logic", "completed", "file_changed"),
+            ("lead", "completed", "file_changed"),
+        ], 1):
+            op = dict(agent=name, tool="write", status=status, effect=effect,
+                      at_ns=2_000_000_000 + seq * 1_000)
+            self.db.execute(
+                "INSERT INTO events VALUES(?,?,?,?,?)", (SESSION, 2, "operation", json.dumps(op), seq)
+            )
+        self.db.commit()
+        stats = self.invoke("--profile")[-1]["profile"]
+        self.assertEqual(stats["editing_workers"], 2)
+        self.assertEqual(stats["file_changes_by_agent"], {"logic": 2, "tests": 1, "lead": 1})
+        self.assertEqual(stats["first_change_us_by_agent"], {
+            "logic": 1_000_003, "tests": 1_000_004, "lead": 1_000_006,
+        })
+        tests = self.invoke("--profile", "--agent", "tests")[-1]["profile"]
+        self.assertEqual(tests["editing_workers"], 1)
+        self.assertEqual(tests["first_change_us_by_agent"], {"tests": 4})
+        self.assertEqual(self.invoke("--profile", "--agent", "lead")[-1]["profile"]["editing_workers"], 0)
 
     def closed_wal(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
