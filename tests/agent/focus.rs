@@ -44,18 +44,26 @@ async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<
         );
         assert!(
             r.system.contains("existing targets")
-                && r.system.contains("write directly for new standalone files")
+                && r.system.contains("nearby tests")
                 && write.description.contains("after reading it completely"),
             "{}",
             r.system
         );
         if r.agent == "lead" {
+            assert!(r.system.contains("write directly for new standalone files"));
             let started = batch_reports(r.messages);
             assert!(
                 started.contains("independent work") && started.contains("dependency"),
                 "{started}"
             );
         } else {
+            assert!(
+                r.system.contains("self-contained new file")
+                    && r.system.contains("path and requirements")
+                    && r.system.contains("call write first"),
+                "{}",
+                r.system
+            );
             assert!(r.system.contains("assigned files"), "{}", r.system);
             assert!(r.system.contains("failing test first") && r.system.contains("changed files"));
             assert!(
@@ -156,6 +164,7 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             if r.agent != "lead" {
                 assert!(r.system.contains("Workspace: "), "{}", r.system);
                 assert_eq!(r.tools.iter().any(|t| t.name == "edit"), writable);
+                assert_eq!(r.system.contains("call write first"), writable);
                 if writable {
                     let role = r.system.lines().next().unwrap();
                     assert!(

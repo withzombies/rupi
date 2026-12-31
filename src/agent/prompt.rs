@@ -232,7 +232,12 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Use edit after reading existing targets and nearby tests. Use write directly for new standalone files. For bugs, add a failing test first in the active project test suite. Verify.".into());
+            let create = if run.lead() {
+                "Use write directly for new standalone files."
+            } else {
+                "For self-contained new files with path and requirements, call write first. Skip listings."
+            };
+            lines.push(format!("Use edit after reading existing targets and nearby tests. {create} For bugs, add a failing test first in the active project test suite. Verify."));
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
