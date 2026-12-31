@@ -138,6 +138,63 @@ impl Model for ProjectDocs {
     }
 }
 #[tokio::test]
+async fn git_workers_can_target_their_diff_without_copying_the_project_patch() -> Result<()> {
+    let observed = Arc::new(std::sync::OnceLock::new());
+    let worker = observed.clone();
+    let dir = tempfile::tempdir()?;
+    let repo = git2::Repository::init(dir.path())?;
+    let mut index = repo.index()?;
+    for name in ["mine", "other"] {
+        std::fs::write(dir.path().join(name), format!("{name} staged\n"))?;
+        index.add_path(std::path::Path::new(name))?;
+    }
+    index.write()?;
+    let mut a = agent(&dir);
+    a.access = Access::Write;
+    a.model = respond(move |r| {
+        if r.agent == "lead" && r.tools.iter().any(|t| t.name == "subagent") {
+            if r.tools.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"logic","task":"check mine"}]}),
+                ));
+            }
+            return Ok(say("done"));
+        }
+        if let Some(Message::Results(results)) = r.messages.last() {
+            if r.agent == "logic" {
+                assert!(!results[0].error);
+                assert!(results[0].content.contains("+mine staged"));
+                assert!(!results[0].content.contains("other staged"));
+                worker.set(()).unwrap();
+            }
+            return Ok(say("done"));
+        }
+        let diff = r.tools.iter().find(|t| t.name == "git_diff").unwrap();
+        assert_eq!(diff.schema["properties"]["path"]["type"], "string");
+        assert!(diff.description.contains("path"));
+        if r.agent == "lead" {
+            return Ok(call("git_status", json!({})));
+        }
+        assert!(r.system.contains("git_diff") && r.system.contains("assigned files"));
+        assert!(
+            !r.system
+                .contains("Check dirty targets with the git_status and git_diff tools")
+        );
+        assert!(r.system.contains("Preserve") && r.system.contains("staged"));
+        Ok(call("git_diff", json!({"staged":true,"path":"mine"})))
+    });
+    a.run(
+        &mut Session::default(),
+        "Inspect the staged patch",
+        Mode::Swarm,
+    )
+    .await?;
+    assert!(observed.get().is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn project_docs_are_shared_per_turn_and_never_accumulate_in_sessions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("AGENTS.md"), "initial guidance")?;

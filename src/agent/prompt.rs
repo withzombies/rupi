@@ -266,14 +266,18 @@ impl Agent {
             lines.push("Read-only. Inspect with read, grep, find and ls.".into());
         }
         if has("git_status") {
-            let shell = if has("bash") {
-                " In Bash use git status and git diff."
+            if run.lead() {
+                let shell = if has("bash") {
+                    " In Bash use git status and git diff."
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "Check dirty targets with the git_status and git_diff tools.{shell} Preserve unrelated work. Report unexpected staging without investigating who staged it."
+                ));
             } else {
-                ""
-            };
-            lines.push(format!(
-                "Check dirty targets with the git_status and git_diff tools.{shell} Preserve unrelated work. Report unexpected staging without investigating who staged it."
-            ));
+                lines.push("Read assigned files first. When needed, use git_diff with path for that file. Leave repository-wide checks to the lead unless assigned. Preserve unrelated and staged work. Report unexpected staging.".into());
+            }
             if stage == Stage::Inspect {
                 lines
                     .push("Preserve work staged at turn start unless explicitly requested.".into());

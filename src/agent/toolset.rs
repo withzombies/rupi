@@ -147,8 +147,8 @@ impl Run<'_> {
             ));
             ts.push(Tool::new(
                 "git_diff",
-                "Inspect local tracked changes. Set staged=true for the index against HEAD.",
-                json!({"staged":{"type":"boolean"}}),
+                "Tracked changes. Set path to one literal repository-relative file or omit for all. Set staged=true for the index against HEAD.",
+                json!({"path":{"type":"string","minLength":1},"staged":{"type":"boolean"}}),
                 &[],
             ));
         }

@@ -90,12 +90,36 @@ impl Workspace {
         } else {
             let mut opts = DiffOptions::new();
             opts.ignore_submodules(true).max_size(4 * 1024 * 1024);
+            let target = if let Some(raw) = optional_field(args, "path")? {
+                // A deleted file or an index-only path need not exist on disk.
+                let mut path = PathBuf::new();
+                for part in Path::new(raw).components() {
+                    match part {
+                        Component::Normal(name) => path.push(name),
+                        Component::CurDir => (),
+                        _ => bail!("git_diff needs a repository-relative path without .."),
+                    }
+                }
+                ensure!(path.file_name().is_some(), "git_diff needs a file path");
+                opts.disable_pathspec_match(true).pathspec(path.as_path())?;
+                Some(path)
+            } else {
+                None
+            };
             let diff = if flag(args, "staged")? {
                 staged_diff(&repo, &mut opts)?
             } else {
                 repo.diff_index_to_workdir(None, Some(&mut opts))?
             };
-            let result = diff.print(DiffFormat::Patch, |_, _, line| {
+            let result = diff.print(DiffFormat::Patch, |delta, _, line| {
+                // Even with globbing disabled, libgit2 can match a directory
+                // prefix or a special pathspec. Only render the requested file.
+                if let Some(path) = target.as_deref()
+                    && delta.old_file().path() != Some(path)
+                    && delta.new_file().path() != Some(path)
+                {
+                    return true;
+                }
                 if matches!(line.origin(), '+' | '-' | ' ') {
                     text.push(line.origin());
                 }
