@@ -65,6 +65,9 @@ impl Step<'_> {
                 Stage::Report => run.progress.as_ref().and_then(|p| p.report_input(messages)),
                 _ => None,
             };
+            if !run.lead() && view.is_none() {
+                view = evidence::worker_view(messages, &run.board.project_context);
+            }
             // Progress checks and report instructions apply only to this request.
             // A reassigned worker has tools again and keeps its original history.
             if let Some(hint) = &reminder {

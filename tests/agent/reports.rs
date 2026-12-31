@@ -222,10 +222,15 @@ async fn final_writer_report_keeps_calls_and_checks_but_excerpts_long_reads() ->
                     let Message::Results(results) = &r.messages[4] else {
                         panic!()
                     };
-                    assert_eq!(results[0].content, body);
-                    assert!(
-                        matches!(&r.messages[1], Message::Assistant(reply) if !reply.reasoning.is_empty())
-                    );
+                    // The full write is already visible. Reporting must still
+                    // excerpt the actual read, not this model-only confirmation.
+                    assert!(results[0].content.contains("match the earlier write"));
+                    assert!(results[0].content.len() < 128);
+                    let Message::Assistant(write) = &r.messages[1] else {
+                        panic!()
+                    };
+                    assert_eq!(write.calls[0].args["content"], body);
+                    assert!(!write.reasoning.is_empty());
                     return Ok(call(
                         "bash",
                         json!({"command":"test -s numbers && echo checked-123"}),

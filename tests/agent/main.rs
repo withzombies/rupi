@@ -158,5 +158,6 @@ mod prefix;
 mod reliability;
 mod reports;
 mod reviewed;
+mod worker_context;
 mod worker_recovery;
 mod workspace;

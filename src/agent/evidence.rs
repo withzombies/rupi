@@ -74,3 +74,110 @@ impl Evidence {
         true
     }
 }
+
+#[derive(Default)]
+struct Visible<'a> {
+    project: &'a str,
+    // None marks a path whose last observation cannot stand in for a full read.
+    files: HashMap<&'a str, Option<(&'static str, &'a str)>>,
+    searches: HashMap<(&'a str, &'a Value), &'a str>,
+}
+
+impl<'a> Visible<'a> {
+    fn observe(&mut self, call: &'a Call, result: &'a ToolResult) -> Option<&'static str> {
+        if result.id != call.id || result.name != call.name {
+            return None;
+        }
+        let path = call.args["path"].as_str();
+        let text = result.content.as_str();
+        let complete = || {
+            !result.error
+                && text.len() >= 512
+                && !text.contains("[continue with ")
+                && !text.contains("[result_page ")
+                && !text.ends_with("[truncated at 50 KiB]")
+        };
+        match call.name.as_str() {
+            "write" if !result.error => {
+                let body = call.args["content"].as_str()?;
+                // An ordinary line read omits the last line terminator.
+                self.files.insert(
+                    path?,
+                    Some(("write", body.strip_suffix('\n').unwrap_or(body))),
+                );
+                None
+            }
+            "read" if complete() && call.args.as_object()?.len() == 1 => {
+                let path = path?;
+                match self.files.get(path) {
+                    Some(Some((source, prior))) if *prior == text => Some(*source),
+                    None if self.project.contains(text) => {
+                        self.files.insert(path, Some(("project reference", text)));
+                        Some("project reference")
+                    }
+                    _ => {
+                        self.files.insert(path, Some(("read", text)));
+                        None
+                    }
+                }
+            }
+            "read" | "write" | "edit" => {
+                self.files.insert(path?, None);
+                None
+            }
+            "ls" | "find" | "grep" => {
+                let key = (call.name.as_str(), &call.args);
+                if !complete() {
+                    self.searches.remove(&key);
+                    return None;
+                }
+                let prior = self.searches.insert(key, text)?;
+                (prior == text).then_some("result for the same arguments")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Fresh tool results stay in the transcript and observer events. In a worker's
+/// model input, reference a matching copy that is *still visible* in this view.
+/// Walk forward so appending a new observation cannot rewrite an older prefix.
+pub(super) fn worker_view(history: &[Message], project: &str) -> Option<Vec<Message>> {
+    let mut visible = Visible::default();
+    if let Some(Message::User(first)) = history.first()
+        && first.starts_with(project)
+    {
+        visible.project = project;
+    }
+    let mut view = None;
+    for (index, pair) in history.windows(2).enumerate() {
+        let [Message::Assistant(reply), Message::Results(results)] = pair else {
+            continue;
+        };
+        for (slot, (call, result)) in reply.calls.iter().zip(results).enumerate() {
+            let Some(source) = visible.observe(call, result) else {
+                continue;
+            };
+            let messages = view.get_or_insert_with(|| history.to_vec());
+            let Message::Results(batch) = &mut messages[index + 1] else {
+                unreachable!()
+            };
+            batch[slot].content = if call.name == "read" {
+                format!(
+                    "Read back successfully. Lines match the earlier {source} ({} bytes of line content).",
+                    result.content.len()
+                )
+            } else {
+                format!(
+                    "Fresh {} matches the earlier {source} ({} bytes).",
+                    call.name,
+                    result.content.len()
+                )
+            };
+        }
+    }
+    view
+}
+
+#[cfg(test)]
+mod tests;
