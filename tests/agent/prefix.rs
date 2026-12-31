@@ -393,7 +393,7 @@ async fn waiting_requires_a_step_for_delegation_and_does_not_block_an_idle_lead(
 async fn join_retires_long_rosters_only_in_the_final_model_input() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
-    a.workers = 6;
+    a.workers = 20;
     a.max_steps = 16;
     struct Poller;
     #[async_trait::async_trait]
@@ -404,11 +404,11 @@ async fn join_retires_long_rosters_only_in_the_final_model_input() -> Result<()>
                 return Ok(say(&format!("verified by {}", r.agent)));
             }
             if r.messages.len() == 1 {
-                let tasks = (0..6)
+                let tasks = (0..20)
                     .map(|n| {
                         json!({
                             "name":format!("worker-{n}"),
-                            "task":format!("review module {n} {}", "and verify behavior ".repeat(5))
+                            "task":format!("review module {n}")
                         })
                     })
                     .collect::<Vec<_>>();
@@ -429,7 +429,7 @@ async fn join_retires_long_rosters_only_in_the_final_model_input() -> Result<()>
             }
             assert!(snapshots >= 10);
             let text = format!("{:?}", r.messages);
-            for n in 0..6 {
+            for n in 0..20 {
                 assert!(text.contains(&format!("verified by worker-{n}")));
                 assert!(text.contains(&format!("review module {n}")));
             }

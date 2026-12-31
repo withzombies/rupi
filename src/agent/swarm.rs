@@ -12,6 +12,7 @@ const ROSTER_BYTES: usize = 3500;
 enum Roster {
     Assignment,
     Board,
+    Launch(String),
     Lead(String),
 }
 
@@ -716,7 +717,7 @@ impl Pool {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
         let prefix = match &view {
-            Roster::Lead(notice) => format!("{notice} "),
+            Roster::Launch(notice) | Roster::Lead(notice) => format!("{notice} "),
             _ => String::new(),
         };
         let idle = idle.join(", ");
@@ -729,22 +730,25 @@ impl Pool {
                 .join(", ");
             format!("{prefix}Active: [{active}]. Idle: [{idle}].")
         };
-        // Assignments need addresses for handoffs. Keep other tasks and
-        // live progress on the board, out of every worker's history.
-        let names = || roster(|name, _| name.to_owned());
-        let mut status = if matches!(view, Roster::Assignment) {
-            names()
-        } else {
-            let mut details = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
-            if details.len() > ROSTER_BYTES {
-                details = roster(|name, a| format!("{name} ({})", a.progress()));
+        // The lead already has the tasks in its launch calls. Keep live
+        // activity in updates without repeating every assignment on each poll.
+        let progress = || roster(|name, a| format!("{name} ({})", a.progress()));
+        let mut status = match view {
+            Roster::Assignment => roster(|name, _| name.to_owned()),
+            Roster::Lead(_) => progress(),
+            Roster::Launch(_) | Roster::Board => {
+                let details = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
+                if details.len() > ROSTER_BYTES {
+                    progress()
+                } else {
+                    details
+                }
             }
-            if details.len() > ROSTER_BYTES {
-                details = names();
-            }
-            details
         };
-        if matches!(view, Roster::Lead(_)) {
+        if status.len() > ROSTER_BYTES {
+            status = roster(|name, _| name.to_owned());
+        }
+        if matches!(view, Roster::Launch(_) | Roster::Lead(_)) {
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
@@ -813,7 +817,7 @@ impl Pool {
         let result = if mode.is_swarm() {
             format!(
                 "Started {names}. {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
-                Self::roster(&state, Roster::Lead(capacity))
+                Self::roster(&state, Roster::Launch(capacity))
             )
         } else {
             format!(

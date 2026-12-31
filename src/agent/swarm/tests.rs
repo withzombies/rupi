@@ -70,6 +70,16 @@ fn assignments_include_existing_peers_and_leave_live_details_on_board() -> Resul
     let (jobs, names) = pool.take_jobs(Mode::PersistentSwarm);
     assert_eq!(jobs.len(), 1);
     assert_eq!(&*names, "Active: [core, ui]. Idle: [docs].");
+    let update = pool.status("lead");
+    assert!(!update.contains("Inspect core.rs"), "{update}");
+    for field in [
+        "core (read",
+        "ui (queued)",
+        "Idle: [docs]",
+        "Worker slots available: 1",
+    ] {
+        assert!(update.contains(field), "{update}");
+    }
     let board = pool.status("ui");
     assert!(board.contains("Inspect core.rs") && board.contains("read"));
     start("docs")?;
