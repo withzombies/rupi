@@ -4,7 +4,8 @@ use super::*;
 use std::path::Path;
 
 type Entries = VecDeque<(PathBuf, String)>;
-const RECENT_FILES: usize = 6;
+const SUGGESTED_FILES: usize = 6;
+const FILES_PER_WORKER: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Recent {
@@ -18,7 +19,7 @@ impl Recent {
         self.readers.retain(|(_, worker)| worker != name);
     }
 
-    fn remember(&mut self, path: PathBuf, name: &str, edited: bool) {
+    fn remember(&mut self, path: PathBuf, name: &str, edited: bool, slots: usize) {
         // Track readers separately so a long inspection cannot evict the
         // editors and an independent reader can take over after a failure.
         let entries = if edited {
@@ -26,9 +27,22 @@ impl Recent {
         } else {
             &mut self.readers
         };
-        entries.retain(|(p, _)| p != &path);
+        // Bound both one busy worker's share and the whole turn, which
+        // can cycle through more names than there are concurrent slots.
+        let mut count = 0;
+        entries.retain(|(p, worker)| {
+            if worker != name {
+                // Only the latest editor, but keep other readers available.
+                return !edited || p != &path;
+            }
+            if p == &path {
+                return false;
+            }
+            count += 1;
+            count < FILES_PER_WORKER
+        });
         entries.push_front((path, name.to_owned()));
-        entries.truncate(RECENT_FILES);
+        entries.truncate(slots.saturating_mul(FILES_PER_WORKER));
     }
 }
 
@@ -52,7 +66,7 @@ impl Pool {
             .lock()
             .unwrap()
             .files
-            .remember(relative, name, edited);
+            .remember(relative, name, edited, self.limit);
     }
 }
 
@@ -73,7 +87,7 @@ impl State {
 
     pub(super) fn suggest_workers(&self, out: &mut String) {
         let mut prefix = " Reuse for follow-ups: ";
-        for (path, name, action) in self.known_files().take(RECENT_FILES) {
+        for (path, name, action) in self.known_files().take(SUGGESTED_FILES) {
             let item = format!("{name} {action} {}", json!(path));
             if item.len() > 240 || out.len() + prefix.len() + item.len() > ROSTER_BYTES {
                 continue;
@@ -88,12 +102,16 @@ impl State {
         if jobs.iter().all(|job| job.reuse_for.is_none()) {
             return Ok(());
         }
+        let owners: HashMap<_, _> = self
+            .known_files()
+            .map(|(path, name, _)| (path, name))
+            .collect();
         let mut assigned = HashSet::new();
         for job in jobs {
             if let Some(file) = &job.reuse_for {
                 let file = file.strip_prefix(".").unwrap_or(file);
-                if let Some((_, name, _)) = self.known_files().find(|(p, _, _)| *p == file) {
-                    job.name = name.to_owned();
+                if let Some(&name) = owners.get(file) {
+                    name.clone_into(&mut job.name);
                 }
             }
             ensure!(

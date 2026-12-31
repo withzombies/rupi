@@ -464,6 +464,10 @@ impl Board {
             let state = self.pool.state.lock().unwrap();
             if !state.active.contains_key(name) {
                 if !state.idle.contains_key(name) {
+                    ensure!(
+                        state.remaining.get(name) != Some(&0),
+                        "{name} exhausted its step limit for this turn. Send the message to @lead."
+                    );
                     let advice = match post.from.as_str() {
                         "lead" => "Use subagent to assign a new worker first.",
                         "you" => "Send the message to @lead.",
@@ -1017,10 +1021,15 @@ impl Pool {
             let mut state = self.state.lock().unwrap();
             state.finish_assignment(&name);
             if mode.is_swarm() {
-                if history.is_empty() {
+                let exhausted = state.remaining.get(&name) == Some(&0);
+                if history.is_empty() || exhausted {
                     state.files.forget(&name);
                 }
-                state.idle.insert(name.clone(), (history, cursor));
+                // Keep the explicit budget, but don't offer a worker whose
+                // conversation can no longer be resumed this turn.
+                if !exhausted {
+                    state.idle.insert(name.clone(), (history, cursor));
+                }
             } else {
                 state.reports.push(crate::context::with_marker(
                     &format!("[{name}] {report}"),

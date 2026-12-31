@@ -28,6 +28,8 @@ For swarm follow-ups, the lead's roster shows up to six recent project files alo
 {"tasks":[{"name":"http-fix","reuse_for":"src/http.rs","task":"Fix the empty header case and run the focused test."}]}
 ```
 
+The roster is a short preview. Routing tracks up to six edited files and six reads per worker, with a team-wide limit of six of each per configured slot. If the latest reader is busy, another idle reader can take the follow-up. Workers that have used their full step budget for the turn leave the idle list. Naming one explicitly still returns a step-limit error.
+
 For an independent check, the lead can use a fresh name and omit `reuse_for`. File matches come from successful `read`, `edit` and `write` calls within this turn. They never grant write access or bypass file ownership. If two assignments would start the same worker, Rupi asks the lead to group the tasks before any start.
 
 A swarm ends with its turn. The board is shared in memory. Saved sessions retain the transcript and completed board. Processes end when the turn stops. Restarting a session never spins up old jobs.

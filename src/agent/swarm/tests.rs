@@ -113,6 +113,52 @@ fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quie
 }
 
 #[test]
+fn follow_ups_find_the_entire_wave_without_growing_the_lead_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    for tool in ["write", "read"] {
+        let pool = Pool::new(31);
+        let remember = |owner: &str, file: &str| {
+            pool.remember_file(
+                owner,
+                &ws,
+                &Call {
+                    name: tool.into(),
+                    id: "1".into(),
+                    args: json!({"path":file}),
+                },
+            );
+        };
+        let mut jobs = Vec::new();
+        for i in 0..31 {
+            let name = format!("worker-{i}");
+            let path = format!("module-{i}");
+            pool.state
+                .lock()
+                .unwrap()
+                .idle
+                .insert(name.clone(), (vec![], 0));
+            remember(&name, &path);
+            jobs.push(follow_up(&format!("fallback-{i}"), &path));
+        }
+        // A prolific last worker must not displace the rest of the wave.
+        for i in 0..250 {
+            remember("worker-30", &format!("other-{i}"));
+        }
+        remember("worker-30", "module-30");
+        let status = pool.status("lead");
+        assert_eq!(status.matches("other-").count(), 5, "{status}");
+        pool.submit(jobs, Mode::Swarm)?;
+        let state = pool.state.lock().unwrap();
+        assert_eq!(state.jobs.len(), 31);
+        for (i, job) in state.jobs.iter().enumerate() {
+            assert_eq!(job.name, format!("worker-{i}"), "{tool}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::new(dir.path())?;
@@ -171,6 +217,33 @@ fn an_idle_reader_can_take_over_if_the_editor_loses_its_history() -> Result<()> 
     pool.state.lock().unwrap().files.forget("dev");
     let started = pool.submit(vec![follow_up("fresh", "src/lib.rs")], Mode::Swarm)?;
     assert!(started.starts_with("Started check."), "{started}");
+    Ok(())
+}
+
+#[test]
+fn unavailable_readers_do_not_erase_other_workers_context() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::new(dir.path())?;
+    let pool = Pool::new(2);
+    for name in ["first", "second"] {
+        pool.remember_file(
+            name,
+            &ws,
+            &Call {
+                id: "1".into(),
+                name: "read".into(),
+                args: json!({"path":"shared"}),
+            },
+        );
+        pool.state
+            .lock()
+            .unwrap()
+            .idle
+            .insert(name.into(), (vec![], 0));
+    }
+    let route = || pool.submit(vec![follow_up("fresh", "shared")], Mode::Swarm);
+    assert!(route()?.starts_with("Started second."));
+    assert!(route()?.starts_with("Started first."));
     Ok(())
 }
 

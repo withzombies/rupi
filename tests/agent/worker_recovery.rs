@@ -50,6 +50,57 @@ async fn a_failed_file_worker_leaves_changes_but_cannot_supply_context() -> Resu
     Ok(())
 }
 
+#[tokio::test]
+async fn exhausted_editor_allows_a_fresh_worker_without_renewing_its_own_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::Write;
+    a.workers = 1;
+    a.max_steps = 10;
+    a.model = respond(|r| {
+        let history = format!("{:?}", r.messages);
+        Ok(match r.agent {
+            "author" if r.tools.is_empty() => say("out of steps"),
+            "author" if history.contains("Wrote") => call("ls", json!({})),
+            "author" => call("write", json!({"path":"lib.rs","content":"first pass"})),
+            "fresh" => {
+                assert!(!history.contains("first pass"));
+                say("taking over")
+            }
+            "lead" if r.messages.len() == 1 => call(
+                "subagent",
+                json!({"tasks":[{"name":"author","task":"draft"}]}),
+            ),
+            "lead" if history.contains("Report: taking over") => say("done"),
+            "lead"
+                if history.contains("Report: out of steps")
+                    && !history.contains("Started fresh.") =>
+            {
+                assert!(!history.contains("author edited"));
+                assert!(!history.contains("Idle: [author]"));
+                if !history.contains("exhausted its step limit") {
+                    call(
+                        "subagent",
+                        json!({"tasks":[{"name":"author","task":"again"}]}),
+                    )
+                } else {
+                    call(
+                        "subagent",
+                        json!({"name":"fresh","task":"continue","reuse_for":"lib.rs"}),
+                    )
+                }
+            }
+            "lead" => call("board", json!({"wait":5})),
+            _ => unreachable!(),
+        })
+    });
+    let answer = a
+        .run(&mut Session::default(), "take over", Mode::Swarm)
+        .await?;
+    assert_eq!(answer, "done");
+    Ok(())
+}
+
 #[derive(Default)]
 struct RetryWorker(std::sync::Mutex<Vec<&'static str>>);
 impl Observer for RetryWorker {
