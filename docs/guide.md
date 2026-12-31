@@ -452,7 +452,7 @@ cargo test --locked --test live -- --ignored --nocapture --test-threads 1
 
 The live tests use the first model in the Superalloy catalog and disposable projects. The model gets file tools. The test harness runs the compilers and generated programs inside the sandbox.
 
-- **Swarm** runs separate four- and eight-worker projects. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping model output streams separately.
+- **Swarm** runs separate projects with four, eight and 31 workers. Each worker writes a C++ function and reports back. The lead writes the entry point. Three builds check the individual functions, the combined result and the same entry point linked with different function values. The tests report peak active workers and overlapping output streams. When usage is available, they also report aggregate output tokens per second from launch through integration. The 31-worker case targets a 32-stream server. To omit it, append `--skip superalloy_31_writers` to the command above.
 - **Board handoff** sends a fresh code to one worker during the run. That worker must post it directly to a peer before the peer writes the code to a file.
 - **[Fix and review](prompting.md#check-both-outcomes)** gives two persistent swarms the same bug and permissions. One must fix it and keep a regression test. The other must identify the boundary without changing files.
 - **[Blocked task](prompting.md#check-a-blocked-task)** starts a persistent lead at a blocked external check. The model has to find a local improvement and respect a one-fix limit.
