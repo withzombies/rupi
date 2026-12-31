@@ -458,10 +458,12 @@ def current_turn(db, row, pair):
             and isinstance(content, str)
             and (content == prompt or content.endswith("\n\n[Current task]\n" + prompt))
         ):
+            # Locate the boundary once in the recording. Prompt edits keep
+            # message indices and roles, but the task text itself can change.
             for _, body in pair:
                 history = body["messages"]
-                if history[0]["role"] != "system" or history[start] != candidate:
-                    raise ValueError("Expected a shared task and leading system message")
+                if history[0]["role"] != "system" or history[start]["role"] != "user":
+                    raise ValueError("Expected aligned tasks and a leading system message")
                 body["messages"] = history[:1] + history[start:]
             return start - 1
     raise ValueError("Could not locate the recorded turn prompt. No context removed.")

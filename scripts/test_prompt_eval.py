@@ -820,6 +820,30 @@ class Replay(unittest.TestCase):
         rows = self.invoke("--request", "1", *live)
         self.assertEqual(rows[1]["plan"]["retained"], 2)
 
+    def test_current_turn_aligns_an_edited_user_request_to_the_recorded_boundary(self):
+        self.db.execute(
+            "INSERT INTO events VALUES(?,2,'prompt',?)",
+            (SESSION, json.dumps({"prompt": "please improve"})),
+        )
+        self.body["messages"][1:1] = [
+            {"role": "user", "content": "please improve"},
+            {"role": "assistant", "content": "x" * 600000},
+        ]
+        self.record(1, response(text="done"))
+        path = self.root / "edits.json"
+        self.invoke("--request", "1", "--export-prompts", path)
+        edits = json.loads(path.read_text())
+        task = next(m for m in edits["messages"] if m["index"] == 3)
+        task["content"] = "Implement the changes and add tests"
+        path.write_text(json.dumps(edits))
+        live = self.local_server(response(text="a"), response(text="b"))
+        rows = self.invoke("--request", "1", "--prompts", path, "--current-turn", *live)
+        self.assertEqual([r["dropped_messages"] for r in rows[1:]], [2, 2])
+        self.assertEqual([b["messages"][1]["content"] for b in self.sent],
+                         ["please improve", task["content"]])
+        for body in self.sent:
+            self.assertEqual(body["messages"][2:], self.body["messages"][4:])
+
     def test_current_turn_keeps_the_whole_task_and_all_its_exchanges_on_both_arms(self):
         self.db.execute(
             "INSERT INTO events VALUES(?,2,'prompt',?)",

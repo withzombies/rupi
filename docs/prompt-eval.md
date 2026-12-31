@@ -63,6 +63,11 @@ The `include_reasoning` switches let you omit a prior assistant reasoning
 field from the candidate by setting its message index to `false`. The file
 does not contain the reasoning itself.
 
+For a long lead conversation, export the whole request and pass
+`--current-turn` with `--prompts` during comparison. Rupi finds the task
+boundary in the original recording, so you can edit the current user
+request and still compare the same turn. Edits to omitted turns have no effect.
+
 The offline comparison checks the selection and prints both request sizes.
 `--live` sends the original and edited requests to loopback Superalloy in
 alternating order. The recorded tool calls, IDs, schemas and unedited
