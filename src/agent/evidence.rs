@@ -3,6 +3,9 @@
 use super::*;
 use std::{collections::VecDeque, sync::atomic::AtomicU64};
 
+// The lead carries its opening reads through assignment into ordinary work.
+// Keep one page per read for the suggested four-read inspection.
+const INSPECTION_BYTES: usize = 4 * PAGE;
 const BATCH_BYTES: usize = 96 * 1024;
 const RETAINED: usize = 32;
 const PAGE: usize = 8192;
@@ -18,6 +21,10 @@ impl Evidence {
             json!({"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"query":{"type":"string"}}),
             &["id"],
         )
+    }
+
+    pub fn has_pages(&self) -> bool {
+        !self.0.is_empty()
     }
 
     pub fn read(&self, args: &serde_json::Value) -> Result<String> {
@@ -41,8 +48,13 @@ impl Evidence {
         ))
     }
 
-    pub fn limit(&mut self, result: &mut ToolResult, calls: usize) -> bool {
-        let share = BATCH_BYTES / calls;
+    pub fn limit(&mut self, result: &mut ToolResult, stage: Stage, calls: usize) -> bool {
+        let budget = if stage == Stage::Inspect {
+            INSPECTION_BYTES
+        } else {
+            BATCH_BYTES
+        };
+        let share = budget / calls;
         if result.content.len() <= share {
             return false;
         }

@@ -531,7 +531,9 @@ impl TurnState<'_> {
             }
             let mut result = ToolResult::from_call(call, outcome);
             result.content = clip(result.content);
-            if self.evidence.limit(&mut result, reply.calls.len())
+            if self
+                .evidence
+                .limit(&mut result, step.stage, reply.calls.len())
                 && call.name == "read"
                 && let Some(name) = call.args["path"].as_str()
                 && let Ok(path) = self.files.resolve(name)
@@ -611,7 +613,11 @@ impl TurnState<'_> {
         }
         if self.stage == Stage::Inspect {
             self.stage = Stage::Assign;
-            history.push(Message::User(agent.launch_hint()));
+            let mut hint = agent.launch_hint();
+            if self.evidence.has_pages() {
+                hint.push_str(" Some results are excerpts. Give workers file paths and what to check. Only you can use these result_page IDs after launch.");
+            }
+            history.push(Message::User(hint));
         }
         if run.lead() && run.mode.is_swarm() && run.board.pool.active() {
             if reply

@@ -26,7 +26,9 @@ During ordinary work, the lead sees current worker capacity in results and board
 
 Workers with the same permissions, tools and workspace can reuse the prompt through the project instructions. Each assignment carries the worker's name and team details after those instructions. This applies to both direct workers and swarms. The dispatcher still routes messages, permissions and file ownership using the worker's assigned identity.
 
-Permission changes, new project instructions, pending user decisions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.
+When a persistent lead asks a question asynchronously, its tool definitions and instructions stay the same. The tool result tells the lead to continue independent work. Rupi rejects a second question until the first answer reaches the lead. A question never grants permission.
+
+Permission changes, new project instructions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.
 
 Run `cargo test --locked --test agent prefix::` for [regression tests](../tests/agent/prefix.rs). To measure a model's actual input, export two consecutive [recorded requests](guide.md#replaying-model-requests) for the same agent and compare the token IDs from Superalloy’s local `/tokenize` route. Count matching tokens from the start until the first difference. Check `usage.prompt_tokens_details.cached_tokens` in the recorded responses separately to see how much the server actually reused.
 

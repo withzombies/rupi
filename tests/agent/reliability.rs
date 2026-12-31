@@ -364,6 +364,17 @@ async fn restore_only_reverts_our_selected_change() -> Result<()> {
     Ok(())
 }
 
+fn page_id(result: &ToolResult) -> &str {
+    result
+        .content
+        .split_once("result_page id=")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn batch_evidence_is_bounded_retrievable_and_cannot_authorize_an_overwrite() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -414,14 +425,7 @@ async fn batch_evidence_is_bounded_retrievable_and_cannot_authorize_an_overwrite
                             && result.content.contains(&format!("tail{i}"))
                     );
                 }
-                let id = results[4]
-                    .content
-                    .split("result_page id=")
-                    .nth(1)
-                    .unwrap()
-                    .split_whitespace()
-                    .next()
-                    .unwrap();
+                let id = page_id(&results[4]);
                 assert!(r.tools.iter().any(|t| t.name == "result_page"));
                 calls([
                     ("result_page", json!({"id":id,"query":"hidden4"})),
@@ -1023,5 +1027,95 @@ async fn persistent_limit_must_be_an_affirmative_instruction() -> Result<()> {
         let out = a.run(&mut s, task, Mode::Persistent).await?;
         assert_eq!(out, "at limit", "{task}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn opening_inspection_pages_large_reads_only_until_the_lead_needs_them() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for i in 0..4 {
+        std::fs::write(
+            root.path().join(format!("unit{i}")),
+            format!(
+                "first{i} {}missing{i} {}last{i}",
+                "界".repeat(2200),
+                "λ".repeat(3300)
+            ),
+        )?;
+    }
+    let mut a = agent(&root);
+    a.access = Access::Write;
+    a.workers = 1;
+    a.model = respond(move |r| {
+        if r.agent != "lead" {
+            return Ok(say("checked"));
+        }
+        let inspect = || {
+            calls::<4>(std::array::from_fn(|i| {
+                ("read", json!({"path":format!("unit{i}")}))
+            }))
+        };
+        let batches = r
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Results(v) => Some(v),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        Ok(match batches.len() {
+            0 => inspect(),
+            1 => {
+                let results = batches[0];
+                assert_eq!(results.len(), 4);
+                assert!(results.iter().map(|v| v.content.len()).sum::<usize>() <= 32 * 1024);
+                for (i, res) in results.iter().enumerate() {
+                    assert!(res.content.starts_with(&format!("first{i}")));
+                    assert!(res.content.ends_with(&format!("last{i}")));
+                    assert!(!res.content.contains(&format!("missing{i}")));
+                }
+                assert_eq!(r.tools.len(), 1);
+                assert_eq!(r.tools[0].name, "subagent");
+                assert!(
+                    matches!(r.messages.last(),Some(Message::User(text)) if text.contains("file paths") && text.contains("result_page"))
+                );
+                call(
+                    "subagent",
+                    json!({"tasks":[{"name":"checker","task":"Check unit3 independently"}]}),
+                )
+            }
+            2 => {
+                assert!(r.tools.iter().any(|t| t.name == "result_page"));
+                let id = page_id(&batches[0][0]);
+                calls([
+                    ("result_page", json!({"id":id,"query":"missing0"})),
+                    ("write", json!({"path":"unit0","content":"oops"})),
+                ])
+            }
+            3 => {
+                let rs = batches[2];
+                assert!(!rs[0].error && rs[0].content.contains("missing0"));
+                assert!(rs[1].error, "a paged read authorized a full overwrite");
+                inspect()
+            }
+            4 => {
+                for (i, res) in batches[3].iter().enumerate() {
+                    assert!(
+                        res.content.contains(&format!("missing{i}")),
+                        "normal work should get full results"
+                    );
+                }
+                say("verified")
+            }
+            _ => say("verified"),
+        })
+    });
+    let mut session = Session::default();
+    assert_eq!(
+        a.run(&mut session, "Check these files", Mode::Swarm)
+            .await?,
+        "verified"
+    );
+    assert!(std::fs::read_to_string(root.path().join("unit0"))?.contains("missing0"));
     Ok(())
 }
