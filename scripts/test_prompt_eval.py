@@ -85,6 +85,7 @@ class Replay(unittest.TestCase):
         self.db.executescript("""
             PRAGMA user_version=3;
             CREATE TABLE sessions(id,workspace,updated_ns);
+            CREATE TABLE events(session_id,turn,kind,data);
             CREATE TABLE requests(session_id,seq,turn,agent,path,body,images_omitted,
                                   state,status,stream,truncated,response_zlib);
             CREATE TABLE inferences(session_id,request_seq,input_tokens,output_tokens);
@@ -323,6 +324,69 @@ class Replay(unittest.TestCase):
         live = self.local_server(response(call("update_plan", {"plan": self.plan})))
         rows = self.invoke("--request", "1", *live)
         self.assertEqual(rows[1]["plan"]["retained"], 2)
+
+    def test_current_turn_keeps_the_whole_task_and_all_its_exchanges_on_both_arms(self):
+        self.db.execute(
+            "INSERT INTO events VALUES(?,2,'prompt',?)",
+            (SESSION, json.dumps({"prompt": "please improve"})),
+        )
+        self.body["messages"][1]["content"] = (
+            "README.md\nsource info\n\n[Current task]\nplease improve"
+        )
+        kept = self.body["messages"].copy()
+        self.body["messages"][1:1] = [
+            {"role": "user", "content": "please improve"},
+            {"role": "assistant", "content": "x" * 600000},
+        ]
+        self.record(1, stop_stream())
+        (self.root / "new").write_text("new")
+        (self.root / "old").write_text("old")
+        live = self.local_server(response(text="a"), response(text="b"))
+        options = [
+            "--request",
+            "1",
+            "--baseline",
+            "old",
+            "--follow-up",
+            "new",
+            "--seeds",
+            "73",
+            *live,
+        ]
+        self.assertIn("--current-turn", self.invoke(*options, ok=False))
+        self.assertEqual(self.sent, [])
+        rows = self.invoke(*options, "--current-turn")
+        self.assertEqual(len(self.sent), 2)
+        for row, body, prompt in zip(rows[1:], self.sent, ["old", "new"]):
+            self.assertEqual(row["dropped_messages"], 2)
+            self.assertEqual(body["messages"][:-2], kept)
+            self.assertEqual(body["messages"][-1]["content"], prompt)
+            self.assertEqual(
+                row["request_bytes"], len(json.dumps(body, separators=(",", ":")).encode())
+            )
+            self.assertEqual(body["tools"], self.body["tools"])
+
+    def test_current_turn_does_not_guess_from_injected_user_messages(self):
+        self.db.execute(
+            "INSERT INTO events VALUES(?,2,'prompt',?)",
+            (SESSION, json.dumps({"prompt": "not present"})),
+        )
+        self.body["messages"].append({"role": "user", "content": "[Swarm] next step"})
+        self.record(1, stop_stream())
+        live = self.local_server()
+        self.assertIn(
+            "turn prompt", self.invoke("--current-turn", "--request", "1", *live, ok=False)
+        )
+        self.assertEqual(self.sent, [])
+
+    def test_incomplete_stream_does_not_advance_a_plan(self):
+        self.record(1, stop_stream())
+        partial = stream(
+            {"choices": [{"delta": {"tool_calls": [call("update_plan", {"plan": self.plan})]}}]}
+        )
+        live = self.local_server(partial.split(b"data: [DONE]")[0])
+        self.assertIn("incomplete", self.invoke("--request", "1", "--next", *live, ok=False))
+        self.assertEqual(len(self.sent), 1)
 
     def test_refuse_a_busy_server_and_stay_offline_by_default(self):
         self.record(1, stop_stream())

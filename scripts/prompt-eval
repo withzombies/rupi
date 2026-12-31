@@ -30,8 +30,10 @@ def decode(raw, stream):
     reply = {"role": "assistant", "content": ""}
     calls = {}
     finish = None
+    done = False
     for event in events:
         if event == b"[DONE]":
+            done = True
             break
         if not event:
             continue
@@ -59,6 +61,8 @@ def decode(raw, stream):
                 args = fn.get("arguments")
                 if args is not None:
                     call["function"]["arguments"] += args if isinstance(args, str) else encode(args)
+    if stream and not done and not finish:
+        raise ValueError("incomplete provider stream")
     if finish in ("length", "max_tokens", "error", "error_finish"):
         return {}, finish
     if calls:
@@ -260,10 +264,41 @@ def variants(db, row, reply, args):
     return [("original", body)], None
 
 
+def current_turn(db, row, pair):
+    event = db.execute(
+        "SELECT data FROM events WHERE session_id=? AND turn=? AND kind='prompt'",
+        (row["session_id"], row["turn"]),
+    ).fetchone()
+    prompt = json.loads(event[0])["prompt"] if event else None
+    if row["agent"] != "lead" or not prompt:
+        raise ValueError("Need the lead's recorded turn prompt")
+    # The harness also uses the user role for coordination messages.
+    # Match the actual task, including a possible project context prefix.
+    messages = pair[0][1]["messages"]
+    for start in range(len(messages) - 1, 0, -1):
+        candidate = messages[start]
+        content = candidate.get("content")
+        if (
+            candidate["role"] == "user"
+            and isinstance(content, str)
+            and (content == prompt or content.endswith("\n\n[Current task]\n" + prompt))
+        ):
+            for _, body in pair:
+                history = body["messages"]
+                if history[0]["role"] != "system" or history[start] != candidate:
+                    raise ValueError("Expected a shared task and leading system message")
+                body["messages"] = history[:1] + history[start:]
+            return start - 1
+    raise ValueError("Could not locate the recorded turn prompt. No context removed.")
+
+
 def request_bytes(body):
     data = encode(body).encode()
     if len(data) > MAX_REQUEST:
-        raise ValueError(f"Request is {len(data)} bytes. Local comparison limit is {MAX_REQUEST}.")
+        raise ValueError(
+            f"Request is {len(data)} bytes. Local comparison limit is {MAX_REQUEST}. "
+            "For multi-turn lead recordings, try --current-turn to exclude older turns."
+        )
     return data
 
 
@@ -353,6 +388,7 @@ def sample(body, args):
         result["plan"] = {
             "previous": len(prior),
             "retained": sum((items(prior) & items(steps)).values()),
+            "completed": sum(t["status"] == "completed" for t in steps),
             "pending": sum(t["status"] == "pending" for t in steps),
             "active": sum(t["status"] == "in_progress" for t in steps),
         }
@@ -366,14 +402,16 @@ def sample(body, args):
     return result
 
 
-def compare(pair, seq, args):
+def compare(pair, seq, dropped, args):
     # Preflight the entire pair before a single inference. Alternate which
     # variant goes first so one arm does not always get a warm prefix.
-    sizes = {key: len(request_bytes(body)) for key, body in pair}
     for i, seed in enumerate(args.seeds or [None]):
-        for variant, original in reversed(pair) if i % 2 else pair:
-            body = dict(original, seed=seed) if seed is not None else original
+        trial = [(name, dict(body, seed=seed) if seed is not None else body) for name, body in pair]
+        sizes = {key: len(request_bytes(body)) for key, body in trial}
+        for variant, body in reversed(trial) if i % 2 else trial:
             result = dict(variant=variant, seed=seed, request_bytes=sizes[variant])
+            if args.current_turn:
+                result["dropped_messages"] = dropped
             if args.follow_up:
                 result["follow_up_seq"] = seq
             if args.live:
@@ -393,6 +431,11 @@ def main():
         "--details", action="store_true", help="Show active step and worker assignment excerpts"
     )
     p.add_argument("--request", type=int, help="One request sequence number")
+    p.add_argument(
+        "--current-turn",
+        action="store_true",
+        help="Keep the system prompt and the lead's current task, excluding earlier turns",
+    )
     change = p.add_mutually_exclusive_group()
     change.add_argument(
         "--system", type=Path, help="Compare the system prompt with FILE", metavar="FILE"
@@ -419,8 +462,12 @@ def main():
         p.error("--baseline requires --follow-up")
     if (args.seeds or args.next) and not args.live:
         p.error("--next and --seeds require --live")
-    comparing = args.live or args.follow_up or args.system
-    if comparing and not args.request:
+    if not 1 <= args.port <= 65535:
+        p.error("Expected a port between 1 and 65535")
+    if args.seeds and any(n < 0 or n >= 2**64 for n in args.seeds):
+        p.error("Use nonnegative 64-bit seeds")
+    comparing = args.live or args.follow_up or args.system or args.current_turn
+    if (comparing or args.request is not None) and not (0 < (args.request or 0) < 2**63):
         p.error("Select one --request for comparison")
     path = args.session_dir.resolve() / "sessions.sqlite3"
     if path.is_symlink() or not path.is_file():
@@ -431,8 +478,9 @@ def main():
                 print(encode(summary), flush=True)
                 if comparing:
                     pair, seq = variants(db, row, reply, args)
+                    dropped = current_turn(db, row, pair) if args.current_turn else 0
         if comparing:
-            compare(pair, seq, args)
+            compare(pair, seq, dropped, args)
     except (ValueError, sqlite3.Error, OSError, http.client.HTTPException) as e:
         p.error(str(e))
 
