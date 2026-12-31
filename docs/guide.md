@@ -127,7 +127,7 @@ Use `/changes` after a completed, non-plan interactive turn. The diff compares w
 
 Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps. An idle worker reads its messages if reassigned during the same turn.
 
-Start with two or three independent deliverables. Give each file one owner. A worker can read, write, edit, search and run builds under the same permissions as the lead. The default limit is eight workers. Adjust it with `--workers N`. The lead chooses how many workers to start. [How workers, limits and the board interact](swarms.md)
+Split work by independent deliverable and give each file one owner. Workers share the lead’s permissions. The default limit is eight workers. On Superalloy, Rupi uses the concurrency advertised for NemoChonk to set the limit automatically. With 32 streams, the lead can start up to 31 workers. Use `--models` to see the discovered limit or `--workers N` to override it. [How workers, limits and the board interact](swarms.md)
 
 ### Set permissions, even mid-run
 

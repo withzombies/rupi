@@ -76,6 +76,9 @@ impl LiveModel {
 
 #[async_trait::async_trait]
 impl Model for LiveModel {
+    fn suggested_workers(&self) -> Option<usize> {
+        self.choice.borrow().endpoint.suggested_workers()
+    }
     async fn complete(&self, request: Request<'_>) -> Result<Reply> {
         let messages = self.messages(&request);
         if request.agent == "lead" {

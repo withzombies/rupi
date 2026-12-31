@@ -162,3 +162,29 @@ fn profile_idle_workers() {
         start.elapsed()
     );
 }
+
+#[test]
+fn large_rosters_preserve_active_names_before_truncating_details() -> Result<()> {
+    let pool = Pool::new(31);
+    let jobs = (0..31)
+        .map(|i| Job {
+            name: format!("module-{i:02}"),
+            task: format!("Review module {i:02} for {}", "東京".repeat(20)),
+            reuse_for: None,
+        })
+        .collect();
+    pool.submit(jobs, Mode::Swarm)?;
+    for i in 0..31 {
+        pool.activity(&format!("module-{i:02}"), Some("read"));
+    }
+    pool.activity("module-30", None);
+    for who in ["lead", "module-00"] {
+        let roster = pool.status(who);
+        assert!(roster.contains("generating") && roster.contains("after read"));
+        assert!(roster.len() <= ROSTER_BYTES);
+        for i in 0..31 {
+            assert!(roster.contains(&format!("module-{i:02}")), "{roster}");
+        }
+    }
+    Ok(())
+}

@@ -95,3 +95,166 @@ async fn discovered_capacity_is_shared_until_the_last_stream_byte() {
     );
     assert!(catalog.models[0].limits().contains("2 parallel"));
 }
+
+fn nemo_catalog(slots: usize) -> String {
+    json!({"data":[{"id":"nemochonk-nano","owned_by":"superalloy","max_concurrency":slots}]})
+        .to_string()
+}
+
+#[test]
+fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
+    for (catalog, manual, limit) in [
+        (nemo_catalog(32), None, 31),
+        (nemo_catalog(16), None, 15),
+        (nemo_catalog(4), None, 3),
+        (nemo_catalog(1), None, 1),
+        (nemo_catalog(32), Some("8"), 8),
+        (nemo_catalog(2), Some("5"), 5),
+        (nemo_catalog(1024), None, 31),
+        (nemo_catalog(0), None, 8),
+        (
+            json!({"data":[{"id":"nemochonk","max_concurrency":32}]}).to_string(),
+            None,
+            8,
+        ),
+        (
+            json!({"data":[{"id":"other","owned_by":"superalloy","max_concurrency":32}]})
+                .to_string(),
+            None,
+            8,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, handle) = server(vec![catalog, reply(json!({"content":"ok"}))]);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cmd.current_dir(dir.path())
+            .args(["--base-url", &base, "--effort", "high", "-p", "hello"]);
+        if let Some(value) = manual {
+            cmd.args(["--workers", value]);
+        }
+        let response = cmd.output().unwrap();
+        assert!(response.status.success(), "{response:?}");
+        let requests = handle.join().unwrap();
+        let tools = requests[1].1["tools"].as_array().unwrap();
+        let delegate = tools
+            .iter()
+            .find(|t| t["function"]["name"] == "subagent")
+            .unwrap();
+        assert_eq!(
+            delegate["function"]["parameters"]["properties"]["tasks"]["maxItems"],
+            limit
+        );
+    }
+}
+
+#[tokio::test]
+async fn nemo_swarm_can_have_31_workers_and_a_lead_in_flight() -> anyhow::Result<()> {
+    use fixture::{read_request, send_headers};
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let dir = tempfile::tempdir()?;
+    let client = async {
+        let mut cfg = discovery::Config::default();
+        cfg.providers
+            .insert("local".into(), Endpoint::new(Api::OpenAi, base, None)?);
+        let catalog = cfg.discover().await;
+        let choice = &catalog.models[0];
+        let mut agent = Agent::new(
+            Arc::new(choice.endpoint.model(&choice.id)),
+            tools::Workspace::new(dir.path())?,
+        );
+        assert_eq!(agent.workers, 31);
+        assert!(choice.limits().contains("31 workers by default"));
+        agent.max_steps = 6;
+        let result = agent
+            .run(
+                &mut Session::default(),
+                "Check each independent module",
+                Mode::Swarm,
+            )
+            .await?;
+        assert_eq!(result, "verified");
+        anyhow::Ok(())
+    };
+    let provider = async {
+        let mut catalog = socket.accept().await?.0;
+        read_request(&mut catalog).await;
+        let body = nemo_catalog(32);
+        send_headers(&mut catalog, 200, &body).await;
+        catalog.write_all(body.as_bytes()).await?;
+        let mut first = socket.accept().await?.0;
+        let (_, req) = read_request(&mut first).await;
+        let launch = &req["tools"][0]["function"];
+        assert_eq!(launch["parameters"]["properties"]["tasks"]["maxItems"], 31);
+        assert_eq!(req["reasoning_effort"], "none");
+        assert!(req["max_tokens"].as_u64().unwrap() >= 4096);
+        let prompt = req["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            prompt.contains("31") && prompt.contains("independent") && prompt.contains("one batch"),
+            "{prompt}"
+        );
+        let tasks = (0..31)
+            .map(|i| json!({"name":format!("module-{i}"),"task":format!("inspect module {i}")}))
+            .collect::<Vec<_>>();
+        let body = reply(
+            json!({"tool_calls":[{"id":"batch","type":"function","function":{"name":"subagent","arguments":{"tasks":tasks}}}]}),
+        );
+        send_headers(&mut first, 200, &body).await;
+        first.write_all(body.as_bytes()).await?;
+        // Hold all 32 sockets open. A serial scheduler or a smaller shared
+        // stream budget cannot reach the response loop below.
+        let mut team = vec![];
+        let mut lead = None;
+        for _ in 0..32 {
+            let mut conn = socket.accept().await?.0;
+            let (_, req) = read_request(&mut conn).await;
+            if req["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("swarm lead")
+            {
+                assert!(lead.replace(conn).is_none());
+            } else {
+                team.push(conn);
+            }
+        }
+        assert_eq!(team.len(), 31);
+        for mut conn in team {
+            let body = reply(json!({"content":"checked"}));
+            send_headers(&mut conn, 200, &body).await;
+            conn.write_all(body.as_bytes()).await?;
+        }
+        let mut lead = lead.unwrap();
+        let body = reply(
+            json!({"tool_calls":[{"id":"sync","function":{"name":"board","arguments":{"wait":1}}}]}),
+        );
+        send_headers(&mut lead, 200, &body).await;
+        lead.write_all(body.as_bytes()).await?;
+        loop {
+            let mut conn = socket.accept().await?.0;
+            let (_, req) = read_request(&mut conn).await;
+            let body = reply(json!({"content":"verified"}));
+            send_headers(&mut conn, 200, &body).await;
+            conn.write_all(body.as_bytes()).await?;
+            if req["messages"]
+                .to_string()
+                .matches("Report: checked")
+                .count()
+                == 31
+            {
+                break;
+            }
+        }
+        anyhow::Ok(())
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(client, provider)
+    })
+    .await??;
+    Ok(())
+}

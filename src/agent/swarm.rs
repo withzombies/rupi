@@ -580,9 +580,9 @@ struct Activity {
     since: tokio::time::Instant,
 }
 impl Activity {
-    fn status(&self) -> String {
+    fn progress(&self) -> String {
         let seconds = self.since.elapsed().as_secs();
-        let state = if let Some(what) = &self.preparing {
+        if let Some(what) = &self.preparing {
             format!("preparing {what} · {seconds}s")
         } else if self.generating {
             if self.tool.is_empty() {
@@ -594,8 +594,7 @@ impl Activity {
             "queued".to_string()
         } else {
             format!("{} {seconds}s", self.tool)
-        };
-        format!("{} · {state}", self.task)
+        }
     }
 }
 impl Pool {
@@ -673,22 +672,34 @@ impl Pool {
     fn status_for(&self, state: &State, who: &str) -> String {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
-        let active = state
-            .active
-            .iter()
-            .map(|(name, activity)| format!("{name} ({})", activity.status()))
-            .collect::<Vec<_>>();
-        let mut status = format!(
-            "Active: [{}]. Idle: [{}].",
-            active.join(", "),
-            idle.join(", ")
-        );
+        let prefix = if who == "lead" {
+            format!("{} ", self.slots(state))
+        } else {
+            String::new()
+        };
+        let idle = idle.join(", ");
+        let roster = |describe: fn(&str, &Activity) -> String| {
+            let active = state
+                .active
+                .iter()
+                .map(|(name, activity)| describe(name, activity))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{prefix}Active: [{active}]. Idle: [{idle}].")
+        };
+        // Drop task descriptions before live progress, and progress before names.
+        let mut status = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
+        if status.len() > ROSTER_BYTES {
+            status = roster(|name, a| format!("{name} ({})", a.progress()));
+        }
+        if status.len() > ROSTER_BYTES {
+            status = roster(|name, _| name.to_owned());
+        }
         if who == "lead" {
-            status = format!("{} {status}", self.slots(state));
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
-            status.truncate(status.floor_char_boundary(ROSTER_BYTES));
+            status.truncate(status.floor_char_boundary(ROSTER_BYTES - "…".len()));
             status.push('…');
         }
         status

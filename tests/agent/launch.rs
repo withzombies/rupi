@@ -205,3 +205,48 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
         );
     }
 }
+
+#[tokio::test]
+async fn wide_swarms_batch_independent_work_without_forcing_redundant_assignments() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("README"), "modules")?;
+    let mut a = agent(&root);
+    a.workers = 31;
+    a.access = Access::Write;
+    a.model = respond(|r| {
+        if r.agent != "lead" {
+            return Ok(say("checked"));
+        }
+        if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+            let tasks = &r.tools[0].schema["properties"]["tasks"];
+            assert_eq!(tasks["minItems"], 2);
+            assert_eq!(tasks["maxItems"], 31);
+            assert!(
+                r.system.contains("one batch") && r.system.contains("avoid duplicate"),
+                "{}",
+                r.system
+            );
+            assert!(
+                matches!(r.messages.last(),Some(Message::User(s)) if s.contains("independent") && s.contains("one call"))
+            );
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"one","task":"check path 1"},{"name":"two","task":"check path 2"}]}),
+            ));
+        }
+        if r.tools.iter().any(|t| t.name == "board") {
+            return Ok(say("done"));
+        }
+        Ok(call("ls", json!({})))
+    });
+    assert_eq!(
+        a.run(
+            &mut Session::default(),
+            "Inspect the two requested paths",
+            Mode::Swarm
+        )
+        .await?,
+        "done"
+    );
+    Ok(())
+}

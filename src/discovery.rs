@@ -66,6 +66,10 @@ impl Choice {
         if let Some(n) = self.endpoint.max_concurrency() {
             limits.push(format!("{n} parallel"));
         }
+        if let Some(n) = self.endpoint.suggested_workers() {
+            let unit = if n == 1 { "worker" } else { "workers" };
+            limits.push(format!("{n} {unit} by default"));
+        }
         limits.join(" · ")
     }
     pub fn label(&self) -> String {
@@ -129,7 +133,7 @@ impl Config {
                             continue;
                         }
                         let mut endpoint = ep.clone();
-                        endpoint.profile_effort = entry.effort;
+                        endpoint.profile = entry.profile;
                         if let Some(limit) = entry.max_concurrency
                             && endpoint.max_concurrency().is_none_or(|n| n > limit)
                         {
@@ -140,11 +144,11 @@ impl Config {
                         }
                         // The Superalloy NemoChonk profile needs room for reasoning
                         // and a complete edit. A caller's explicit limit wins.
-                        if entry.effort.is_some()
+                        if let Some(profile) = entry.profile
                             && endpoint.requested_max_tokens().is_none()
                             && endpoint.max_tokens == 8192
                         {
-                            endpoint.max_tokens = 32768;
+                            endpoint.max_tokens = profile.max_tokens;
                         }
                         let mut choice = Choice {
                             vision: entry.vision,

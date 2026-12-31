@@ -78,7 +78,7 @@ async fn tab_waits_for_the_whole_turn_and_keeps_later_drafts_separate() -> Resul
     ui.submit("/vision on");
     // With two steps the lead must join its worker before reporting.
     ui.settings.max_steps = 2;
-    ui.settings.workers = 1;
+    ui.settings.workers = Some(1);
     ui.start("initial", Mode::Swarm);
     let lead = model.next(&mut ui).await;
     assert_eq!(lead.agent, "lead");

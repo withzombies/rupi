@@ -19,9 +19,11 @@ pub(super) enum Decision {
 }
 
 impl Recovery {
-    pub fn options(&mut self, mode: Mode, stage: Stage) -> StepOptions {
+    pub fn options(&mut self, mode: Mode, stage: Stage, workers: usize) -> StepOptions {
         let cap = match stage {
             Stage::Inspect => Some(1024),
+            // Keep room for a single batch of up to 32 named assignments.
+            Stage::Assign | Stage::Regroup if workers > 16 => Some(4096),
             Stage::Assign | Stage::Regroup | Stage::FinishGoal => Some(2048),
             _ => None,
         };
@@ -29,6 +31,7 @@ impl Recovery {
             require_tool: cap.is_some(),
             max_tokens: cap.map(|n| if self.truncated { n * 2 } else { n }),
             prefer_direct: std::mem::take(&mut self.direct)
+                || stage == Stage::Assign
                 || (mode == Mode::Plan && !self.invalid),
         }
     }

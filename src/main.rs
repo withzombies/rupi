@@ -167,9 +167,9 @@ struct Cli {
     /// Give each worker a separate Git worktree from HEAD for manual integration
     #[arg(long)]
     worker_worktrees: bool,
-    /// Maximum concurrently active workers
-    #[arg(long, default_value_t = 8)]
-    workers: usize,
+    /// Maximum active workers (default 8, or up to 31 on Superalloy NemoChonk)
+    #[arg(long)]
+    workers: Option<usize>,
     /// Steps per agent (default 48, unlimited for persistent leads)
     #[arg(long)]
     max_steps: Option<usize>,
@@ -331,7 +331,7 @@ struct Settings {
     worker_worktrees: bool,
     workspace: Workspace,
     access: Access,
-    workers: usize,
+    workers: Option<usize>,
     max_steps: usize,
     max_requests: Option<usize>,
     max_idle_steps: Option<u32>,
@@ -342,7 +342,9 @@ impl Settings {
         let mut agent = Agent::new(model, self.workspace.clone());
         agent.access = self.access;
         agent.observer = observer;
-        agent.workers = self.workers;
+        if let Some(limit) = self.workers {
+            agent.workers = limit;
+        }
         agent.worker_worktrees = self.worker_worktrees;
         agent.max_steps = self.max_steps;
         agent.max_requests = self.max_requests;
@@ -384,7 +386,7 @@ async fn main() -> std::process::ExitCode {
 }
 async fn run(mut cli: Cli, outcomes: OutcomeLog) -> Result<()> {
     ensure!(
-        cli.max_steps != Some(0) && cli.workers > 0,
+        cli.max_steps != Some(0) && cli.workers != Some(0),
         "worker and step limits must be positive"
     );
     ensure!(

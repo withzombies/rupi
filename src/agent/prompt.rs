@@ -88,11 +88,17 @@ impl Agent {
             (Access::Read, 1) => {
                 "[rupi] Inspection is over. Call subagent with one worker. Request findings and evidence only."
             }
+            (Access::Read, 9..) => {
+                "[rupi] Inspection is over. Launch at least two workers in one call to subagent. Cover all independent questions now within the worker limit. Request findings and evidence only."
+            }
             (Access::Read, _) => {
                 "[rupi] Inspection is over. Launch at least two workers together in one call to subagent. Give logic and coverage independent questions. Request findings and evidence only."
             }
             (_, 1) => {
                 "[rupi] Inspection is over. Call subagent with one worker. For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
+            }
+            (_, 9..) => {
+                "[rupi] Inspection is over. Launch at least two workers in one call to subagent. Batch all independent tasks within the worker limit. For requests to build, fix or improve, assign implementation and regression tests to separate owners. For review-only requests, ask for findings only."
             }
             _ => {
                 "[rupi] Inspection is over. Launch at least two workers together in one call to subagent, for example logic and coverage. For requests to build, fix or improve, assign a worker to implement one concrete behavior now. Give its regression test a separate owner. For review-only requests or questions, ask for findings only."
@@ -113,11 +119,16 @@ impl Agent {
         } else {
             "For changes, assign the missing implementation and runnable regression tests this round. Give each worker separate files and a shared expected behavior. Trust existing code over stale docs. For review-only work, request findings without edits. Example for a formatting fix: one worker preserves label casing, another adds a failing test for a mixed-case name."
         };
+        let parallel = if self.workers > 8 {
+            " Launch all ready independent tasks in one batch within the limit. Split by module or check, avoid duplicate work and leave spare slots when work is serial."
+        } else {
+            ""
+        };
         if stage == Stage::Regroup {
             return format!(
                 "You lead a persistent swarm. All workers are idle. If verified work meets the user's explicit stopping condition, \
                  call finish_persistent with status user_limit now and quote that instruction exactly. \
-                 Otherwise keep working. Workers can {abilities}. {split} \
+                 Otherwise keep working. Workers can {abilities}.{parallel} {split} \
                  Use subagent for the next independent tasks (1–{} workers). Reuse idle names and act on existing findings. \
                  This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect external waits.",
                 self.workers
@@ -129,7 +140,7 @@ impl Agent {
             n => format!("2–{n} named workers"),
         };
         format!(
-            "You are rupi, the swarm lead. Call subagent once now with {count}. They can {abilities}. {split} Integrate and verify."
+            "You are rupi, the swarm lead. Call subagent once now with {count}. They can {abilities}.{parallel} {split} Integrate and verify."
         )
     }
 

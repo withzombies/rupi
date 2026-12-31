@@ -69,6 +69,19 @@ impl Effort {
         }
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) struct Profile {
+    pub effort: Effort,
+    pub max_tokens: u32,
+    worker_ceiling: usize,
+}
+
+const SUPERALLOY_NEMO: Profile = Profile {
+    effort: Effort::Low,
+    max_tokens: 32768,
+    worker_ceiling: 31,
+};
+
 #[derive(Clone)]
 pub struct Endpoint {
     pub trace: Option<Arc<dyn Trace>>,
@@ -80,7 +93,7 @@ pub struct Endpoint {
     requested_max: Option<u32>,
     /// An explicit override, including Default to defer to the provider.
     pub effort: Option<Effort>,
-    pub(crate) profile_effort: Option<Effort>,
+    pub(crate) profile: Option<Profile>,
     pub stream: bool,
     capacity: Option<(usize, Arc<Semaphore>)>,
 }
@@ -128,7 +141,7 @@ pub(crate) struct Entry {
     pub context: Option<u64>,
     pub output_limit: Option<u32>,
     pub input_limit: Option<u64>,
-    pub effort: Option<Effort>,
+    pub profile: Option<Profile>,
 }
 fn positive(v: &Value) -> Option<u64> {
     v.as_u64().filter(|n| *n > 0)
@@ -164,7 +177,13 @@ impl Endpoint {
     }
     /// Effective effort for ordinary requests, including discovered defaults.
     pub fn reasoning_effort(&self) -> Option<Effort> {
-        self.effort.or(self.profile_effort)
+        self.effort.or(self.profile.map(|p| p.effort))
+    }
+    /// Leave a stream for the lead on profiled servers. A single-stream
+    /// server can still run a worker and its lead in alternation.
+    pub fn suggested_workers(&self) -> Option<usize> {
+        let ceiling = self.profile?.worker_ceiling;
+        Some(self.max_concurrency()?.saturating_sub(1).clamp(1, ceiling))
     }
     pub fn api(&self) -> Api {
         self.api
@@ -200,7 +219,7 @@ impl Endpoint {
             max_tokens: 8192,
             requested_max: None,
             effort: None,
-            profile_effort: None,
+            profile: None,
             stream: true,
             trace: None,
             capacity: None,
@@ -278,10 +297,10 @@ impl Endpoint {
                     }
                 })
                 .and_then(|n| n.try_into().ok());
-                let effort = (self.api == Api::OpenAi
+                let profile = (self.api == Api::OpenAi
                     && (m["owned_by"] == "superalloy" || m["superalloy"].is_object())
                     && id.to_ascii_lowercase().contains("nemochonk"))
-                .then_some(Effort::Low);
+                .then_some(SUPERALLOY_NEMO);
                 let max_concurrency = metadata(&[
                     "/max_concurrency",
                     "/superalloy/max_concurrency",
@@ -292,7 +311,7 @@ impl Endpoint {
                 .filter(|n| *n <= Semaphore::MAX_PERMITS);
                 entries.push(Entry {
                     max_concurrency,
-                    effort,
+                    profile,
                     vision: vision(m),
                     id: id.into(),
                     loaded: m["loaded"] == true || m["status"] == "loaded",
@@ -527,7 +546,7 @@ impl HttpModel {
             && r.options.max_tokens.is_some_and(|n| n <= 2048);
         let effort = if open
             && ep.effort.is_none()
-            && ep.profile_effort == Some(Effort::Low)
+            && ep.reasoning_effort() == Some(Effort::Low)
             && (short_named_call || r.options.prefer_direct)
         {
             Some(Effort::None)
@@ -821,6 +840,9 @@ impl Output {
 }
 #[async_trait::async_trait]
 impl Model for HttpModel {
+    fn suggested_workers(&self) -> Option<usize> {
+        self.endpoint.suggested_workers()
+    }
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let ep = &self.endpoint;
         let path = if ep.api == Api::OpenAi {

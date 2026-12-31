@@ -169,6 +169,11 @@ pub struct Request<'a> {
 }
 #[async_trait::async_trait]
 pub trait Model: Send + Sync {
+    /// Suggested worker count for a new agent, excluding the lead. Explicit
+    /// worker limits override this hint. HTTP stream limits apply separately.
+    fn suggested_workers(&self) -> Option<usize> {
+        None
+    }
     async fn complete(&self, request: Request<'_>) -> anyhow::Result<Reply>;
 }
 #[derive(Clone, Debug)]

@@ -59,7 +59,7 @@ pub(super) fn ui() -> Ui {
     let settings = Settings {
         workspace: Workspace::new(".").unwrap(),
         access: Access::Ask,
-        workers: 4,
+        workers: Some(4),
         max_steps: 8,
         worker_worktrees: false,
         lsp_socket: None,

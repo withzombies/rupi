@@ -346,6 +346,7 @@ impl Run<'_> {
 }
 impl Agent {
     pub fn new(model: Arc<dyn Model>, workspace: Workspace) -> Self {
+        let workers = model.suggested_workers().unwrap_or(8);
         Self {
             model,
             workspace,
@@ -358,7 +359,7 @@ impl Agent {
             max_steps: usize::MAX,
             max_requests: None,
             max_idle_steps: None,
-            workers: 8,
+            workers,
             instructions: String::new(),
             approved_check: None,
             search: None,

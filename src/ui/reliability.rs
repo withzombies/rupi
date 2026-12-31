@@ -138,7 +138,7 @@ async fn search_saved_answers_locally() -> Result<()> {
 #[tokio::test]
 async fn controls_show_scope_and_allow_individual_worker_cancel() -> Result<()> {
     let (_root, mut ui, mut model) = testing::project()?;
-    ui.settings.workers = 1;
+    ui.settings.workers = Some(1);
     ui.submit("/access");
     assert!(testing::shown(&ui).contains("Workspace"));
     ui.submit("/swarm inspect");

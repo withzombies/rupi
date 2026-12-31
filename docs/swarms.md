@@ -117,7 +117,11 @@ For parallel experiments, `--worker-worktrees` creates a branch and checkout und
 
 Workers report their checkout paths. Inspect each with `git -C PATH status --short` and `git -C PATH diff`. Review untracked files separately. To integrate selected work, commit it in that checkout and cherry-pick the commit in the primary checkout when authorized. Rupi leaves these branches and worktrees in place for review. A passing test in a worker checkout covers only that checkout.
 
-`--workers` limits active workers. The lead is separate. The `subagent` schema shows the configured limit throughout the work phase. Launch results, board updates and direct reports tell the lead how many slots are free. Rupi checks the entire batch against actual capacity before starting anyone. If the batch is too large, the lead can reduce it or wait for a worker to finish.
+Rupi defaults to eight active workers. For NemoChonk on Superalloy’s OpenAI-compatible API, Rupi uses the advertised stream count minus one for the lead, with a minimum of one worker and a maximum of 31. A single stream serves the worker and lead in turn. Without capacity information, the default stays at eight. Check `rupi --provider superalloy --models` for the detected limit.
+
+With 32 streams the lead can start 31 workers in a single call. For a broad review, ask it to split the work by module and give each worker a distinct question. The lead can leave slots free when tasks depend on one another. If other processes share the server, use `--workers N` to set a smaller team.
+
+`--workers` overrides the active worker limit. The lead is separate. The `subagent` schema shows the configured limit throughout the work phase. Launch results, board updates and direct reports tell the lead how many slots are free. Rupi checks the entire batch against actual capacity before starting anyone. If the batch is too large, the lead can reduce it or wait for a worker to finish.
 
 An advertised `max_concurrency` limits simultaneous HTTP streams for the selected model, shared across the lead and workers. A slot stays occupied through the response body. If an engine advertises two slots and you start eight workers, the other requests queue. Rupi retries explicit 429, 503 and 529 rejections at most twice. Interrupted streams never dispatch partial calls.
 
@@ -125,7 +129,7 @@ The coding agent checks the complete batch for JSON object arguments, nonempty t
 
 A regular swarm defaults to 48 steps per agent. With `--persistent --swarm` or `/persistent-swarm TASK`, the lead continues after its first report. Each persistent worker gets a fresh default allowance of 48 steps per assignment. An explicit `--max-steps` applies across all assignments for a given name during a turn, including follow-ups. The lead has its own limit. `--max-requests` adds a shared turn budget. A swarm needs at least two lead steps to launch and collect reports. The preliminary inspection needs a third step. Leave room for integration and retries on real projects.
 
-To keep startup short, the lead requests at most 1,024 output tokens for inspection and 2,048 for assigning workers. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
+The lead requests at most 1,024 output tokens for inspection. For assignments it requests up to 2,048 tokens, or 4,096 when the worker limit exceeds 16. If a response hits its limit, one retry can double that request within your configured ceiling. If inspection still runs out of room, the lead moves on with the file list and conversation. No partial calls run. Implementation uses the normal output budget.
 
 The lead's `board` tool can wait up to 120 seconds and wakes on posts. Workers can wait up to 30 seconds for a dependency. After repeated empty polls the lead pauses between requests, with an immediate wake-up on a message. This preserves inference time for actual work. A long worker assignment can still take many minutes. Open `/agents` to see which tool it last used.
 

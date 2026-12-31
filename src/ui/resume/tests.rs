@@ -278,7 +278,7 @@ async fn start_persistent_swarm(
     ui: &mut Ui,
     model: &mut testing::Script,
 ) -> (testing::Inference, testing::Inference) {
-    ui.settings.workers = 1;
+    ui.settings.workers = Some(1);
     ui.start("inspect", Mode::PersistentSwarm);
     let mut lead = model.next(ui).await;
     if !lead.tools.iter().any(|s| s == "subagent") {
