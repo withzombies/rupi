@@ -491,3 +491,89 @@ fn continue_recovers_an_interrupted_followup_once_before_any_tool_runs() -> anyh
     }
     Ok(())
 }
+
+#[test]
+fn resumed_requests_preserve_prefixes_and_reflect_current_permissions_and_rules() {
+    // Restart the actual CLI against the same journal after every operation.
+    // Visit every combination, including a no-op restart and a return to a
+    // previous setup. Compare the provider's requests, not the prompt builder.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let catalog = json!({"data":[{"id":"fixture"}]}).to_string();
+    let states = [
+        ("initial", 2, "write"),
+        ("initial", 2, "write"),
+        ("updated", 2, "write"),
+        ("updated", 5, "write"),
+        ("initial", 5, "write"),
+        ("initial", 5, "read"),
+        ("updated", 5, "read"),
+        ("updated", 2, "read"),
+        ("initial", 2, "read"),
+        ("initial", 2, "write"),
+    ];
+    let (base, handle) = server(
+        states
+            .iter()
+            .flat_map(|_| [catalog.clone(), reply(json!({"content":"noted"}))])
+            .collect(),
+    );
+    for (turn, (rule, workers, access)) in states.into_iter().enumerate() {
+        std::fs::write(root.join("AGENTS.md"), format!("project-rule-{rule}")).unwrap();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        command
+            .current_dir(&root)
+            .args(["--base-url", &base, "--session-dir"])
+            .arg(temp.path().join("journal"))
+            .args([
+                "--workers",
+                &workers.to_string(),
+                "--access",
+                access,
+                "-p",
+                &format!("question {turn}"),
+            ]);
+        if turn != 0 {
+            command.arg("--continue");
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "turn {turn}: {out:?}");
+    }
+    let requests = handle.join().unwrap();
+    assert_eq!(requests.len(), states.len() * 2);
+    let mut headers = std::collections::HashMap::new();
+    let mut instructions = std::collections::HashMap::new();
+    let mut history = vec![];
+    for (turn, (pair, (rule, workers, access))) in requests.chunks_exact(2).zip(states).enumerate()
+    {
+        let request = &pair[1].1;
+        let messages = request["messages"].as_array().unwrap();
+        let tools = request["tools"].as_array().unwrap();
+        let tool = |name| tools.iter().find(|t| t["function"]["name"] == name);
+        assert_eq!(tool("write").is_some(), access == "write");
+        assert!(tool("ask_user").is_none() && tool("ask_user_async").is_none());
+        assert_eq!(
+            tool("subagent").unwrap()["function"]["parameters"]["properties"]["tasks"]["maxItems"],
+            workers
+        );
+        let header = (&messages[0], tools);
+        assert_eq!(*headers.entry((workers, access)).or_insert(header), header);
+        let rules = messages[1]["content"].as_str().unwrap();
+        assert!(rules.contains(&format!("project-rule-{rule}")));
+        assert_eq!(*instructions.entry(rule).or_insert(rules), rules);
+        assert_eq!(
+            request["messages"]
+                .to_string()
+                .matches("project-rule-")
+                .count(),
+            1
+        );
+        assert!(rules.ends_with("question 0"));
+        if turn > 0 {
+            history.push(json!({"role":"assistant","content":"noted"}));
+            history.push(json!({"role":"user","content":format!("question {turn}")}));
+        }
+        assert_eq!(messages[2..], history, "rewrote history on turn {turn}");
+    }
+}
