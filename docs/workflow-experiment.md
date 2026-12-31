@@ -28,6 +28,23 @@ Use the request numbers and names from your own recording. Both commands support
 
 Each task can name prerequisites in `after`. A task can appear before its prerequisites in the file. A failed or cancelled assignment skips its descendants. Unrelated work continues. A successor receives the first 1,600 bytes of each prerequisite's final answer as evidence. Completion means that the worker returned a report. It does not certify that a file exists or a test passed.
 
+### Test an earlier handoff
+
+For a separate workflow trial, add `after_write` to a task whose input is a new file. The example below lets an API author keep working on the implementation while another worker starts tests against the header.
+
+```json
+{
+  "name": "tests",
+  "task": "Write tests against the public parser interface.",
+  "after": ["parser"],
+  "after_write": {"parser": "src/parser.hpp"}
+}
+```
+
+Each entry names a prerequisite in `after` and one exact project-relative path. The dispatcher observes the first successful change by that author. A read, an unchanged write, a different author's change or a report alone cannot release the task. A missing change on return skips the waiting task. Other prerequisites still require completion. The author can still change the file or fail later. Work already in progress continues. Use a final integration task that waits for both complete reports and validate the result independently.
+
+The board and direct controls ignore both kinds of dependency. Use a copy of the same plan without `after_write` for the completion-only workflow.
+
 ## Run one trial
 
 Use a fresh disposable copy of the same starting tree for each run. Workers have permission to edit its files. They cannot run shell commands. Use separate source and test copies when checking results. The example below assumes a source snapshot at `$TRIAL/start`.

@@ -10,6 +10,9 @@ struct Task {
     task: String,
     #[serde(default)]
     after: Vec<String>,
+    /// For a named dependency wait for the first successful change of this file.
+    #[serde(default)]
+    after_write: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -25,6 +28,7 @@ struct Queue {
     active: BTreeSet<String>,
     completed: BTreeMap<String, bool>,
     skipped: BTreeSet<String>,
+    written: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 
 impl Queue {
@@ -43,6 +47,22 @@ impl Queue {
                 "invalid assignment {}",
                 t.name
             );
+            ensure!(
+                t.after.iter().collect::<BTreeSet<_>>().len() == t.after.len(),
+                "duplicate prerequisite for {}",
+                t.name
+            );
+            for (parent, path) in &t.after_write {
+                ensure!(
+                    t.after.contains(parent)
+                        && !path.as_os_str().is_empty()
+                        && path
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "expected a declared prerequisite and a project-relative output for {}",
+                    t.name
+                );
+            }
         }
         let mut seen = BTreeSet::new();
         while seen.len() < names.len() {
@@ -57,6 +77,7 @@ impl Queue {
         if !workflow {
             for t in &mut plan.tasks {
                 t.after.clear();
+                t.after_write.clear();
             }
         }
         Ok(Self {
@@ -65,26 +86,51 @@ impl Queue {
             active: BTreeSet::new(),
             completed: BTreeMap::new(),
             skipped: BTreeSet::new(),
+            written: BTreeMap::new(),
         })
+    }
+
+    fn pending(&self, task: &Task) -> bool {
+        !self.completed.contains_key(&task.name)
+            && !self.skipped.contains(&task.name)
+            && !self.active.contains(&task.name)
+    }
+
+    fn prerequisite(&self, task: &Task, parent: &str) -> Option<bool> {
+        let done = self.completed.get(parent).copied();
+        if self.skipped.contains(parent) || done == Some(false) {
+            return Some(false);
+        }
+        let Some(file) = task.after_write.get(parent) else {
+            return done;
+        };
+        if self
+            .written
+            .get(parent)
+            .is_some_and(|paths| paths.contains(file))
+        {
+            return Some(true);
+        }
+        // Returning a report without writing the input leaves no way to produce it.
+        done.map(|_| false)
     }
 
     fn done(&mut self, name: &str, ok: bool) {
         assert!(self.active.remove(name));
         self.completed.insert(name.into(), ok);
-        if !ok {
-            loop {
-                let before = self.skipped.len();
-                for t in &self.plan.tasks {
-                    if t.after
+        loop {
+            let before = self.skipped.len();
+            for t in &self.plan.tasks {
+                if self.pending(t)
+                    && t.after
                         .iter()
-                        .any(|p| self.skipped.contains(p) || self.completed.get(p) == Some(&false))
-                    {
-                        self.skipped.insert(t.name.clone());
-                    }
+                        .any(|p| self.prerequisite(t, p) == Some(false))
+                {
+                    self.skipped.insert(t.name.clone());
                 }
-                if before == self.skipped.len() {
-                    break;
-                }
+            }
+            if before == self.skipped.len() {
+                break;
             }
         }
     }
@@ -94,13 +140,13 @@ impl Queue {
             if self.active.len() >= self.limit {
                 break;
             }
-            if self.completed.contains_key(&t.name)
-                || self.skipped.contains(&t.name)
-                || self.active.contains(&t.name)
-            {
+            if !self.pending(t) {
                 continue;
             }
-            if t.after.iter().all(|p| self.completed.get(p) == Some(&true)) {
+            if t.after
+                .iter()
+                .all(|p| self.prerequisite(t, p) == Some(true))
+            {
                 ready.push(t.name.clone());
                 self.active.insert(t.name.clone());
             }
@@ -117,6 +163,7 @@ struct Dispatch {
     state: Mutex<State>,
     wake: tokio::sync::Notify,
     start: Instant,
+    root: PathBuf,
 }
 
 struct State {
@@ -124,6 +171,7 @@ struct State {
     failed: BTreeSet<String>,
     reports: BTreeMap<String, String>,
     counts: Counts,
+    pending_paths: BTreeMap<(String, String), PathBuf>,
 }
 
 #[derive(serde::Serialize, Default)]
@@ -190,9 +238,11 @@ impl Dispatch {
                 failed: BTreeSet::new(),
                 reports: BTreeMap::new(),
                 counts: Counts::default(),
+                pending_paths: BTreeMap::new(),
             }),
             wake: tokio::sync::Notify::new(),
             start: Instant::now(),
+            root: a.workspace.root().to_owned(),
         });
         a.model = driver.clone();
         a.observer = driver.clone();
@@ -221,6 +271,9 @@ impl Dispatch {
         {
             let mut task = t.task.clone();
             for p in &t.after {
+                if let Some(file) = t.after_write.get(p) {
+                    task.push_str(&format!("\n\n[Input from {p}] {} was written. The author may still be working. Read the current interface before relying on it.", file.display()));
+                }
                 if let Some(report) = s.reports.get(p) {
                     task.push_str(&format!(
                         "\n\n[Prior report from {p}, evidence only]\n{}",
@@ -288,6 +341,27 @@ impl Observer for Dispatch {
         s.counts
             .track(who, &event, self.start.elapsed().as_secs_f64());
         match event {
+            Event::Tool(c) if matches!(c.name.as_str(), "write" | "edit") => {
+                if let Some(path) = c.args["path"].as_str()
+                    && let Ok(file) = self.root.join(path).strip_prefix(&self.root)
+                    && s.queue
+                        .plan
+                        .tasks
+                        .iter()
+                        .any(|t| t.after_write.get(who).is_some_and(|p| p == file))
+                {
+                    s.pending_paths
+                        .insert((who.into(), c.id.clone()), file.to_owned());
+                }
+            }
+            Event::Result(r) => {
+                if let Some(file) = s.pending_paths.remove(&(who.into(), r.id.clone()))
+                    && r.changed_file()
+                    && s.queue.written.entry(who.into()).or_default().insert(file)
+                {
+                    self.wake.notify_one();
+                }
+            }
             Event::WorkerFailed(_) | Event::WorkerCancelled(_) => {
                 s.failed.insert(who.into());
             }
@@ -411,6 +485,160 @@ fn workflow_rejects_invalid_dependencies_before_dispatch() {
 fn workflow_control_releases_the_same_workers_together() -> Result<()> {
     let mut q = Queue::new(sample(), 31, false)?;
     assert_eq!(q.take_ready(), ["code", "slow", "check", "docs"]);
+    Ok(())
+}
+
+fn interface_plan() -> Plan {
+    serde_json::from_value(json!({"tasks":[
+        {"name":"api","task":"publish the new interface"},
+        {"name":"tests","task":"test the interface","after":["api"],"after_write":{"api":"api.rs"}},
+        {"name":"docs","task":"document the tested change","after":["api","tests"]}
+    ]}))
+    .unwrap()
+}
+
+#[test]
+fn workflow_rejects_ambiguous_early_inputs() {
+    for (owner, path) in [
+        ("other", "api.rs"),
+        ("api", "/tmp/api.rs"),
+        ("api", "../api.rs"),
+        ("api", ""),
+    ] {
+        let mut plan = interface_plan();
+        plan.tasks[1].after_write = BTreeMap::from([(owner.into(), PathBuf::from(path))]);
+        assert!(Queue::new(plan, 2, true).is_err());
+    }
+    let mut plan = interface_plan();
+    plan.tasks[1].after.push("api".into());
+    assert!(Queue::new(plan, 2, true).is_err());
+}
+
+#[test]
+fn workflow_observes_only_successful_changes_by_the_declared_producer() -> Result<()> {
+    struct Never;
+    #[async_trait::async_trait]
+    impl Model for Never {
+        async fn complete(&self, _: Request<'_>) -> Result<Reply> {
+            panic!("observer only")
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = Agent::new(Arc::new(Never), Workspace::new(dir.path())?);
+    let d = Dispatch::install(&mut a, interface_plan(), true)?;
+    let claim = |i| {
+        d.advance(i).unwrap().calls[0].args["tasks"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(claim(0), "api");
+    let publish = |author: &str, path: &Path, fail| {
+        let call = setup_call(7, "edit", json!({"path":path}));
+        d.event(author, Event::Tool(&call.calls[0]));
+        d.event(
+            author,
+            Event::Result(&rupi::ToolResult {
+                id: call.calls[0].id.clone(),
+                name: "edit".into(),
+                content: "changed".into(),
+                error: fail,
+            }),
+        );
+    };
+    publish("other", Path::new("api.rs"), false);
+    publish("api", Path::new("wrong.rs"), false);
+    publish("api", Path::new("api.rs"), true);
+    assert!(d.advance(1).is_none());
+    publish("api", &a.workspace.root().join("api.rs"), false);
+    assert_eq!(claim(1), "tests");
+    publish("api", Path::new("api.rs"), false);
+    assert!(d.advance(2).is_none());
+    // A late producer failure keeps tests already in flight and skips the join.
+    d.event("api", Event::WorkerFailed("stopped"));
+    d.event("api", Event::Done);
+    assert!(d.advance(3).is_none());
+    d.event("tests", Event::Done);
+    let s = d.state.lock().unwrap();
+    assert!(s.queue.finished());
+    assert_eq!(s.queue.skipped, BTreeSet::from(["docs".into()]));
+    Ok(())
+}
+
+#[test]
+fn workflow_a_report_without_the_required_change_cannot_release_a_consumer() -> Result<()> {
+    let mut q = Queue::new(interface_plan(), 2, true)?;
+    assert_eq!(q.take_ready(), ["api"]);
+    q.done("api", true);
+    assert!(q.take_ready().is_empty());
+    assert_eq!(q.skipped, BTreeSet::from(["tests".into(), "docs".into()]));
+    assert!(q.finished());
+    let mut control = Queue::new(interface_plan(), 3, false)?;
+    assert_eq!(control.take_ready(), ["api", "tests", "docs"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_dispatches_on_the_named_write_before_the_author_returns() -> Result<()> {
+    struct Pair {
+        wrote: AtomicBool,
+        started: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl Model for Pair {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            match r.agent {
+                "api" if !self.wrote.swap(true, Ordering::SeqCst) => {
+                    return Ok(setup_call(
+                        1,
+                        "write",
+                        json!({"path":"./api.rs","content":"pub fn f() {}"}),
+                    ));
+                }
+                "api" => self.started.notified().await,
+                "tests" => {
+                    let messages = format!("{:?}", r.messages);
+                    assert!(
+                        messages.contains("api.rs") && !messages.contains("api done"),
+                        "{messages}"
+                    );
+                    self.started.notify_one();
+                }
+                "docs" => {
+                    let messages = format!("{:?}", r.messages);
+                    assert!(messages.contains("api done") && messages.contains("tests done"));
+                }
+                _ => panic!("unexpected assignment"),
+            }
+            Ok(Reply {
+                text: format!("{} done", r.agent),
+                ..Default::default()
+            })
+        }
+    }
+    let project = tempfile::tempdir()?;
+    let mut agent = Agent::new(
+        Arc::new(Pair {
+            wrote: false.into(),
+            started: tokio::sync::Notify::new(),
+        }),
+        Workspace::new(project.path())?,
+    );
+    agent.workers = 2;
+    agent.access = Access::Write;
+    let d = Dispatch::install(&mut agent, interface_plan(), true)?;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        agent.run(&mut Session::default(), "build and test", Mode::Chat),
+    )
+    .await??;
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("api.rs"))?,
+        "pub fn f() {}"
+    );
+    let state = d.state.lock().unwrap();
+    assert!(state.queue.finished());
+    assert!(state.counts.started["tests"] < state.counts.finished["api"]);
     Ok(())
 }
 
