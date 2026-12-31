@@ -454,7 +454,7 @@ async fn a_fresh_swarm_delegates_code_and_tests_even_without_an_inspection_hint(
                 && r.system.contains("review-only")
                 && r.system.contains("shared")
                 && r.system.contains("once")
-                && r.system.contains("while"),
+                && r.system.contains("while others investigate"),
             "{}",
             r.system
         );

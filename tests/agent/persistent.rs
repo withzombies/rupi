@@ -200,7 +200,10 @@ async fn persistent_swarm_full_waits_return_control_while_instant_polls_back_off
             }
             let tool = r.tools.iter().find(|t| t.name == "subagent").unwrap();
             assert_eq!(tool.schema["properties"]["tasks"]["maxItems"], 2);
-            assert!(format!("{:?}", r.messages).contains("Worker slots available: 1"));
+            let history = format!("{:?}", r.messages);
+            assert!(history.contains("Worker slots available: 1"));
+            assert!(history.contains("assign unowned work"));
+            assert!(!history.contains("unowned code"));
             Ok(call(
                 "finish_persistent",
                 json!({
