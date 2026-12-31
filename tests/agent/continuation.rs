@@ -46,11 +46,13 @@ fn user_limit() -> Reply {
 
 #[tokio::test]
 async fn a_persistent_swarm_keeps_choosing_independent_tasks_and_uses_worker_edits() -> Result<()> {
+    // At two requests per assignment the same idle worker crosses the
+    // default 48-step allowance during this open-ended turn.
+    const ROUNDS: usize = 26;
     let root = tempfile::tempdir()?;
     let mut a = agent(&root);
     a.workers = 1;
     a.access = Access::Write;
-    a.max_steps = 48;
     a.model = respond(|r| {
         let steps = results(&r);
         if r.agent == "dev" {
@@ -68,6 +70,10 @@ async fn a_persistent_swarm_keeps_choosing_independent_tasks_and_uses_worker_edi
         }
         let launches = steps.iter().filter(|s| s.name == "subagent").count();
         let reports = format!("{:?}", r.messages).matches("Report: fixed").count();
+        if let Some(last) = steps.last() {
+            assert!(!last.error, "after {reports} reports: {last:?}");
+        }
+        assert!(steps.len() <= ROUNDS * 5, "lead stopped making progress");
         if launches == 0 || steps.last().is_some_and(|r| r.name == "finish_persistent") {
             assert!(r.tools.iter().any(|t| t.name == "subagent"));
             if launches > 0 {
@@ -87,7 +93,7 @@ async fn a_persistent_swarm_keeps_choosing_independent_tasks_and_uses_worker_edi
         }
         Ok(if reports < launches {
             call("board", json!({"wait":5}))
-        } else if reports == 9 {
+        } else if reports == ROUNDS {
             user_limit()
         } else {
             blocked()
@@ -102,13 +108,13 @@ async fn a_persistent_swarm_keeps_choosing_independent_tasks_and_uses_worker_edi
         )
         .await?;
     assert!(result.starts_with("Verification done"), "{result}");
-    assert_eq!(std::fs::read_dir(root.path())?.count(), 9);
+    assert_eq!(std::fs::read_dir(root.path())?.count(), ROUNDS);
     assert_eq!(
         s.posts
             .iter()
             .filter(|p| p.message == "Report: fixed")
             .count(),
-        9
+        ROUNDS
     );
     Ok(())
 }
