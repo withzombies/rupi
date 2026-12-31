@@ -12,6 +12,36 @@ Use **`/swarm`** when agents need to coordinate on a shared message board. For e
 
 In both modes, the lead can put common instructions in the optional `shared` field of a `subagent` call. Each worker receives those instructions followed by its own assignment. For example, the lead can specify a public API constraint once, then give each worker a project-relative filename and the behavior it owns. Each new batch sets its own instructions. Reassigned workers keep their earlier conversation.
 
+## Schedule dependent work
+
+Start with `rupi --workflow` when one worker needs another's changes or findings. This enables a swarm in a shared workspace. It combines with `--persistent`. In the coding library, set `agent.workflow = true` and run in `Mode::Swarm` or `Mode::PersistentSwarm`. Ordinary chat and `--swarm` keep their existing scheduling.
+
+```sh
+rupi --workflow --persistent -p "Implement the parser and its API tests. Publish the public interface first. Check the combined result."
+```
+
+The lead can submit a single `subagent` call like this one. It chooses the actual assignments, so a workflow may also consist entirely of independent tasks.
+
+```json
+{
+  "tasks": [
+    {"name": "parser", "task": "Implement parse and publish its signature first.", "outputs": ["src/parser.rs"]},
+    {"name": "cases", "task": "Add valid and invalid input tests.", "inputs": ["src/parser.rs"], "outputs": ["tests/parser.rs"]},
+    {"name": "check", "task": "Check the combined behavior and report gaps.", "after": ["parser", "cases"]}
+  ]
+}
+```
+
+- **Outputs** assign each project-relative file to one writer. Rupi checks file-tool writes and edits against those reservations. Shell commands and external processes can still change files.
+- **Inputs** name files declared by other authors in the same call. The worker becomes eligible when each author first changes the named file with a successful `write` or `edit`. Simply reading an existing file, rewriting identical content or running a shell command does not trigger a handoff. Omit existing inputs that are already usable. A file can change again after the handoff.
+- **After** waits for the named workers in the same call to return normally and appends a short excerpt of each report. The worker checks both conditions if you supply both fields. Reports can describe unfinished work. The lead must verify integration. Read-only workflows support report dependencies only.
+
+The roster lists waiting workers separately. They take no model stream until ready and start as soon as a slot is available. Each batch and the waiting queue are bounded by the worker limit. Use exact worker names to resume an idle conversation in a dependency batch. Use `reuse_for` in a separate independent batch.
+
+Rupi rejects cycles, missing producers and duplicate output owners before starting the batch. If a worker fails, is cancelled or returns without making a required change, Rupi reports which dependent tasks it skipped. Unrelated work and consumers already released by a file change continue. The queue lives for this turn. Separate worker worktrees cannot share a file handoff.
+
+See [the comparison harness](workflow-experiment.md) to replay assignments from a recorded session and compare handoff timing with direct launches.
+
 ## What happens on a turn
 
 1. **Find the interface.** In an existing project the lead gets a bounded list of visible filenames and one opportunity to inspect relevant files. The prompt asks it to check the code and build for missing pieces, since documentation can be stale. Empty projects go straight to delegation. This happens after you request a swarm and is independent of HTTP model discovery.

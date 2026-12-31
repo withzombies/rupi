@@ -40,6 +40,8 @@ Use `/context` to see the last turn’s file paths, included byte counts, omitte
 
 Add a task after a mode for a single turn. Enter a bare mode to select it for future prompts. `/persistent` toggles continuous work and combines with `/swarm`. `/chat` returns to ordinary conversation. Startup flags include `--plan`, `--goal`, `--swarm`, `--persistent` and `--reviewed`.
 
+Use `rupi --workflow` for a swarm that can queue a test writer until an interface changes, or an integration check until its authors return. Add `--persistent` for continued work. The lead chooses dependencies. Workers still have the board. [Scheduling and limits](swarms.md#schedule-dependent-work)
+
 | Mode | What happens |
 | --- | --- |
 | Chat | The lead can launch independent workers and keep working. Each worker reports directly to the lead as it finishes. |
