@@ -5,8 +5,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
@@ -111,7 +113,10 @@ class Replay(unittest.TestCase):
                 },
                 {"role": "tool", "tool_call_id": "a", "content": "Plan updated"},
             ],
-            "tools": [{"type": "function", "function": {"name": "finish_persistent"}}],
+            "tools": [
+                {"type": "function", "function": {"name": name}}
+                for name in ("finish_persistent", "update_plan", "subagent")
+            ],
         }
 
     def record(self, seq, reply, agent="lead", state="completed", omitted=0, truncated=0):
@@ -174,6 +179,189 @@ class Replay(unittest.TestCase):
         self.assertEqual(row["calls"], ["finish_persistent"])
         self.assertEqual(row["finish"], "blocked")
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (123, 45))
+
+    def local_server(self, *answers, busy=False):
+        self.sent = []
+        responses = iter(answers)
+        sent = self.sent
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send_data(self, data):
+                self.send_response(200)
+                stream = data.startswith(b"data:")
+                self.send_header(
+                    "Content-Type", "text/event-stream" if stream else "application/json"
+                )
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.send_data(
+                    {
+                        "/health": b'{"status":"ok"}',
+                        "/v1/models": b'{"data":[{"id":"example"}]}',
+                        "/metrics": f"superalloy_active_requests {int(busy)}\n".encode(),
+                    }[self.path]
+                )
+
+            def do_POST(self):
+                sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_data(next(responses, response(text="unexpected request")))
+
+        server = HTTPServer(("127.0.0.1", 0), Mock)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        return ["--live", "--port", str(server.server_port)]
+
+    def test_pair_stop_against_actual_follow_up_then_acknowledge_only_a_plan(self):
+        self.record(1, stop_stream())
+        self.record(2, response(text="other request"), agent="dev")
+        self.body["max_tokens"] = 2048
+        self.body["messages"] += [
+            {
+                "role": "assistant",
+                "reasoning_content": "private",
+                "content": "blocked",
+                "tool_calls": [call("finish_persistent", {"status": "blocked"}, "f")],
+            },
+            {"role": "tool", "tool_call_id": "f", "content": "[Persistent follow-up] old"},
+        ]
+        self.record(3, response(text="continued"))
+        original = self.invoke()
+        (self.root / "new").write_text("new prompt")
+        item = {"step": "test timeout", "status": "in_progress"}
+        full = response(call("update_plan", {"plan": self.plan + [item]}))
+        partial = response(call("update_plan", {"plan": self.plan[1:] + [item]}))
+        work = response(
+            call("subagent", {"tasks": [{"name": "test", "task": "private assignment"}]})
+        )
+        review = response(call("read", {"path": "private file"}))
+        live = self.local_server(partial, review, full, work, full, work, partial, review)
+        rows = self.invoke(
+            "--request", "1", "--follow-up", "new", "--next", "--seeds", "7", "23", *live
+        )
+        self.assertEqual(len(self.sent), 8)
+        for j, row in enumerate(rows[1:]):
+            old = j in (0, 3)
+            seed = 7 if j < 2 else 23
+            self.assertEqual(row["variant"], "baseline" if old else "candidate")
+            self.assertEqual(row["seed"], seed)
+            self.assertEqual(row["plan"]["retained"], 1 if old else 2)
+            self.assertEqual(row["plan"]["previous"], 2)
+            self.assertEqual(row["next"]["calls"], ["read"] if old else ["subagent"])
+            sent = self.sent[2 * j]
+            expected = json.loads(json.dumps(self.body))
+            expected["seed"] = seed
+            if not old:
+                expected["messages"][-1]["content"] = "new prompt"
+            self.assertEqual(sent, expected)
+            follow = self.sent[2 * j + 1]["messages"]
+            self.assertEqual(follow[:-2], sent["messages"])
+            self.assertEqual(
+                follow[-1], {"role": "tool", "content": "Plan updated", "tool_call_id": "a"}
+            )
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(self.invoke(), original)
+
+    def test_terminal_stop_can_try_a_new_result_without_executing_calls(self):
+        self.record(1, stop_stream())
+        (self.root / "new").write_text("look for tests")
+        live = self.local_server(response(call("write", {"path": "marker", "content": "private"})))
+        rows = self.invoke("--request", "1", "--follow-up", "new", "--next", *live)
+        self.assertFalse((self.root / "marker").exists())
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(rows[1]["calls"], ["write"])
+        msgs = self.sent[0]["messages"]
+        self.assertEqual(msgs[:-2], self.body["messages"])
+        self.assertEqual(msgs[-2]["reasoning_content"], "private")
+        self.assertEqual(msgs[-2]["tool_calls"][0]["function"]["name"], "finish_persistent")
+        self.assertEqual(
+            msgs[-1], {"role": "tool", "tool_call_id": "f", "content": "look for tests"}
+        )
+
+    def test_details_show_the_task_and_owner_without_exposing_other_content(self):
+        work = {"name": "worker", "task": "Implement a startup regression"}
+        self.record(1, response(call("subagent", {"tasks": [work]}), text="private text"))
+        [plain] = self.invoke()
+        [details] = self.invoke("--details")
+        self.assertNotIn("assignments", plain)
+        self.assertEqual(details["assignments"], [work])
+
+    def test_use_the_actual_follow_up_even_with_a_later_board_message(self):
+        self.record(1, stop_stream())
+        self.body["messages"] += [
+            {
+                "role": "assistant",
+                "content": "blocked",
+                "tool_calls": [call("finish_persistent", {"status": "blocked"}, "f")],
+            },
+            {"role": "tool", "tool_call_id": "f", "content": "[Persistent follow-up] old"},
+            {"role": "user", "content": "[Swarm] idle workers"},
+        ]
+        self.record(2, response(text="fine"))
+        (self.root / "new").write_text("replacement")
+        live = self.local_server(response(text="a"), response(text="b"))
+        self.invoke("--request", "1", "--follow-up", "new", *live)
+        self.assertEqual(self.sent[0], self.body)
+        self.body["messages"][-2]["content"] = "replacement"
+        self.assertEqual(self.sent[1], self.body)
+
+    def test_successful_checklist_in_a_batch_counts_even_with_reused_ids(self):
+        self.body["messages"][2]["tool_calls"].insert(0, call("ls", {}, "other"))
+        self.body["messages"].insert(
+            3, {"role": "tool", "tool_call_id": "other", "content": "files"}
+        )
+        self.body["messages"] += [
+            {"role": "assistant", "content": "", "tool_calls": [call("update_plan", {"plan": []})]},
+            {"role": "tool", "tool_call_id": "a", "content": "rejected"},
+        ]
+        self.record(1, response(text="ok"))
+        live = self.local_server(response(call("update_plan", {"plan": self.plan})))
+        rows = self.invoke("--request", "1", *live)
+        self.assertEqual(rows[1]["plan"]["retained"], 2)
+
+    def test_refuse_a_busy_server_and_stay_offline_by_default(self):
+        self.record(1, stop_stream())
+        (self.root / "new").write_text("replacement")
+        live = self.local_server(busy=True)
+        options = ["--request", "1", "--follow-up", "new"]
+        preview = self.invoke(*options, *live[1:])
+        self.assertEqual(preview[1]["variant"], "candidate")
+        self.assertIsNone(preview[1]["follow_up_seq"])
+        self.assertIn("busy", self.invoke(*options, *live, ok=False))
+        self.assertFalse(self.sent)
+
+    def test_system_changes_only_the_prompt_and_does_not_ack_invalid_plans(self):
+        self.record(1, response(text="done"))
+        (self.root / "new").write_text("different")
+        bad = response(call("update_plan", {"plan": [{"step": "", "status": "in_progress"}]}))
+        live = self.local_server(bad, stop_stream())
+        rows = self.invoke("--request", "1", "--system", "new", "--next", *live)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.sent[0], self.body)
+        self.body["messages"][0]["content"] = "different"
+        self.assertEqual(self.sent[1], self.body)
+        self.assertEqual(rows[-1]["finish"], "blocked")
+        self.assertNotIn("next", rows[1])
+
+    def test_reject_unsafe_or_ambiguous_comparisons_before_inference(self):
+        (self.root / "new").write_text("new")
+        self.record(1, stop_stream(), omitted=1)
+        self.record(2, stop_stream(), truncated=1)
+        self.record(3, response(call("finish_persistent", {"status": "user_limit"})))
+        self.record(4, stop_stream(), agent="dev")
+        self.record(5, stop_stream(), state="incomplete")
+        self.body["messages"][0]["content"] = "x" * 800000
+        self.record(6, stop_stream())
+        live = self.local_server()
+        self.assertIn("--request", self.invoke(*live, ok=False))
+        for n in range(1, 7):
+            self.invoke("--request", str(n), "--follow-up", "new", *live, ok=False)
+        self.assertEqual(self.sent, [])
 
     def test_empty_old_or_foreign_sessions_are_not_replayed(self):
         self.assertIn("workspace", self.invoke("--session", "elsewhere", ok=False))

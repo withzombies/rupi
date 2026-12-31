@@ -2,14 +2,19 @@
 """Find decisions in a Rupi SQLite recording and compare local Chat Completions prompts."""
 
 import argparse
+import http.client
 import json
 import sqlite3
+import time
 import zlib
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
 
 MAX_RESPONSE = 16 * 1024 * 1024  # Rupi's capture limit
+# Keep the large cold prefills that previously stalled Metal out of this probe.
+MAX_REQUEST = 550_000
 
 
 def encode(value):
@@ -80,17 +85,32 @@ def recorded(row):
         return {}, "unreadable"
 
 
-def describe(reply, reason):
+def describe(reply, reason, details=False):
     calls = [c["function"] for c in reply.get("tool_calls", [])]
     result = {"calls": [c["name"] for c in calls]}
     if reason:
         result["reason"] = reason
-    for fn in calls:
-        if fn["name"] == "finish_persistent":
-            try:
-                result["finish"] = json.loads(fn["arguments"])["status"]
-            except (TypeError, KeyError, ValueError):
-                result["finish"] = "invalid"
+    for call in reply.get("tool_calls", []):
+        name = call["function"]["name"]
+        if name == "finish_persistent":
+            status = arguments(call).get("status")
+            result["finish"] = status if status in ("user_limit", "blocked") else "invalid"
+        if details and name == "subagent":
+            tasks = arguments(call).get("tasks")
+            if isinstance(tasks, list):
+                result.setdefault("assignments", []).extend(
+                    {"name": t["name"], "task": t["task"][:400]}
+                    for t in tasks
+                    if isinstance(t, dict)
+                    and isinstance(t.get("task"), str)
+                    and isinstance(t.get("name"), str)
+                )
+        if details and name == "update_plan":
+            steps = checklist(call)
+            if steps is not None:
+                result["active_steps"] = [
+                    t["step"][:400] for t in steps if t["status"] == "in_progress"
+                ]
     return result
 
 
@@ -126,7 +146,7 @@ def requests(db, args):
     found = False
     for row in rows:
         reply, reason = recorded(row)
-        summary = describe(reply, reason)
+        summary = describe(reply, reason, args.details)
         if args.tool and args.tool not in summary["calls"]:
             continue
         found = True
@@ -147,6 +167,220 @@ def requests(db, args):
         raise ValueError("No matching recorded requests in this session")
 
 
+def expand(db, row):
+    if row["images_omitted"] or row["path"] != "chat/completions":
+        raise ValueError("Need a Chat Completions request with no omitted images")
+    body = json.loads(row["body"])
+
+    def fragment(key):
+        record = db.execute("SELECT data FROM fragments WHERE id=?", (key,)).fetchone()
+        if not record:
+            raise ValueError("Missing recorded fragment")
+        return json.loads(record[0])
+
+    body["messages"] = [fragment(key) for key in body["messages"]]
+    if "tools" in body:
+        body["tools"] = fragment(body["tools"])
+    return body
+
+
+def single(reply, name):
+    calls = reply.get("tool_calls", [])
+    if len(calls) == 1 and calls[0].get("id") and calls[0]["function"]["name"] == name:
+        return calls[0]
+
+
+def arguments(call):
+    try:
+        value = json.loads(call["function"]["arguments"])
+        if isinstance(value, dict):
+            return value
+    except (ValueError, TypeError, KeyError):
+        pass
+    return {}
+
+
+def stop_context(db, row, reply, body):
+    call = single(reply, "finish_persistent")
+    if row["agent"] != "lead" or arguments(call).get("status") != "blocked":
+        raise ValueError("Select a single blocked finish_persistent call by the lead")
+    later = db.execute(
+        """
+        SELECT * FROM requests WHERE session_id=? AND turn=? AND agent=? AND seq>?
+        ORDER BY seq LIMIT 1
+    """,
+        (row["session_id"], row["turn"], row["agent"], row["seq"]),
+    ).fetchone()
+    if later:
+        following = expand(db, later)
+        messages = following["messages"]
+        # Only look at the new exchange. Additional messages can arrive
+        # after the result and providers can reuse earlier call IDs.
+        index = len(body["messages"])
+        if len(messages) >= index + 2 and messages[1:index] == body["messages"][1:]:
+            prev, result = messages[index : index + 2]
+            previous = single(prev, "finish_persistent")
+            if (
+                previous
+                and previous["id"] == call["id"]
+                and arguments(previous) == arguments(call)
+                and result.get("role") == "tool"
+                and result.get("tool_call_id") == call["id"]
+                and result["content"].startswith("[Persistent follow-up]")
+            ):
+                return following, later["seq"], index + 1
+    # A terminal stop has no next provider input. Preserve the original
+    # settings and include the captured assistant turn in both variants.
+    tool = {"role": "tool", "tool_call_id": call["id"], "content": ""}
+    return dict(body, messages=body["messages"] + [reply, tool]), None, -1
+
+
+def replace(body, index, file):
+    text = file.read_text(encoding="utf-8")
+    if not text.strip():
+        raise ValueError(f"Empty prompt file {file}")
+    messages = body["messages"].copy()
+    messages[index] = dict(messages[index], content=text)
+    return dict(body, messages=messages)
+
+
+def variants(db, row, reply, args):
+    if not reply or row["status"] != 200:
+        raise ValueError("Select a complete, successful recorded reply")
+    body = expand(db, row)
+    if args.follow_up:
+        body, seq, index = stop_context(db, row, reply, body)
+        baseline = replace(body, index, args.baseline) if args.baseline else body
+        pair = [("baseline", baseline)] if seq or args.baseline else []
+        return pair + [("candidate", replace(body, index, args.follow_up))], seq
+    if args.system:
+        if body["messages"][0]["role"] != "system":
+            raise ValueError("Missing recorded system prompt")
+        return [("baseline", body), ("candidate", replace(body, 0, args.system))], None
+    return [("original", body)], None
+
+
+def request_bytes(body):
+    data = encode(body).encode()
+    if len(data) > MAX_REQUEST:
+        raise ValueError(f"Request is {len(data)} bytes. Local comparison limit is {MAX_REQUEST}.")
+    return data
+
+
+def infer(body, port):
+    def send(route, payload=None):
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=300)) as conn:
+            conn.request(
+                "GET" if payload is None else "POST",
+                route,
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError(f"Superalloy {route} returned HTTP {response.status}")
+            raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise ValueError("Response exceeds capture limit")
+            return raw, response.headers.get_content_type() == "text/event-stream"
+
+    data = request_bytes(body)
+    if json.loads(send("/health")[0]).get("status") != "ok":
+        raise ValueError("Superalloy is not ready")
+    models = json.loads(send("/v1/models")[0])["data"]
+    if not any(m["id"] == body["model"] for m in models):
+        raise ValueError("The recorded model is not loaded on Superalloy")
+    # Allow the previous request to retire after its final stream frame.
+    for _ in range(5):
+        metrics = send("/metrics")[0].splitlines()
+        if any(
+            float(s.split()[1]) == 0
+            for s in metrics
+            if s.startswith(b"superalloy_active_requests ")
+        ):
+            break
+        time.sleep(0.1)
+    else:
+        raise ValueError("Superalloy is busy or its active request count is unavailable")
+    return decode(*send("/v1/chat/completions", data))
+
+
+def checklist(call):
+    steps = arguments(call).get("plan")
+    if (
+        isinstance(steps, list)
+        and len(steps) <= 100
+        and all(
+            isinstance(t, dict)
+            and isinstance(t.get("step"), str)
+            and t["step"].strip()
+            and t.get("status") in ("completed", "in_progress", "pending")
+            for t in steps
+        )
+        and sum(t["status"] == "in_progress" for t in steps) <= 1
+    ):
+        return steps
+
+
+def last_plan(messages):
+    pending = {}
+    prior = []
+    for message in messages:
+        if message["role"] == "assistant":
+            pending = {
+                c["id"]: c
+                for c in message.get("tool_calls", [])
+                if c["function"]["name"] == "update_plan"
+            }
+        if message["role"] == "tool" and message.get("content") == "Plan updated":
+            call = pending.pop(message.get("tool_call_id"), None)
+            if call:
+                prior = checklist(call) or []
+    return prior
+
+
+def items(steps):
+    return Counter((t["step"], t["status"]) for t in steps)
+
+
+def sample(body, args):
+    reply, reason = infer(body, args.port)
+    result = describe(reply, reason, args.details)
+    call = single(reply, "update_plan")
+    steps = checklist(call)
+    if steps is not None:
+        prior = last_plan(body["messages"])
+        result["plan"] = {
+            "previous": len(prior),
+            "retained": sum((items(prior) & items(steps)).values()),
+            "pending": sum(t["status"] == "pending" for t in steps),
+            "active": sum(t["status"] == "in_progress" for t in steps),
+        }
+        if args.next and any(
+            t.get("function", {}).get("name") == "update_plan" for t in body.get("tools", [])
+        ):
+            call["function"]["arguments"] = encode(arguments(call))
+            ack = {"role": "tool", "tool_call_id": call["id"], "content": "Plan updated"}
+            following = dict(body, messages=body["messages"] + [reply, ack])
+            result["next"] = describe(*infer(following, args.port), details=args.details)
+    return result
+
+
+def compare(pair, seq, args):
+    # Preflight the entire pair before a single inference. Alternate which
+    # variant goes first so one arm does not always get a warm prefix.
+    sizes = {key: len(request_bytes(body)) for key, body in pair}
+    for i, seed in enumerate(args.seeds or [None]):
+        for variant, original in reversed(pair) if i % 2 else pair:
+            body = dict(original, seed=seed) if seed is not None else original
+            result = dict(variant=variant, seed=seed, request_bytes=sizes[variant])
+            if args.follow_up:
+                result["follow_up_seq"] = seq
+            if args.live:
+                result.update(sample(body, args))
+            print(encode(result), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--session-dir", type=Path, default=Path.home() / ".rupi" / "sessions")
@@ -155,8 +389,39 @@ def main():
     )
     p.add_argument("--agent", help="Only this lead or worker name")
     p.add_argument("--tool", help="Only replies calling this tool")
+    p.add_argument(
+        "--details", action="store_true", help="Show active step and worker assignment excerpts"
+    )
     p.add_argument("--request", type=int, help="One request sequence number")
+    change = p.add_mutually_exclusive_group()
+    change.add_argument(
+        "--system", type=Path, help="Compare the system prompt with FILE", metavar="FILE"
+    )
+    change.add_argument(
+        "--follow-up", type=Path, metavar="FILE", help="Try this tool result after a blocked stop"
+    )
+    p.add_argument(
+        "--baseline",
+        type=Path,
+        metavar="FILE",
+        help="Supply the earlier follow-up instead of using the recording",
+    )
+    p.add_argument("--live", action="store_true", help="Run inference on loopback Superalloy")
+    p.add_argument("--port", type=int, default=8080, help="Local Superalloy port (default 8080)")
+    p.add_argument("--seeds", type=int, nargs="+", help="Run both variants for each seed")
+    p.add_argument(
+        "--next",
+        action="store_true",
+        help="Acknowledge one valid update_plan and inspect the next proposed action",
+    )
     args = p.parse_args()
+    if args.baseline and not args.follow_up:
+        p.error("--baseline requires --follow-up")
+    if (args.seeds or args.next) and not args.live:
+        p.error("--next and --seeds require --live")
+    comparing = args.live or args.follow_up or args.system
+    if comparing and not args.request:
+        p.error("Select one --request for comparison")
     path = args.session_dir.resolve() / "sessions.sqlite3"
     if path.is_symlink() or not path.is_file():
         p.error("No regular sessions.sqlite3 here. Legacy JSONL logs lack request capture.")
@@ -164,7 +429,11 @@ def main():
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             for row, reply, summary in requests(db, args):
                 print(encode(summary), flush=True)
-    except (ValueError, sqlite3.Error) as e:
+                if comparing:
+                    pair, seq = variants(db, row, reply, args)
+        if comparing:
+            compare(pair, seq, args)
+    except (ValueError, sqlite3.Error, OSError, http.client.HTTPException) as e:
         p.error(str(e))
 
 
