@@ -20,6 +20,8 @@ Other agents use different signals. [Cline's Focus Chain](https://cline.bot/blog
 
 Superalloy can reuse earlier work when consecutive requests share the same opening tokens. A changing number in a tool schema can break that match before the conversation even starts.
 
+During the opening swarm inspection, the system prompt tells the lead to preserve staged work. If any paths were already staged, their count appears after the project instructions for that request only. A change in the count can then leave the project instructions in cache. The server still has to process a cold request in full.
+
 During ordinary work, the lead sees current worker capacity in results and board updates. The worker limit in the schema stays fixed. The paging tool is available before the first large result, and leads with background shell access can inspect job status before starting a job. Workers get the latest assignment at the end of their existing history. Each request includes project guidance once, at the front, with the original user text preserved in the conversation.
 
 Permission changes, new project instructions, pending user decisions, context reduction and transitions between inspection, assignment, work and final reporting can still change the prefix. Each stage must advertise only the actions it supports.

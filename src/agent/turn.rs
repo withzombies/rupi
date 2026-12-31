@@ -256,6 +256,12 @@ impl TurnState<'_> {
             ))
         } else if remaining <= 2 || run.board.has_queued_turn() || history.len() != before_input {
             None
+        } else if self.stage == Stage::Inspect && step.allows("git_status") {
+            // Keep the variable count after reusable project instructions and
+            // out of later turns. The preservation rule stays in the system prompt.
+            run.board
+                .staged_notice()
+                .map(|s| Message::User(format!("[rupi] {s}")))
         } else if step.can_assign_changes()
             && let Some(hint) = self.progress_check.swarm_reminder(run, &*agent.observer)
         {

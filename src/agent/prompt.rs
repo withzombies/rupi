@@ -1,6 +1,15 @@
 //! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
+impl Board {
+    pub(super) fn staged_notice(&self) -> Option<String> {
+        let count = self.staged_at_start.filter(|&n| n > 0)?;
+        Some(format!(
+            "Already staged at turn start: {count} changed path(s)."
+        ))
+    }
+}
+
 pub(super) const REGROUP_HINT: &str = "If an explicit user limit has been reached, call finish_persistent with user_limit. \
 Otherwise reuse workers via subagent for independent tasks or call continue_solo for a lead-only check.";
 
@@ -240,8 +249,13 @@ impl Agent {
             lines.push(format!(
                 "Check dirty targets with the git_status and git_diff tools.{shell} Preserve unrelated work. Report unexpected staging without investigating who staged it."
             ));
-            if let Some(count @ 1..) = run.board.staged_at_start {
-                lines.push(format!("Already staged at turn start: {count} changed path(s). Preserve that work unless explicitly requested."));
+            if stage == Stage::Inspect {
+                lines
+                    .push("Preserve work staged at turn start unless explicitly requested.".into());
+            } else if let Some(notice) = run.board.staged_notice() {
+                lines.push(format!(
+                    "{notice} Preserve that work unless explicitly requested."
+                ));
             }
         }
         if run.lead() && has("bash") {

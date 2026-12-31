@@ -48,6 +48,56 @@ async fn project_context_stays_at_the_front_and_out_of_saved_history() -> Result
 }
 
 #[tokio::test]
+async fn swarm_inspection_reuses_project_context_when_the_staged_count_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let repo = git2::Repository::init(root.path())?;
+    std::fs::write(root.path().join("AGENTS.md"), "shared project instructions")?;
+    for name in ["one", "two"] {
+        std::fs::write(root.path().join(name), "existing work")?;
+    }
+    let mut index = repo.index()?;
+    let mut a = agent(&root);
+    a.workers = 1;
+    let first = Arc::new(OnceLock::new());
+    for (count, name) in [None, Some("one"), Some("two")].into_iter().enumerate() {
+        if let Some(name) = name {
+            index.add_path(std::path::Path::new(name))?;
+            index.write()?;
+        }
+        let baseline = first.clone();
+        a.model = respond(move |r| {
+            if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"review"}]}),
+                ));
+            }
+            let notice = format!("Already staged at turn start: {count} changed path(s)");
+            if r.agent == "lead" && r.options.require_tool {
+                let wire = json!([prefix(&r), r.messages[0]]);
+                assert!(wire.to_string().contains("shared project instructions"));
+                assert!(
+                    baseline.get_or_init(|| wire.clone()) == &wire,
+                    "inspection prefix changed"
+                );
+                let messages = format!("{:?}", r.messages);
+                assert_eq!(messages.contains(&notice), count > 0);
+                assert!(r.system.contains("Preserve work staged at turn start"));
+                return Ok(call("git_status", json!({})));
+            }
+            assert_eq!(r.system.contains(&notice), count > 0);
+            Ok(say("reviewed"))
+        });
+        let mut session = Session::default();
+        a.run(&mut session, "review the project", Mode::Swarm)
+            .await?;
+        assert!(first.get().is_some());
+        assert!(!format!("{:?}", session.messages).contains("Already staged at turn start"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reused_worker_keeps_earlier_project_instructions_and_receives_new_scope() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("AGENTS.md"), "project guidance")?;
