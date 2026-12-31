@@ -62,6 +62,7 @@ pub(super) fn ui() -> Ui {
         workers: Some(4),
         max_steps: 8,
         worker_worktrees: false,
+        workflow: false,
         lsp_socket: None,
         max_requests: None,
         max_idle_steps: None,

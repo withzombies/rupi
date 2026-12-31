@@ -131,6 +131,9 @@ impl Agent {
         } else {
             " To build, fix or improve, assign most workers to code and tests now. Split by file and behavior. First assign the implementation, then regression tests, integration tests and docs. Each author should inspect their own files, make the change and verify. One writer per file. Use focused reviewers alongside them for separate risks. Reserve a review-only batch for review requests or questions. Use fewer workers when tasks depend on each other."
         });
+        if self.workflow && !self.worker_worktrees && self.current_access() != Access::Read {
+            hint.push_str(" Schedule dependencies in this batch. Give each shared type one author. Put exact files to change in outputs. For tests of a new interface, put its path in inputs so they start on the first write. Use after with task names for final integration. Test existing behavior in parallel. Keep reviews read-only.");
+        }
         hint
     }
 

@@ -138,6 +138,8 @@ pub enum Access {
 pub struct Agent {
     /// Give each worker name its own fresh checkout for this turn.
     pub worker_worktrees: bool,
+    /// Enable event-driven dependencies for swarm assignments in the shared workspace.
+    pub workflow: bool,
     pub lsp_socket: Option<PathBuf>,
     pub model: Arc<dyn Model>,
     pub workspace: Workspace,
@@ -296,6 +298,8 @@ struct Job {
     name: String,
     task: String,
     reuse_for: Option<PathBuf>,
+    #[serde(flatten)]
+    flow: swarm::Dependencies,
     // Supplied once by the lead for this batch, never by individual jobs.
     #[serde(skip)]
     shared: Option<Arc<str>>,
@@ -311,6 +315,7 @@ fn normalize_assignment(call: &mut Call) {
         && fields.iter().all(|(key, value)| match key.as_str() {
             "name" | "task" | "shared" => true,
             "reuse_for" => value.is_string(),
+            "inputs" | "outputs" | "after" => value.is_array(),
             _ => false,
         })
     {
@@ -363,6 +368,7 @@ impl Agent {
             live_access: None,
             queued_turn: None,
             worker_worktrees: false,
+            workflow: false,
             lsp_socket: None,
             max_steps: usize::MAX,
             max_requests: None,
@@ -568,6 +574,12 @@ impl Agent {
             None
         };
         for j in &mut jobs {
+            if !j.flow.empty() {
+                ensure!(
+                    self.workflow && run.mode.is_swarm() && !self.worker_worktrees,
+                    "Workflow dependencies need --workflow and a shared workspace"
+                );
+            }
             j.shared.clone_from(&shared);
             if let Some(file) = &j.reuse_for {
                 ensure!(

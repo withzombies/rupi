@@ -149,6 +149,9 @@ struct Cli {
     /// Coordinate parallel workers on a message board
     #[arg(long)]
     swarm: bool,
+    /// Enable swarm scheduling by file readiness and task completion
+    #[arg(long,conflicts_with_all=["plan","goal","reviewed","worker_worktrees","sandbox_check"])]
+    workflow: bool,
     /// Keep improving until stopped, limited or blocked. Can combine with --swarm
     #[arg(long, conflicts_with_all = ["plan", "goal", "reviewed", "sandbox_check"])]
     persistent: bool,
@@ -195,9 +198,9 @@ impl Cli {
             Mode::Plan
         } else if self.goal {
             Mode::Goal
-        } else if self.swarm && self.persistent {
+        } else if (self.swarm || self.workflow) && self.persistent {
             Mode::PersistentSwarm
-        } else if self.swarm {
+        } else if self.swarm || self.workflow {
             Mode::Swarm
         } else if self.persistent {
             Mode::Persistent
@@ -327,6 +330,7 @@ struct Startup {
 
 #[derive(Clone)]
 struct Settings {
+    workflow: bool,
     lsp_socket: Option<PathBuf>,
     worker_worktrees: bool,
     workspace: Workspace,
@@ -346,6 +350,7 @@ impl Settings {
             agent.workers = limit;
         }
         agent.worker_worktrees = self.worker_worktrees;
+        agent.workflow = self.workflow;
         agent.max_steps = self.max_steps;
         agent.max_requests = self.max_requests;
         agent.max_idle_steps = self.max_idle_steps;
@@ -620,6 +625,7 @@ fi"#;
     let settings = Settings {
         lsp_socket: cli.lsp_socket.take(),
         worker_worktrees: cli.worker_worktrees,
+        workflow: cli.workflow,
         workspace: cli.workspace()?,
         access,
         workers: cli.workers,

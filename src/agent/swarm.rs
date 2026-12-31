@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{OnceLock, Weak};
 
 mod files;
+mod workflow;
+pub(super) use workflow::Dependencies;
 
 const ROSTER_BYTES: usize = 3500;
 
@@ -582,6 +584,8 @@ impl Prefill {
 struct State {
     active: BTreeMap<String, Activity>,
     jobs: VecDeque<Job>,
+    waiting: VecDeque<Job>,
+    claims: HashMap<PathBuf, String>,
     reports: Vec<String>,
     idle: HashMap<String, (Vec<Message>, usize)>,
     remaining: HashMap<String, usize>,
@@ -604,7 +608,7 @@ impl State {
                     .collect::<Vec<_>>()
                     .join("-");
                 ensure!(
-                    !self.active.contains_key(&job.name)
+                    !self.reserved(&job.name)
                         && !self.idle.contains_key(&job.name)
                         && !self.remaining.contains_key(&job.name),
                     "tasks[{i}] would match an existing worker after replacing spaces. Use its exact name to resume it or choose a unique name."
@@ -623,6 +627,29 @@ impl State {
         Ok(())
     }
 
+    fn start_job(&mut self, j: Job) {
+        let mut task = j.task.split_whitespace().collect::<Vec<_>>().join(" ");
+        if task.len() > 100 {
+            task.truncate(task.floor_char_boundary(100));
+            task.push('…');
+        }
+        self.active.insert(
+            j.name.clone(),
+            Activity {
+                task,
+                predates_edit: false,
+                tool: String::new(),
+                generating: false,
+                preparing: None,
+                since: tokio::time::Instant::now(),
+            },
+        );
+        self.jobs.push_back(j);
+    }
+
+    fn reserved(&self, name: &str) -> bool {
+        self.active.contains_key(name) || self.waiting.iter().any(|j| j.name == name)
+    }
     fn finish_assignment(&mut self, name: &str) {
         if self.active.remove(name).is_some_and(|a| !a.predates_edit) {
             self.completed += 1;
@@ -637,7 +664,7 @@ impl State {
     fn idle_names(&self) -> impl Iterator<Item = &str> {
         self.idle
             .keys()
-            .filter(|name| !self.active.contains_key(*name))
+            .filter(|name| !self.reserved(name))
             .map(String::as_str)
     }
 }
@@ -760,7 +787,17 @@ impl Pool {
                 .map(|(name, activity)| describe(name, activity))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("{prefix}Active: [{active}]. Idle: [{idle}].")
+            let mut status = format!("{prefix}Active: [{active}]. Idle: [{idle}].");
+            if !state.waiting.is_empty() {
+                let waiting = state
+                    .waiting
+                    .iter()
+                    .map(|j| j.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                status.push_str(&format!(" Waiting: [{waiting}]."));
+            }
+            status
         };
         // The lead already has the tasks in its launch calls. Keep live
         // activity in updates without repeating every assignment on each poll.
@@ -798,6 +835,16 @@ impl Pool {
             self.slots(&state)
         );
         state.validate_jobs(&mut jobs)?;
+        if jobs.iter().any(|j| !j.flow.empty()) {
+            ensure!(
+                jobs.iter().all(|j| j.reuse_for.is_none()),
+                "Use exact names with workflow dependencies. Omit reuse_for in this batch."
+            );
+            ensure!(
+                state.waiting.len() + jobs.iter().filter(|j| !j.flow.ready()).count() <= self.limit,
+                "Too many waiting assignments. Let the current graph advance."
+            );
+        }
         let routes = state.reuse_workers(&mut jobs)?;
         for job in &jobs {
             ensure!(
@@ -805,35 +852,13 @@ impl Pool {
                 "{} exhausted its step limit for this turn",
                 job.name
             );
-            ensure!(
-                !state.active.contains_key(&job.name),
-                "{} is already active",
-                job.name
-            );
+            ensure!(!state.reserved(&job.name), "{} is already active", job.name);
         }
-        let names = jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>();
+        state.prepare_workflow(&mut jobs)?;
         if state.first_batch == 0 {
             state.first_batch = jobs.len();
         }
-        for j in jobs {
-            let mut task = j.task.split_whitespace().collect::<Vec<_>>().join(" ");
-            if task.len() > 100 {
-                task.truncate(task.floor_char_boundary(100));
-                task.push('…');
-            }
-            state.active.insert(
-                j.name.clone(),
-                Activity {
-                    task,
-                    predates_edit: false,
-                    tool: String::new(),
-                    generating: false,
-                    preparing: None,
-                    since: tokio::time::Instant::now(),
-                },
-            );
-            state.jobs.push_back(j);
-        }
+        let names = state.enqueue(jobs, self.limit);
         let names = names.join(", ");
         // Use the same locked snapshot that accepted the whole batch.
         // Later board updates and reports carry fresh counts without
@@ -1081,6 +1106,7 @@ impl Pool {
             prefill.release(&name);
         }
         board.inbox.cancellations.lock().unwrap().remove(&name);
+        let succeeded = matches!(result, Some(Ok(_)));
         let mut report = match result {
             Some(Ok(text)) if mode.is_swarm() => format!("Report: {text}"),
             Some(Ok(text)) => text,
@@ -1105,6 +1131,12 @@ impl Pool {
         {
             let mut state = self.state.lock().unwrap();
             state.finish_assignment(&name);
+            if !state.waiting.is_empty() || !state.claims.is_empty() {
+                state.resolve(&name, succeeded, &mut report, self.limit);
+                if !state.jobs.is_empty() {
+                    self.launch.notify_one();
+                }
+            }
             if mode.is_swarm() {
                 let exhausted = state.remaining.get(&name) == Some(&0);
                 if history.is_empty() || exhausted {

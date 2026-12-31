@@ -588,6 +588,18 @@ impl TurnState<'_> {
                 agent.observer.event(who, Event::Error(&result.content))
             }
             agent.observer.event(who, Event::Result(&result));
+            if agent.workflow
+                && run.mode.is_swarm()
+                && !run.lead()
+                && let Some(path) = swarm::project_change(call, &result)
+                && let Ok(file) = agent
+                    .workspace
+                    .root()
+                    .join(path)
+                    .strip_prefix(agent.workspace.root())
+            {
+                run.board.pool.published(who, file);
+            }
             if run.mode.is_persistent() && run.lead() {
                 self.persistence.record(call, &result);
             }

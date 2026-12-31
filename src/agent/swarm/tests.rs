@@ -10,6 +10,7 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
                     name: format!("module-{id}"),
                     task: format!("check module {id}"),
                     reuse_for: None,
+                    flow: Default::default(),
                     shared: None,
                 })
                 .collect();
@@ -49,6 +50,7 @@ fn follow_up(name: &str, path: &str) -> Job {
     Job {
         name: name.into(),
         reuse_for: Some(path.into()),
+        flow: Default::default(),
         shared: None,
         task: "continue".into(),
     }
@@ -71,6 +73,7 @@ fn worker_names_recover_spaces_before_batch_dispatch() -> Result<()> {
         .map(|name| Job {
             name: name.into(),
             task: format!("task for {name}"),
+            flow: Default::default(),
             shared: Some("shared constraints".into()),
             reuse_for: None,
         });
@@ -123,6 +126,7 @@ fn assignments_include_existing_peers_and_leave_live_details_on_board() -> Resul
                 name: name.into(),
                 task: format!("Inspect {name}.rs"),
                 reuse_for: None,
+                flow: Default::default(),
                 shared: None,
             }],
             Mode::PersistentSwarm,
@@ -169,6 +173,7 @@ fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quie
                 name: (*name).to_string(),
                 task: "verify".into(),
                 reuse_for: None,
+                flow: Default::default(),
                 shared: None,
             })
             .collect();
@@ -447,6 +452,7 @@ fn large_rosters_preserve_active_names_before_truncating_details() -> Result<()>
             name: format!("module-{i:02}"),
             task: format!("Review module {i:02} for {}", "東京".repeat(20)),
             reuse_for: None,
+            flow: Default::default(),
             shared: None,
         })
         .collect();
@@ -463,5 +469,106 @@ fn large_rosters_preserve_active_names_before_truncating_details() -> Result<()>
             assert!(roster.contains(&format!("module-{i:02}")), "{roster}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn workflow_pool_dispatches_inputs_before_completion_and_preserves_final_join() -> Result<()> {
+    let pool = Pool::new(3);
+    let m = Mode::PersistentSwarm;
+    let jobs = serde_json::from_value(json!([
+        {"name":"api","task":"provide","outputs":["src/api.rs"]},
+        {"name":"tests","task":"cover","inputs":["src/api.rs"]},
+        {"name":"integration","task":"verify","after":["api","tests"]}
+    ]))?;
+    let receipt = pool.submit(jobs, m)?;
+    assert!(
+        receipt.contains("Waiting") && receipt.contains("2 more"),
+        "{receipt}"
+    );
+    let (jobs, _) = pool.take_jobs(m);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].name, "api");
+    Ok(())
+}
+
+#[test]
+fn workflow_pool_rejects_conflicting_outputs_cycles_and_missing_owners_atomically() {
+    let pool = Pool::new(4);
+    for deps in [
+        json!({"outputs":["./api.rs"]}),
+        json!({"after":["a"]}),
+        json!({"inputs":["absent"]}),
+        json!({"after":["unknown"]}),
+        json!({"outputs":["../bad"]}),
+        json!({"inputs":["api.rs"]}),
+    ] {
+        let mut tasks = json!([{"name":"a","task":"test","after":["b"]},{"name":"b","task":"code","outputs":["api.rs"]}]);
+        tasks[0]
+            .as_object_mut()
+            .unwrap()
+            .extend(deps.as_object().unwrap().clone());
+        if tasks[0]["inputs"] == json!(["api.rs"]) {
+            tasks[1]["after"] = json!(["a"]);
+        }
+        assert!(
+            pool.submit(serde_json::from_value(tasks).unwrap(), Mode::Swarm)
+                .is_err()
+        );
+        assert!(!pool.active());
+    }
+}
+
+#[test]
+fn workflow_cancellation_prunes_blocked_descendants_and_refills_available_slots() -> Result<()> {
+    let pool = Pool::new(3);
+    let jobs = serde_json::from_value(json!([
+        {"name":"api","task":"draft","outputs":["api.rs"]},
+        {"name":"test","task":"verify","inputs":["api.rs"]},
+        {"name":"other","task":"other","after":["test"]}
+    ]))?;
+    pool.submit(jobs, Mode::Swarm)?;
+    let _ = pool.take_jobs(Mode::Swarm);
+    assert!(
+        pool.submit(
+            serde_json::from_value(json!([{"name":"peer","task":"clash","outputs":["api.rs"]}]))?,
+            Mode::Swarm
+        )
+        .is_err()
+    );
+    pool.published("unrelated", std::path::Path::new("api.rs"));
+    assert!(pool.take_jobs(Mode::Swarm).0.is_empty());
+    let mut state = pool.state.lock().unwrap();
+    let mut report = "CANCELLED".to_string();
+    state.finish_assignment("api");
+    state.resolve("api", false, &mut report, 3);
+    assert!(state.active.is_empty() && state.waiting.is_empty() && state.claims.is_empty());
+    assert!(report.contains("Skipped test, other"));
+    Ok(())
+}
+
+#[test]
+fn workflow_queued_jobs_obey_capacity_even_when_an_input_is_ready() -> Result<()> {
+    let pool = Pool::new(2);
+    pool.submit(
+        serde_json::from_value(json!([
+            {"name":"api","task":"draft","outputs":["api.rs"]},
+            {"name":"test","task":"verify","inputs":["api.rs"]}
+        ]))?,
+        Mode::Swarm,
+    )?;
+    pool.submit(
+        serde_json::from_value(json!([{"name":"peer","task":"other"}]))?,
+        Mode::Swarm,
+    )?;
+    assert_eq!(pool.take_jobs(Mode::Swarm).0.len(), 2);
+    pool.published("api", std::path::Path::new("api.rs"));
+    assert!(pool.take_jobs(Mode::Swarm).0.is_empty());
+    {
+        let mut state = pool.state.lock().unwrap();
+        state.finish_assignment("peer");
+        state.resolve("peer", true, &mut String::new(), 2);
+    }
+    assert_eq!(pool.take_jobs(Mode::Swarm).0[0].name, "test");
     Ok(())
 }

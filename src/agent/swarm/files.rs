@@ -80,7 +80,7 @@ impl State {
             .map(|e| (e, "edited"))
             .chain(self.files.readers.iter().map(|e| (e, "read")))
             .filter(move |((path, name), _)| {
-                self.idle.contains_key(name) && !self.active.contains_key(name) && seen.insert(path)
+                self.idle.contains_key(name) && !self.reserved(name) && seen.insert(path)
             })
             .map(|((path, name), action)| (path.as_path(), name.as_str(), action))
     }

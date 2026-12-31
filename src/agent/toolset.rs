@@ -18,7 +18,7 @@ impl Run<'_> {
         if stage.report() {
             return (access, vec![]);
         }
-        let delegate = || self.delegation_tool(stage, agent.workers, access);
+        let delegate = || self.delegation_tool(stage, agent, access);
         if stage == Stage::Assign {
             return (access, vec![delegate()]);
         }
@@ -77,7 +77,9 @@ impl Run<'_> {
         (access, tools)
     }
 
-    fn delegation_tool(&self, stage: Stage, max: usize, access: Access) -> Tool {
+    fn delegation_tool(&self, stage: Stage, agent: &Agent, access: Access) -> Tool {
+        let max = agent.workers;
+        let workflow = self.mode.is_swarm() && agent.workflow && !agent.worker_worktrees;
         // Workers receive this assignment, not the lead's conversation.
         let mut name_hint = String::from(
             "Unique name such as logic or coverage. Use ASCII letters, digits, - or _. The names lead, review, you and all are reserved.",
@@ -103,7 +105,17 @@ impl Run<'_> {
                 "description":"For a follow-up, give a project-relative file to reuse its idle editor or reader. The name is a fallback. Omit for an independent check."
             });
         }
-        let description = if self.mode.is_swarm() {
+        if workflow {
+            let props = &mut task["properties"];
+            props["after"] = json!({"type":"array","items":{"type":"string"},"description":"Wait for successful reports from these task names in this batch. Omit for independent work."});
+            if access != Access::Read {
+                props["outputs"] = json!({"type":"array","items":{"type":"string"},"description":"Exact project-relative files this author will change. One writer per file. Omit for reviews."});
+                props["inputs"] = json!({"type":"array","items":{"type":"string"},"description":"New files needed from other tasks in this batch. Start on their first confirmed write or edit. Use exact paths from outputs. Omit existing files."});
+            }
+        }
+        let description = if workflow {
+            "Schedule independent and dependent jobs together. Use inputs for new interfaces or after for complete reports. The board delivers updates automatically. Use exact names and omit reuse_for in a dependency batch."
+        } else if self.mode.is_swarm() {
             "Start independent assignments within the latest available worker slots. Group related cases in one file with one owner. Reports arrive on the board."
         } else {
             "Start independent background workers within available slots. Give each a distinct name and files. Workers share your permissions and report as they finish."

@@ -160,4 +160,5 @@ mod reports;
 mod reviewed;
 mod worker_context;
 mod worker_recovery;
+mod workflow;
 mod workspace;
