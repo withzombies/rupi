@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Export complete lead assignments for the offline workflow experiment."""
+
+import argparse
+import graphlib
+import json
+import os
+import re
+import runpy
+import sqlite3
+from pathlib import Path
+
+capture = runpy.run_path(str(Path(__file__).resolve().with_name("prompt-eval")))
+
+
+def jobs(reply):
+    for call in reply.get("tool_calls", []):
+        if call["function"]["name"] != "subagent":
+            continue
+        batch = capture["arguments"](call)
+        shared = batch.get("shared", "")
+        if not isinstance(shared, str):
+            raise ValueError("Invalid shared instructions")
+        tasks = batch.get("tasks", [batch])
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("Invalid task list")
+        for t in tasks:
+            if not isinstance(t, dict) or t.get("reuse_for") is not None:
+                raise ValueError("Expected a fresh named task without reuse_for")
+            name, task = t.get("name"), t.get("task")
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name):
+                raise ValueError("Invalid worker name")
+            if name in {"lead", "review", "all", "you"}:
+                raise ValueError("Reserved worker name")
+            if not isinstance(task, str) or not task.strip():
+                raise ValueError("Empty assignment")
+            if shared:
+                task = f"[Shared instructions]\n{shared}\n\n[Your assignment]\n{task}"
+            yield {"name": name, "task": task, "after": []}
+
+
+def extract(args):
+    where = argparse.Namespace(
+        session=args.session, request=None, agent="lead", tool="subagent",
+        profile=False, details=False,
+    )
+    path = args.session_dir.resolve() / "sessions.sqlite3"
+    with capture["recording"](path) as db:
+        batches = {
+            row["seq"]: list(jobs(reply))
+            for row, reply, _ in capture["requests"](db, where)
+            if row["seq"] in args.requests
+        }
+    if batches.keys() != set(args.requests):
+        raise ValueError("Each requested sequence must contain a recorded lead assignment")
+    tasks = [t for seq in args.requests for t in batches[seq]]
+    by_name = {t["name"]: t for t in tasks}
+    if len(by_name) != len(tasks):
+        raise ValueError("Worker names must be unique across the selected batches")
+    for edge in args.after:
+        name, _, parents = edge.partition("=")
+        inputs = parents.split(",")
+        if name not in by_name or not set(inputs) <= by_name.keys():
+            raise ValueError("Use --after task=source,other with known worker names")
+        if by_name[name]["after"] or len(set(inputs)) != len(inputs):
+            raise ValueError("Specify each task and its inputs once")
+        by_name[name]["after"] = inputs
+    graphlib.TopologicalSorter({t["name"]: t["after"] for t in tasks}).prepare()
+    return {"tasks": tasks}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--session-dir", type=Path, default=Path.home() / ".rupi" / "sessions")
+    p.add_argument("--session", required=True)
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--after", action="append", default=[], metavar="WORKER=INPUT,INPUT")
+    p.add_argument("requests", type=int, nargs="+", help="Lead request sequence numbers")
+    args = p.parse_args()
+    try:
+        plan = extract(args)
+        with open(args.out, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+            json.dump(plan, out, indent=2)
+        print(f"Saved {len(plan['tasks'])} assignments. Review the file before running them.")
+    except (ValueError, sqlite3.Error, OSError) as e:
+        p.error(str(e))
+
+
+if __name__ == "__main__":
+    main()

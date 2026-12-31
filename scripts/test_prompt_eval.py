@@ -158,6 +158,47 @@ class Replay(unittest.TestCase):
         )
         self.db.commit()
 
+    def workflow(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT.with_name("workflow-plan")),
+             "--session-dir", ".", "--session", SESSION, "--out", "plan.json", *args],
+            cwd=self.root, text=True, capture_output=True, timeout=10,
+        )
+
+    def test_workflow_plan_preserves_full_scope_and_never_dispatches(self):
+        shared = "common" * 190
+        objective = "implement" * 120
+        self.record(1, response(call("subagent", {"name": "code", "task": objective, "shared": shared})))
+        self.record(2, response(call("subagent", {"tasks": [
+            {"name": "check", "task": "tests", "reuse_for": None},
+            {"name": "docs", "task": "docs"},
+        ]}), text="unrelated model prose"))
+        result = self.workflow("1", "2", "--after", "check=code", "--after", "docs=check,code")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dest = self.root / "plan.json"
+        self.assertEqual(dest.stat().st_mode & 0o077, 0)
+        self.assertNotIn(shared, result.stdout)
+        self.assertNotIn("unrelated model prose", dest.read_text())
+        tasks = json.loads(dest.read_text())["tasks"]
+        self.assertEqual([t["name"] for t in tasks], ["code", "check", "docs"])
+        self.assertIn(shared, tasks[0]["task"])
+        self.assertIn(objective, tasks[0]["task"])
+        self.assertEqual(tasks[1], {"name": "check", "task": "tests", "after": ["code"]})
+        self.assertEqual(tasks[2]["after"], ["check", "code"])
+        self.assertNotEqual(self.workflow("1").returncode, 0)
+        self.assertEqual(json.loads(dest.read_text())["tasks"], tasks)
+
+    def test_workflow_export_rejects_partial_or_ambiguous_plans(self):
+        for index, agent in enumerate(("lead", "lead", "worker"), 1):
+            self.record(index, response(call("subagent", {"name":"code","task":"fix"})), agent)
+        self.record(4, response(call("subagent", {"tasks":[{"name":"test","task":"test","reuse_for":"src"}]})))
+        for args in (("1","2"), ("3",), ("4",), ("1","9"), ("1","--after","code=unknown"),
+                     ("1","--after","code=code"), ("1","--after","unknown=code")):
+            result = self.workflow(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse((self.root / "plan.json").exists())
+
     def invoke(self, *args, ok=True):
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--session-dir", ".", *args],
