@@ -277,7 +277,9 @@ async fn temporary_assignment_tools_cannot_end_a_persistent_swarm_as_blocked() -
                 assert!(
                     last.error
                         && last.content.contains("subagent")
-                        && last.content.contains("continue_solo"),
+                        && last.content.contains("continue_solo")
+                        && last.content.contains("finish_persistent")
+                        && last.content.contains("user_limit"),
                     "{last:?}"
                 );
                 return Ok(call(
@@ -360,6 +362,13 @@ async fn persistent_swarm_can_post_and_update_the_plan_without_leaving_reassignm
         if has("continue_solo") {
             assert!(!r.system.contains("Before waiting again"));
             assert!(r.options.require_tool && has("subagent") && has("finish_persistent"));
+            let (before_assignment, _) = r.system.split_once("subagent").unwrap();
+            assert!(
+                before_assignment.contains("user_limit")
+                    && before_assignment.contains("finish_persistent"),
+                "check the user's stopping point before assigning extra work: {}",
+                r.system
+            );
             assert!(has("post") && has("update_plan"));
             assert!(!has("read") && !has("board"));
             assert!(
@@ -367,11 +376,10 @@ async fn persistent_swarm_can_post_and_update_the_plan_without_leaving_reassignm
                 "{}",
                 r.system
             );
-            assert!(
-                r.messages
-                    .iter()
-                    .any(|m| matches!(m, Message::User(s) if s.contains("Idle: [dev]")))
-            );
+            assert!(r.messages.iter().any(
+                |m| matches!(m, Message::User(s) if s.contains("Idle: [dev]")
+                        && s.contains("finish_persistent") && s.contains("user_limit"))
+            ));
             match coordinated.as_slice() {
                 [] => return Ok(call("post", json!({"message":"Inspection verified."}))),
                 ["post"] => {

@@ -1,6 +1,9 @@
 //! Tell the model what it can do now. Enforcement belongs in the dispatcher.
 use super::*;
 
+pub(super) const REGROUP_HINT: &str = "If an explicit user limit has been reached, call finish_persistent with user_limit. \
+Otherwise reuse workers via subagent for independent tasks or call continue_solo for a lead-only check.";
+
 pub(super) fn inspection(call: &Call) -> bool {
     matches!(
         call.name.as_str(),
@@ -112,9 +115,11 @@ impl Agent {
         };
         if stage == Stage::Regroup {
             return format!(
-                "You lead a persistent swarm. All workers are idle. They can {abilities}. {split} \
+                "You lead a persistent swarm. All workers are idle. If verified work meets the user's explicit stopping condition, \
+                 call finish_persistent with status user_limit now and quote that instruction exactly. \
+                 Otherwise keep working. Workers can {abilities}. {split} \
                  Use subagent for the next independent tasks (1–{} workers). Reuse idle names and act on existing findings. \
-                 This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect user limits and external waits.",
+                 This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect external waits.",
                 self.workers
             );
         }

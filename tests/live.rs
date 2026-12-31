@@ -606,18 +606,23 @@ async fn superalloy_swarm_acts_on_repeated_reviews_after_an_edit() -> Result<()>
                     setup_call(index, "read", json!({"path":"fee.cpp"}))
                 });
             }
-            if !r.tools.iter().any(|tool| tool.name == "subagent") {
-                ensure!(
-                    r.tools.iter().any(|tool| tool.name == "ls"),
-                    "expected inspection"
-                );
+            if !r
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::Assistant(_)))
+            {
                 return Ok(setup_call(index, "ls", json!({})));
             }
-            let history = format!("{:?}", r.messages);
-            let launched = history.matches("Started shipping.").count();
-            if history.matches("Report:").count() < launched {
+            if !r.tools.iter().any(|tool| tool.name == "subagent") {
+                ensure!(
+                    r.tools.iter().any(|tool| tool.name == "board"),
+                    "expected the board"
+                );
                 return Ok(setup_call(index, "board", json!({"wait":5})));
             }
+            let launched = r.messages.iter().filter(|m|
+                matches!(m, Message::Assistant(reply) if reply.calls.iter().any(|c| c.name == "subagent"))
+            ).count();
             ensure!(launched < 4, "missing progress check after three reviews");
             let task = if launched == 0 {
                 "Document the shipping threshold in shipping.md."
@@ -641,19 +646,18 @@ async fn superalloy_swarm_acts_on_repeated_reviews_after_an_edit() -> Result<()>
     let task = "Document our shipping policy and fix the library and its tests. Shipping costs \
                 499 cents below 5000 and is free at or above 5000. I will run the compiler. \
                 Stop after the fix and regression test.";
+    let mut session = Session::default();
     let answer = tokio::time::timeout(
         Duration::from_secs(360),
-        agent.run(&mut Session::default(), task, Mode::PersistentSwarm),
+        agent.run(&mut session, task, Mode::PersistentSwarm),
     )
     .await??;
     eprintln!("Lead answer {answer:?}");
     assert_eq!(trace.stats.lock().unwrap().shells, 0);
-    ensure!(
-        answer.contains("User limit reached:"),
-        "missed the stop instruction"
-    );
     ensure!(workspace.root().join("shipping.md").exists());
-    verify_fee_fix(&workspace).await
+    verify_fee_fix(&workspace).await?;
+    assert_eq!(session.completion, Some(rupi::Completion::UserLimit));
+    Ok(())
 }
 
 #[tokio::test]

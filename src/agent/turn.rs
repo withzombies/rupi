@@ -159,8 +159,9 @@ impl TurnState<'_> {
                 .observer
                 .event(who, Event::Next("Planning the next swarm assignments"));
             history.push(Message::User(format!(
-                "[Swarm] {} Reuse available workers for the next independent tasks. Respect current user instructions.",
-                run.board.pool.status(who)
+                "[Swarm] {} {}",
+                run.board.pool.status(who),
+                prompt::REGROUP_HINT
             )));
         }
         Ok(remaining)
@@ -473,7 +474,7 @@ impl TurnState<'_> {
                 Err(anyhow::anyhow!(if self.stage.launching() {
                     agent.launch_hint()
                 } else if self.stage == Stage::Regroup {
-                    "This is the assignment step. Use subagent for independent work or continue_solo to resume your permitted tools for a lead-only check."
+                    prompt::REGROUP_HINT
                 } else {
                     "tool unavailable in this mode"
                 }))
