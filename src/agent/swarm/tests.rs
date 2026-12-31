@@ -17,6 +17,15 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
         };
         let first = start(0..5)?;
         assert!(first.contains("You can start 26 more workers"), "{first}");
+        assert_eq!(
+            first.contains("as many as possible"),
+            mode.is_swarm(),
+            "{first}"
+        );
+        if mode.is_swarm() {
+            assert!(first.contains("before waiting") && !first.contains("board(wait=120)"));
+            assert!(first.find("You can start").unwrap() > first.find("Idle:").unwrap());
+        }
         assert!(
             first.contains("independent") && first.contains("user"),
             "{first}"
@@ -27,6 +36,7 @@ fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
         let full = start(30..31)?;
         assert!(full.contains("Worker slots available: 0"), "{full}");
         assert!(!full.contains("You can start"), "{full}");
+        assert!(!full.contains("as many as possible"));
         assert!(start(31..32).is_err());
         pool.state.lock().unwrap().finish_assignment("module-0");
         pool.state.lock().unwrap().finish_assignment("module-2");

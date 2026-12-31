@@ -179,6 +179,15 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             }
             if r.tools.iter().any(|t| t.name == "read") {
                 assert!(r.system.contains("Workspace: "), "{}", r.system);
+                if workers == 1 {
+                    assert!(
+                        r.system.contains("one worker")
+                            && !r.system.contains("as many as possible")
+                    );
+                } else {
+                    assert!(r.system.contains(&format!("You have {workers} workers.")));
+                    assert!(r.system.contains("as many as possible"));
+                }
                 return Ok(call("read", json!({"path":"service.cpp"})));
             }
             assert_eq!(r.tools[0].name, "subagent");
@@ -199,7 +208,9 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
             );
             if workers == 1 {
                 assert!(
-                    launch.contains("one worker") && !launch.contains("separate owner"),
+                    launch.contains("one worker")
+                        && !launch.contains("separate owner")
+                        && !launch.contains("as many as possible"),
                     "{launch}"
                 );
             } else {

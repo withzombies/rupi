@@ -12,7 +12,7 @@ const ROSTER_BYTES: usize = 3500;
 enum Roster {
     Assignment,
     Board,
-    Launch(String),
+    Launch,
     Lead(String),
 }
 
@@ -717,7 +717,7 @@ impl Pool {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
         let prefix = match &view {
-            Roster::Launch(notice) | Roster::Lead(notice) => format!("{notice} "),
+            Roster::Lead(notice) => format!("{notice} "),
             _ => String::new(),
         };
         let idle = idle.join(", ");
@@ -736,7 +736,7 @@ impl Pool {
         let mut status = match view {
             Roster::Assignment => roster(|name, _| name.to_owned()),
             Roster::Lead(_) => progress(),
-            Roster::Launch(_) | Roster::Board => {
+            Roster::Launch | Roster::Board => {
                 let details = roster(|name, a| format!("{name} ({} · {})", a.task, a.progress()));
                 if details.len() > ROSTER_BYTES {
                     progress()
@@ -748,7 +748,7 @@ impl Pool {
         if status.len() > ROSTER_BYTES {
             status = roster(|name, _| name.to_owned());
         }
-        if matches!(view, Roster::Launch(_) | Roster::Lead(_)) {
+        if matches!(view, Roster::Launch | Roster::Lead(_)) {
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
@@ -810,9 +810,12 @@ impl Pool {
             self.slots(&state)
         } else {
             let unit = if available == 1 { "worker" } else { "workers" };
-            format!(
-                "You can start {available} more {unit}. Use subagent for other independent work before waiting. Respect the user's scope and limits. Leave slots free if tasks overlap or depend on active work."
-            )
+            let next = if mode.is_swarm() && available > 1 {
+                "Use as many as possible on independent work before waiting. Respect the user's scope and limits. Use subagent now for unassigned work. Give each file and check one owner."
+            } else {
+                "Use subagent for other independent work before waiting. Respect the user's scope and limits. Leave slots free if tasks overlap or depend on active work."
+            };
+            format!("You can start {available} more {unit}. {next}")
         };
         let result = if mode.is_swarm() {
             let reused = if routes.is_empty() {
@@ -824,8 +827,8 @@ impl Pool {
                 )
             };
             format!(
-                "Started {names}.{reused} {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
-                Self::roster(&state, Roster::Launch(capacity))
+                "Started {names}.{reused} {} Share decisions via post. Reuse idle owners. Do independent work before waiting on a dependency. Verify the integrated result yourself. {capacity}",
+                Self::roster(&state, Roster::Launch)
             )
         } else {
             format!(

@@ -303,7 +303,12 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("README"), "modules")?;
     let mut a = agent(&root);
-    for (access, limit) in [(Access::Write, 31), (Access::Read, 31), (Access::Write, 5)] {
+    for (access, limit) in [
+        (Access::Write, 31),
+        (Access::Read, 31),
+        (Access::Write, 5),
+        (Access::All, 32),
+    ] {
         a.workers = limit;
         a.access = access;
         a.model = respond(move |r| {
@@ -317,6 +322,8 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                 let expected = format!("up to {limit} workers");
                 assert!(
                     r.system.contains("one batch")
+                        && r.system.contains("as many as possible")
+                        && r.system.contains("one useful assignment per worker")
                         && r.system.contains("avoid duplicate")
                         && r.system.contains(&expected)
                         && r.system.contains("broad")
@@ -329,6 +336,8 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                 };
                 assert!(
                     hint.contains("independent")
+                        && hint.contains("as many as possible")
+                        && hint.contains("smaller user limit")
                         && hint.contains("one call")
                         && hint.contains(&expected)
                         && !hint.contains("8 workers")
@@ -352,9 +361,18 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             if r.tools.iter().any(|t| t.name == "board") {
                 let history = batch_reports(r.messages);
                 assert!(history.contains("before waiting"));
+                assert!(history.contains("as many as possible"));
+                assert!(!history.contains("board(wait=120)"));
                 assert!(history.contains(&format!("You can start {} more workers", limit - 2)));
                 return Ok(say("done"));
             }
+            assert!(
+                r.system.contains(&format!("You have {limit} workers.")),
+                "{}",
+                r.system
+            );
+            assert!(r.system.contains("as many as possible") && r.system.contains("independent"));
+            assert!(r.system.contains("smaller user limit") && r.system.contains("before launch"));
             Ok(call("ls", json!({})))
         });
         assert_eq!(

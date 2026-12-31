@@ -115,10 +115,10 @@ impl Agent {
         } else if self.workers == 1 {
             "For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
         } else {
-            "For requests to build, fix or improve, give every independent deliverable its own worker now. Assign an implementation owner for each requested feature and separate workers for independent test files. Skip extra planning and review. For review-only requests or questions, ask for findings only."
+            "For review-only requests or questions, ask for findings only. To build, fix or improve, assign each independent deliverable now. Give each requested feature an implementation owner and split out independent tests. Start with changes and tests, even if workers must inspect their own files first."
         };
         let limit = if self.workers > 1 {
-            " Choose the team size for the task. Respect any smaller user limit."
+            " Use as many as possible on independent work. Respect any smaller user limit. Give each file and check one owner."
         } else {
             ""
         };
@@ -147,7 +147,7 @@ impl Agent {
             "For changes, assign missing implementation and runnable regression tests. Split independent files between owners. Trust existing code over stale docs. For example, a case fix needs label preservation and a failing test for mixed case. For review-only work, request findings without edits."
         };
         let parallel = if self.workers > 1 {
-            " Choose the team size. For broad work, launch independent modules and checks in one batch. Use fewer workers for narrow or serial work. Respect user limits and avoid duplicate work."
+            " Use as many as possible on independent work. For broad tasks, aim for one useful assignment per worker in one batch. Use fewer for narrow or serial tasks. Respect user limits and avoid duplicate work."
         } else {
             ""
         };
@@ -175,7 +175,17 @@ impl Agent {
     ) -> String {
         let has = |name: &str| tools.iter().any(|tool| tool.name == name);
         let role = if stage == Stage::Inspect {
-            "You are rupi, the swarm lead. Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection.".to_owned()
+            let plan = if self.workers == 1 {
+                "You have one worker. Identify its task before launch.".to_owned()
+            } else {
+                format!(
+                    "Break broad work into independent tasks before launch. You have {} workers. Use as many as possible on independent work. Respect any smaller user limit.",
+                    self.workers
+                )
+            };
+            format!(
+                "You are rupi, the swarm lead. {plan} Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection."
+            )
         } else if matches!(stage, Stage::Assign | Stage::Regroup) {
             self.assignment_prompt(stage, access)
         } else if run.lead() && run.mode == Mode::Plan && stage.report() {
@@ -205,10 +215,10 @@ impl Agent {
             let next = if run.mode.is_persistent() {
                 "Do independent work first. Before waiting again, reuse idle workers for unfinished tasks within scope. Use sleep for external events."
             } else {
-                "Do your assigned work yourself. Reuse idle names. Avoid sleep and polling."
+                "Do your assigned work yourself. Reuse idle workers. Avoid sleep."
             };
             format!(
-                "You are rupi, the swarm lead. Coordinate via post. Limit subagent to the latest slot count. One owner per file. {next} Use board(wait=120) for dependencies. Inspect only the missing evidence. Test for regressions."
+                "You are rupi, the swarm lead. Assignments constrain only their workers. Coordinate via post. Limit subagent to the latest slot count. One owner per file and check. {next} Use board(wait=120) for dependencies. Inspect only the missing evidence. Test for regressions."
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
