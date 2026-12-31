@@ -34,6 +34,13 @@ async fn lead_and_workers_keep_code_and_tests_in_the_active_project() -> Result<
             "{}",
             r.system
         );
+        assert!(
+            r.system.contains("existing targets")
+                && r.system.contains("write directly for new standalone files")
+                && write.description.contains("after reading it completely"),
+            "{}",
+            r.system
+        );
         if r.agent == "lead" {
             let started = batch_reports(r.messages);
             assert!(

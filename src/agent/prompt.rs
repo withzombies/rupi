@@ -222,7 +222,7 @@ impl Agent {
             lines.push(format!("Extra {access} directory: {}", path.display()));
         }
         if has("write") {
-            lines.push("Read the target and nearest test in the active project. For bugs, add a failing test first in the project test suite. Prefer edit. Use write for new files. Verify.".into());
+            lines.push("Use edit after reading existing targets and nearby tests. Use write directly for new standalone files. For bugs, add a failing test first in the active project test suite. Verify.".into());
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
