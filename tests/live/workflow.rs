@@ -186,6 +186,7 @@ struct Reads {
 #[derive(serde::Serialize, Default)]
 struct Counts {
     started: BTreeMap<String, f64>,
+    startup: BTreeMap<String, f64>,
     finished: BTreeMap<String, f64>,
     calls: BTreeMap<String, usize>,
     edits: BTreeMap<String, usize>,
@@ -208,6 +209,11 @@ impl Counts {
             Event::Start(_) => {
                 self.started.insert(who.into(), t);
                 eprintln!("start {who} {t:.2}");
+            }
+            Event::Delta(_) | Event::Preparing(_) | Event::Thinking(_) => {
+                if let Some(start) = self.started.get(who) {
+                    self.startup.entry(who.into()).or_insert(t - start);
+                }
             }
             Event::Done => {
                 self.finished.insert(who.into(), t);
@@ -414,16 +420,23 @@ fn sample() -> Plan {
     .unwrap()
 }
 
+fn trial_mode(name: &str) -> Result<(Mode, bool)> {
+    match name {
+        "board" => Ok((Mode::Swarm, false)),
+        "direct" => Ok((Mode::Chat, false)),
+        "workflow" => Ok((Mode::Chat, true)),
+        "hybrid" => Ok((Mode::Swarm, true)),
+        _ => anyhow::bail!("unknown mode"),
+    }
+}
+
 /// Point this at a *disposable* project. The model has normal file access in it.
 /// The fixed plan is supplied separately so file searches cannot read the answers.
 #[tokio::test]
 #[ignore = "requires a disposable project, explicit plan and local Superalloy"]
 async fn superalloy_workflow_trial() -> Result<()> {
     let mode = std::env::var("RUPI_WORKFLOW_MODE")?;
-    ensure!(
-        matches!(mode.as_str(), "board" | "direct" | "workflow"),
-        "unknown mode"
-    );
+    let (run, graph) = trial_mode(&mode)?;
     let plan: Plan = serde_json::from_slice(&std::fs::read(std::env::var("RUPI_WORKFLOW_PLAN")?)?)?;
     let directory = PathBuf::from(std::env::var("RUPI_DISPOSABLE_PROJECT")?).canonicalize()?;
     let seconds = std::env::var("RUPI_WORKFLOW_SECONDS")
@@ -432,12 +445,7 @@ async fn superalloy_workflow_trial() -> Result<()> {
     let (mut agent, _) = superalloy(&Workspace::new(&directory)?).await?;
     agent.access = Access::Write;
     agent.max_steps = 24;
-    let dispatch = Dispatch::install(&mut agent, plan, mode == "workflow")?;
-    let run = if mode == "board" {
-        Mode::Swarm
-    } else {
-        Mode::Chat
-    };
+    let dispatch = Dispatch::install(&mut agent, plan, graph)?;
     let mut session = Session::default();
     let result = tokio::time::timeout(
         Duration::from_secs(seconds),
@@ -746,6 +754,7 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
     struct Workers {
         code_done: AtomicBool,
         reviewed: Notify,
+        board: bool,
         graph: bool,
     }
     #[async_trait::async_trait]
@@ -753,7 +762,7 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
         async fn complete(&self, r: Request<'_>) -> Result<Reply> {
             let scope = format!("{:?}", r.messages);
             assert!(scope.contains("keep the public API"));
-            assert_eq!(r.tools.iter().any(|t| t.name == "board"), !self.graph);
+            assert_eq!(r.tools.iter().any(|t| t.name == "board"), self.board);
             match r.agent {
                 "code" => self.code_done.store(true, Ordering::Release),
                 "slow" => self.reviewed.notified().await,
@@ -773,20 +782,22 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
             })
         }
     }
-    for graph in [true, false] {
+    for arm in ["board", "direct", "workflow", "hybrid"] {
+        let (mode, graph) = trial_mode(arm)?;
         let project = tempfile::tempdir()?;
         std::fs::write(project.path().join("file"), "fixture")?;
         let mut a = Agent::new(
             Arc::new(Workers {
                 code_done: false.into(),
                 reviewed: Notify::new(),
+                board: matches!(arm, "board" | "hybrid"),
                 graph,
             }),
             Workspace::new(project.path())?,
         );
         a.workers = if graph { 2 } else { 4 };
         let dispatch = Dispatch::install(&mut a, sample(), graph)?;
-        let mode = if graph { Mode::Chat } else { Mode::Swarm };
+        assert_eq!(graph, matches!(arm, "workflow" | "hybrid"));
         tokio::time::timeout(
             Duration::from_secs(3),
             a.run(&mut Session::default(), "do the work", mode),
@@ -798,4 +809,14 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
         assert!(s.queue.completed.values().all(|ok| *ok));
     }
     Ok(())
+}
+
+#[test]
+fn workflow_startup_counts_the_first_output_once_relative_to_each_start() {
+    let mut c = Counts::default();
+    c.track("author", &Event::Start("scope"), 17.0);
+    c.track("author", &Event::Thinking("first"), 19.0);
+    c.track("author", &Event::Delta("later"), 20.0);
+    let metrics = serde_json::to_value(&c).unwrap();
+    assert_eq!(metrics["startup"]["author"], 2.0);
 }

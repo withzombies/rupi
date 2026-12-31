@@ -7,6 +7,7 @@ This experiment asks whether starting dependent work on completion helps coding 
 | `board` | Swarm tools including posts and the board | As soon as a slot is available |
 | `direct` | Ordinary background workers | As soon as a slot is available |
 | `workflow` | Ordinary background workers | When all declared prerequisites have finished successfully and a slot is available |
+| `hybrid` | Swarm workers with the board | Same prerequisites and slot rules as workflow |
 
 The two direct trials isolate dependency scheduling. Comparing the board with ordinary workers also changes their prompts and tool lists. In all three trials, the dispatcher listens for completion events. It does not ask the model to poll. A regular swarm with a model directing work can revise the plan, integrate changes or create additional tasks. Measure that separately.
 
@@ -28,11 +29,12 @@ done
 | Variant | Launch request |
 |---|---|
 | `control` | Recorded prompt and schema |
+| `scheduled` | Add workflow fields to the original launch, including older post-inspection prompts. Keep the original tool responses and user messages. |
 | `deps` | Workflow directions with optional `after` |
 | `owners` | Required arrays for prerequisites and owned paths |
 | `interfaces` | Same as owners, plus shared interface ownership and a final integration check |
 
-Use `--out FILE` with a live run to retain the proposed tool arguments and measurements in a new private file. The proposal can contain private project details. It is separate from the execution plan. Check it manually for scope, task quality, overlapping responsibilities and user limits.
+Use `--out FILE` with a live run to retain the proposed tool arguments and measurements in a new private file. The proposal can contain private project details. It is separate from the execution plan. Check it manually for scope, task quality, overlapping responsibilities and user limits. Select the original assignment request even if the model attempted an obsolete tool.
 
 The score counts named jobs, independent roots, declared dependency edges, malformed assignments and repeated output paths. An author here means the proposed output list is nonempty. Variants without output declarations show null for author and file counts. The checker cannot establish that two paths refer to different files, that an API is compatible, or that a worker will make an edit. Use the worker trials to measure actual delivery.
 
