@@ -151,6 +151,7 @@ impl TurnInput {
         let mut worker = None;
         let mut automatic = None;
         let mut decision = None;
+        let mut pending_question = None;
         let mut plan = None;
         let mut change = None;
         let mut answer = None;
@@ -172,6 +173,7 @@ impl TurnInput {
                     }
                     match context::notice(s) {
                         _ if i > task_index && s.starts_with("[Question response]") => {
+                            pending_question = None;
                             decision = Some(excerpt(s))
                         }
                         Some(Notice::Automatic) if i > task_index => automatic = Some(excerpt(s)),
@@ -209,6 +211,11 @@ impl TurnInput {
                             failure = Some(entry.clone());
                         } else if i > task_index && matches!(r.name.as_str(), "write" | "edit") {
                             change = Some(entry.clone());
+                        } else if i > task_index && r.name == "ask_user_async" {
+                            // The question no longer changes the system prompt. Keep
+                            // its status until the matching response supersedes it.
+                            pending_question = Some(entry);
+                            continue;
                         } else if i > task_index && r.name == "ask_user" {
                             decision = Some(entry.clone());
                         }
@@ -230,6 +237,7 @@ impl TurnInput {
             ("Last answer", answer),
             ("Last proposed plan", plan),
             ("Question response", decision),
+            ("Pending question", pending_question),
             ("Latest file change", change),
             ("Latest failure", failure),
             ("Worker report", worker),

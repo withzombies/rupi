@@ -60,3 +60,43 @@ fn overflow_keeps_current_request_and_attachment() {
     assert!(text.contains("Automated context: [Automatic follow-up for task] do another thing"));
     assert!(text.ends_with("Latest request: stop"));
 }
+
+#[test]
+fn reduction_preserves_an_outstanding_question_until_its_answer_arrives() {
+    let result = |name: &str, text: &str, error| {
+        Message::Results(vec![ToolResult {
+            id: name.into(),
+            name: name.into(),
+            content: text.into(),
+            error,
+        }])
+    };
+    let mut history = vec![
+        Message::User("current request".into()),
+        result(
+            "ask_user_async",
+            "Question sent. Wait for the answer.",
+            false,
+        ),
+        result("ask_user", "a question is already pending", true),
+        result("read", "unrelated research", false),
+    ];
+    let input = TurnInput::new(0);
+    let reduced = format!("{:?}", input.reduce(&history));
+    assert!(
+        reduced.contains("Question sent") && reduced.contains("unrelated research"),
+        "{reduced}"
+    );
+
+    let mut immediate = history[..2].to_vec();
+    immediate.push(Message::User("[Question response] Manual".into()));
+    assert!(!format!("{:?}", input.reduce(&immediate)).contains("Question sent"));
+
+    history.push(Message::User("[Question response] Manual".into()));
+    history.push(result("ask_user_async", "invalid options", true));
+    let reduced = format!("{:?}", input.reduce(&history));
+    assert!(
+        reduced.contains("Manual") && !reduced.contains("Question sent"),
+        "{reduced}"
+    );
+}
