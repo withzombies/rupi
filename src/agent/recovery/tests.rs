@@ -91,3 +91,18 @@ fn large_assignment_budgets_are_bounded_even_after_a_retry() {
         assert!(retry.prefer_direct && retry.require_tool);
     }
 }
+
+#[test]
+fn a_cutoff_during_regroup_keeps_solo_available_but_regular_work_can_still_edit() {
+    for stage in [Stage::Regroup, Stage::Work] {
+        let mut policy = Recovery::default();
+        let Decision::Retry { prompt, .. } = policy
+            .accept(Err(http::OutputLimit(4096).into()), stage, 10)
+            .unwrap()
+        else {
+            panic!("expected retry")
+        };
+        assert_eq!(prompt.contains("continue_solo"), stage == Stage::Regroup);
+        assert_eq!(prompt.contains("focused edits"), stage == Stage::Work);
+    }
+}

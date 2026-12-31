@@ -66,7 +66,14 @@ impl Recovery {
                 self.direct = true;
                 Ok(Decision::Retry {
                     notice: "Output limit reached. Discarding incomplete calls and retrying once with a smaller step.".into(),
-                    prompt: "[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.",
+                    // The launch stages cannot edit files. Ask only for an
+                    // action the retry can actually execute.
+                    prompt: match stage {
+                        Stage::Inspect => "[rupi] Inspection was cut off. Nothing ran. Make one brief inspection call for the most useful missing fact.",
+                        Stage::Assign => r#"[rupi] The assignment was cut off. Nothing ran. Call subagent once with a tasks array. Start only independent work now. Omit inputs and after on this retry. Use one sentence per task and put the user request and constraints in shared. If blocked, delegate the investigation itself. For review-only work ask for findings only. Example: {"tasks":[{"name":"scope","task":"Check project constraints and report what can proceed without editing."}]}"#,
+                        Stage::Regroup => "[rupi] Regrouping was cut off. Nothing ran. Call subagent for independent work or continue_solo for a serial check. Respect stops and limits.",
+                        _ => "[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.",
+                    },
                 })
             }
             Err(e) => Err(e),

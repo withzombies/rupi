@@ -107,7 +107,7 @@ impl Agent {
 
     pub(super) fn launch_retry_hint(&self) -> String {
         format!(
-            "[rupi] The subagent tool is available now. Call subagent with {}. Return a single tool call with a tasks array of name and task pairs.",
+            "[rupi] The subagent tool is available now. Use {}. Only subagent can run. Delegate the check itself, e.g. {{\"tasks\":[{{\"name\":\"scope\",\"task\":\"Check constraints against the request. Report blockers without editing.\"}}]}}.",
             self.worker_limit_hint()
         )
     }

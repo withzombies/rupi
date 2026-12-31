@@ -125,6 +125,11 @@ async fn stale_reads_get_individual_errors_and_one_brief_launch_correction() -> 
                 }
                 let bytes = v.iter().map(|r| r.content.len()).sum::<usize>();
                 assert!(bytes < 384, "stale reads repeated {bytes} bytes");
+                let retry = &v.last().unwrap().content;
+                assert!(
+                    retry.contains("Delegate") && retry.contains("tasks") && retry.contains("name"),
+                    "{retry}"
+                );
                 assert_eq!(
                     v.iter()
                         .filter(|r| r.content.contains("31 workers"))
@@ -241,6 +246,27 @@ async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> 
             let cap = [1024, 2048, 2048, 4096][n];
             assert_eq!(r.options.max_tokens, Some(cap));
             assert_eq!(n >= 2, r.tools.iter().any(|t| t.name == "subagent"));
+            if n == 1 || n == 3 {
+                let Some(Message::User(prompt)) = r.messages.last() else {
+                    panic!("missing retry")
+                };
+                assert!(!prompt.contains("focused edits"), "{prompt}");
+                if n == 3 {
+                    assert!(
+                        prompt.contains("subagent") && prompt.contains("tasks array"),
+                        "{prompt}"
+                    );
+                    assert!(
+                        prompt.contains("independent") && prompt.contains("review-only"),
+                        "{prompt}"
+                    );
+                } else {
+                    assert!(
+                        prompt.contains("inspect") && !prompt.contains("call subagent"),
+                        "{prompt}"
+                    );
+                }
+            }
             if n < 3 {
                 return Err(http::OutputLimit(cap).into());
             }
