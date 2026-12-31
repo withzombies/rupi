@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Measure aggregate decode windows from isolated Superalloy counter samples."""
+
+import argparse
+import http.client
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+DECODE = "decode_tokens_total"
+PREFILL = "prefill_tokens_total"
+ACTIVE = "requests_active"
+QUEUED = "requests_queued"
+KEYS = (DECODE, PREFILL, ACTIVE, QUEUED)
+
+
+def validate(rows):
+    if not isinstance(rows, list) or len(rows) < 2:
+        raise ValueError("need at least two samples")
+    for row in rows:
+        if not isinstance(row, dict) or any(
+            type(row.get(k)) not in (int, float)
+            or not math.isfinite(row[k])
+            or row[k] < 0
+            for k in (*KEYS, "ts")
+        ):
+            raise ValueError("missing or invalid counters or timestamp")
+    for a, b in zip(rows, rows[1:]):
+        if b["ts"] <= a["ts"] or b[DECODE] < a[DECODE] or b[PREFILL] < a[PREFILL]:
+            raise ValueError("timestamps must increase and counters must never reset")
+
+
+def span(rows, start, end):
+    window = rows[start : end + 1]
+    a, b = window[0], window[-1]
+    elapsed = b["ts"] - a["ts"]
+    tokens = b[DECODE] - a[DECODE]
+    occupied = sum(
+        (r[ACTIVE] + s[ACTIVE]) * (s["ts"] - r["ts"]) / 2
+        for r, s in zip(window, window[1:])
+    )
+    return dict(
+        offset=round(a["ts"] - rows[0]["ts"], 6),
+        seconds=round(elapsed, 6),
+        tokens=tokens,
+        tps=round(tokens / elapsed, 3),
+        prefill=b[PREFILL] - a[PREFILL],
+        min_active=min(r[ACTIVE] for r in window),
+        mean_active=round(occupied / elapsed, 4),
+        peak_active=max(r[ACTIVE] for r in window),
+        peak_queued=max(r[QUEUED] for r in window),
+    )
+
+
+def rolling(rows, seconds):
+    # First observed end at least 'seconds' after each start. No interpolation
+    # of emitted tokens, no credit for a short burst at the tail of a run.
+    best = None
+    end = 1
+    for start, a in enumerate(rows):
+        while end < len(rows) and rows[end]["ts"] - a["ts"] < seconds:
+            end += 1
+        if end == len(rows):
+            break
+        b = rows[end]
+        rate = (b[DECODE] - a[DECODE]) / (b["ts"] - a["ts"])
+        if best is None or rate > best[0]:
+            best = rate, start, end
+    return span(rows, *best[1:]) if best else None
+
+
+def report(data, target):
+    rows = data.get("metrics") if isinstance(data, dict) else data
+    validate(rows)
+    activity = dict.fromkeys(
+        ("prefill_only", "decode_only", "mixed", "waiting", "idle"), 0
+    )
+    reached = largest = 0
+    for a, b in zip(rows, rows[1:]):
+        duration = b["ts"] - a["ts"]
+        largest = max(largest, duration)
+        out = b[DECODE] - a[DECODE]
+        if out >= target * duration:
+            reached += duration
+        if b[PREFILL] > a[PREFILL]:
+            kind = "mixed" if out else "prefill_only"
+        elif out:
+            kind = "decode_only"
+        else:
+            kind = (
+                "waiting"
+                if a[ACTIVE] or b[ACTIVE] or a[QUEUED] or b[QUEUED]
+                else "idle"
+            )
+        activity[kind] += duration
+    result = dict(
+        whole=span(rows, 0, len(rows) - 1),
+        best_10s=rolling(rows, 10),
+        best_60s=rolling(rows, 60),
+        target_tps=target,
+        sample_seconds_at_target=round(reached, 6),
+        max_sample_gap_s=round(largest, 6),
+        seconds_by_activity={k: round(v, 6) for k, v in activity.items()},
+    )
+    if isinstance(data, dict):
+        summary = data.get("summary", {})
+        if not isinstance(summary, dict):
+            raise ValueError("expected a summary object")
+        if summary.get("out") is not None:
+            result["provider_matches_server"] = (
+                summary["out"] == result["whole"]["tokens"]
+            )
+            if summary.get("sec"):
+                result["provider_wall_tps"] = round(summary["out"] / summary["sec"], 3)
+    return result
+
+
+def sample(port):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        conn.request("GET", "/metrics")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f"metrics returned HTTP {response.status}")
+        fields = {}
+        names = {"superalloy_" + k: k for k in KEYS}
+        for line in response.read().decode().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in names:
+                fields[names[parts[0]]] = int(parts[1])
+        if set(fields) != set(KEYS):
+            raise ValueError("incomplete Superalloy counters")
+        return dict(fields, ts=time.monotonic())
+    finally:
+        conn.close()
+
+
+def record(path, port, command):
+    rows = [sample(port)]
+    if rows[0][ACTIVE] or rows[0][QUEUED]:
+        raise ValueError("use an idle server for an isolated run")
+    with path.open("x") as output, subprocess.Popen(command) as process:
+        while True:
+            try:
+                process.wait(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                rows.append(sample(port))
+        rows.append(sample(port))
+        json.dump(rows, output)
+    return rows, process.returncode
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", type=int, default=400)
+    parser.add_argument(
+        "--record", action="store_true", help="sample a local server during COMMAND"
+    )
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("file", type=Path)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be in 1..65535")
+    if args.record != bool(args.command) or args.target <= 0:
+        parser.error("use a positive target and supply --record and COMMAND together")
+    try:
+        if args.record:
+            data, status = record(args.file, args.port, args.command)
+        else:
+            data, status = json.loads(args.file.read_text()), 0
+        print(
+            json.dumps(report(data, args.target), indent=2),
+            file=sys.stderr if args.record else sys.stdout,
+        )
+        return status if status >= 0 else 128 - status
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

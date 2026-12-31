@@ -32,6 +32,24 @@ In a disposable checkout with a known bug, start `rupi --provider superalloy` an
 
 For a normal task, omit the request to pause after diagnosis. If the lead finishes on the first pass, the reviewer can stop immediately.
 
+## Measure sustained swarm throughput
+
+On an idle Superalloy server, wrap a real task or the [live writer test](guide.md#testing) with `scripts/swarm-rate`. It reads counters from loopback `/metrics` about once a second. Use `--port` for a local port other than 8080. The recording contains timestamps, token counters and active and queued request counts. Child output goes to its usual destination. The recorder prints its summary to standard error and returns the command's exit status.
+
+```sh
+run=$(mktemp -d)
+scripts/swarm-rate --record "$run/metrics.json" -- rupi --provider superalloy --access read --swarm -p "Review the independent modules and report issues with evidence."
+scripts/swarm-rate --target 400 "$run/metrics.json"
+```
+
+The second command works offline. It also accepts a JSON object containing the samples under `metrics` and optional provider totals under `summary.out` (completion tokens) and `summary.sec` (wall seconds). Compare the decoder delta with the lead and workers' provider totals. Server counters include other clients, so discard contaminated runs.
+
+- `whole` includes startup, integration and waits. For `best_10s` and `best_60s`, each sample is a candidate start. The end is the first sample at least that many seconds later. Rates use the actual token difference and elapsed time. A run shorter than the window returns null.
+- `sample_seconds_at_target` sums separate sample intervals averaging at least the target. These may be scattered bursts. Check the minute window and the largest sampling gap before reporting sustained rates.
+- `mean_active` time-weights the average of adjacent slot readings. An active request can be processing input. `seconds_by_activity` separates intervals showing prefill only, decode only or both. When neither counter moves, any active or queued request at either end counts as waiting. The intervals give approximate device timings.
+
+Report passing checks and time to finish alongside throughput.
+
 ## Run a larger swarm
 
 This recipe exports a single Git revision. It leaves local changes alone, omits Git history and keeps the session, activity log and answer outside the agent's workspace. Start in the project with `rupi` on your path.

@@ -1,0 +1,138 @@
+"""Counter fixtures and a private loopback server. No inference."""
+
+import json
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("swarm-rate")
+report = runpy.run_path(str(SCRIPT))["report"]
+
+
+def sample(ts, tokens, prefill=0, active=0):
+    return dict(
+        ts=ts,
+        decode_tokens_total=tokens,
+        prefill_tokens_total=prefill,
+        requests_active=active,
+        requests_queued=0,
+    )
+
+
+class Rates(unittest.TestCase):
+    def test_short_peak_cannot_pass_a_minute(self):
+        rows = [sample(0, 800), sample(10, 5800, 0, 30), sample(12, 6000)]
+        info = report(rows, 400)
+        self.assertEqual(info["best_10s"]["tokens"], 5000)
+        self.assertIsNone(info["best_60s"])
+        self.assertEqual(info["sample_seconds_at_target"], 10)
+        self.assertEqual(info["whole"]["tokens"], 5200)
+
+    def test_actual_deltas_and_occupancy_in_an_irregular_minute(self):
+        rows = [
+            sample(1, 900),
+            sample(10, 900, 150, 28),
+            sample(20, 4900, 150, 32),
+            sample(71, 25300, 390, 30),
+            sample(80, 25400, 500),
+            sample(85, 25400, 500),
+        ]
+        info = report({"metrics": rows, "summary": {"out": 24499, "sec": 84}}, 400)
+        peak = info["best_60s"]
+        self.assertEqual(peak["seconds"], 61)
+        self.assertEqual(peak["offset"], 9)
+        self.assertEqual(peak["tokens"], 24400)
+        self.assertEqual(peak["prefill"], 240)
+        self.assertEqual(peak["tps"], 400)
+        self.assertEqual(peak["min_active"], 28)
+        self.assertAlmostEqual(peak["mean_active"], (30 * 10 + 31 * 51) / 61, places=3)
+        self.assertFalse(info["provider_matches_server"])
+        self.assertEqual(
+            info["seconds_by_activity"],
+            {
+                "idle": 5,
+                "prefill_only": 9,
+                "decode_only": 10,
+                "mixed": 60,
+                "waiting": 0,
+            },
+        )
+        self.assertEqual(info["sample_seconds_at_target"], 61)
+
+    def test_fail_closed_on_missing_samples_or_reset_counters(self):
+        for rows in (
+            [],
+            [sample(0, 0)],
+            [sample(0, 0), sample(0, 1)],
+            [sample(1, 2), sample(2, 1)],
+            [sample(1, 2, 5), sample(2, 3, 1)],
+            [sample(1, 0), {"ts": 2}],
+            [sample(0, 0), sample(float("nan"), 1)],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                report(rows, 400)
+
+    def test_intervals_with_requests_but_no_token_increments_are_not_idle(self):
+        rows = [sample(0, 1, active=2), sample(1, 1), sample(4, 1)]
+        detail = report(rows, 400)["seconds_by_activity"]
+        self.assertEqual(detail["waiting"], 1)
+        self.assertEqual(detail["idle"], 3)
+
+    def test_recorder_retains_only_counters_and_preserves_child_exit(self):
+        class Server(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200 if self.path == "/metrics" else 404)
+                self.end_headers()
+                self.wfile.write(
+                    b"superalloy_decode_tokens_total 5\n"
+                    b"superalloy_prefill_tokens_total 450\n"
+                    b"superalloy_requests_active 0\n"
+                    b"superalloy_requests_queued 0\n"
+                    b"other_metric 10\n"
+                )
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            HTTPServer(("127.0.0.1", 0), Server) as server,
+        ):
+            path = Path(temp) / "metrics.json"
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        SCRIPT,
+                        "--record",
+                        "--port",
+                        str(server.server_port),
+                        path,
+                        "--",
+                        sys.executable,
+                        "-c",
+                        "raise SystemExit(7)",
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                )
+            finally:
+                server.shutdown()
+                thread.join()
+            self.assertEqual(result.returncode, 7, result.stderr)
+            data = json.loads(path.read_text())
+            self.assertGreaterEqual(len(data), 2)
+            for row in data:
+                self.assertEqual(set(row), set(sample(0, 0)))
+            self.assertEqual(report(data, 400)["whole"]["tokens"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
