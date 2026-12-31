@@ -619,7 +619,13 @@ impl PartialCall {
             self.preview(request.agent, listener);
         }
         let bytes = self.args.len();
-        if !self.name.is_empty() && bytes / 512 > self.reported / 512 {
+        // A tool-only stream can be the first evidence that the shared
+        // prefix is ready. Wake siblings on its first argument bytes, then
+        // keep the usual 512-byte cadence without counting them twice.
+        if !self.name.is_empty()
+            && bytes > 0
+            && (self.reported == 0 || bytes / 512 > self.reported / 512)
+        {
             (request.progress)(ToolProgress {
                 name: &self.name,
                 bytes,

@@ -1096,7 +1096,7 @@ impl Observer for InferenceEvents<'_> {
             && let Some(active) = self.board.pool.state.lock().unwrap().active.get_mut(who)
         {
             let name = p.name.chars().take(48).collect::<String>();
-            active.preparing = Some(format!("{name} ({} bytes)", p.bytes));
+            active.preparing = Some(format!("{name} ({} B)", p.bytes));
         }
         self.agent.observer.event(who, event);
     }

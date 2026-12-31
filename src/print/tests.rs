@@ -136,6 +136,10 @@ fn verbose_tool_delta_progress_is_throttled_by_bytes() {
         )
     };
     assert_eq!(
+        report(1, 1).as_deref(),
+        Some("  · lead preparing edit · 1 byte\n")
+    );
+    assert_eq!(
         report(10, 10).as_deref(),
         Some("  · lead preparing edit · 10 bytes\n")
     );

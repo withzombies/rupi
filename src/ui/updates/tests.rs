@@ -430,7 +430,13 @@ async fn worker_reassignment_never_inherits_a_failed_requests_timer_or_retry_han
     let mut u = ui();
     u.update("dev".into(), Update::Start("change".into()));
     let mut retry = infer(&mut u, "dev");
-    u.update("dev".into(), Update::preparing("write".into(), 8192, 8192));
+    u.update("dev".into(), Update::preparing("write".into(), 1, 1));
+    assert!(
+        u.members["dev"]
+            .activity()
+            .contains("preparing write · 1 B")
+    );
+    u.update("dev".into(), Update::preparing("write".into(), 8192, 8191));
     tokio::time::advance(Duration::from_secs(18)).await;
     assert_eq!(
         u.members["dev"].activity(),

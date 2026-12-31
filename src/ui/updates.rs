@@ -173,10 +173,11 @@ impl Ui {
             Update::Draft(draft) => member.or_default().preview(draft),
             Update::Preparing(name, bytes, added, at) => {
                 let m = member.or_default();
-                m.phase = Phase::Preparing(format!(
-                    "preparing {name} · {:.1} KiB",
-                    bytes as f64 / 1024.0
-                ));
+                m.phase = Phase::Preparing(if bytes < 1024 {
+                    format!("preparing {name} · {bytes} B")
+                } else {
+                    format!("preparing {name} · {:.1} KiB", bytes as f64 / 1024.0)
+                });
                 m.received(&self.meter, added, at);
             }
             Update::Usage(tokens, bytes, at) => {

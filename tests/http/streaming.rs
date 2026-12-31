@@ -235,15 +235,24 @@ async fn partial_tools_publish_sizes_and_never_dispatch_or_expose_arguments() {
         for complete in [false, true] {
             let part1 = format!("{{\"content\":\"{}", "a".repeat(600));
             let part2 = format!("{}\"}}", "b".repeat(600));
+            // Empty deltas must not wake a waiting batch. Report the
+            // first argument byte, then coalesce until the next 512 bytes.
+            let rest = &part1[2..];
             let mut body = if api == Api::OpenAi {
                 sse(vec![
-                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"name":"write","arguments":part1},"index":0,"id":"call"}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"name":"write","arguments":""},"index":0,"id":"call"}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{"},"index":0}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\""},"index":0}]}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":rest},"index":0}]}}]}),
                     json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":part2},"index":0}]}}]}),
                 ])
             } else {
                 sse(vec![
                     json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"write","id":"call","input":{}}}),
-                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":part1}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":rest}}),
                     json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":part2}}),
                 ])
             };
@@ -264,7 +273,8 @@ async fn partial_tools_publish_sizes_and_never_dispatch_or_expose_arguments() {
             assert_eq!(driver.pending().len(), usize::from(complete));
             h.join().unwrap();
             let mut expected = vec![
-                format!("write {} {}", part1.len(), part1.len()),
+                "write 1 1".to_owned(),
+                format!("write {} {}", part1.len(), part1.len() - 1),
                 format!("write {} {}", part1.len() + part2.len(), part2.len()),
             ];
             if complete {

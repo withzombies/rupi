@@ -125,7 +125,8 @@ impl Progress {
                 if p.added == p.bytes
                     || p.bytes / 8192 > p.bytes.saturating_sub(p.added) / 8192 =>
             {
-                format!("{who} preparing {} · {} bytes", clean(p.name), p.bytes)
+                let unit = if p.bytes == 1 { "byte" } else { "bytes" };
+                format!("{who} preparing {} · {} {unit}", clean(p.name), p.bytes)
             }
             Event::Tool(c) => format!("{who} {}", activity::summary(c, &self.recorder.root)),
             Event::Post(p) => format!(
