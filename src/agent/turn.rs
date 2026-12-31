@@ -309,7 +309,7 @@ impl TurnState<'_> {
                     who,
                     Event::Next("Inspection hit the output limit. Moving to worker assignment."),
                 );
-                history.push(Message::User(agent.launch_hint().into()));
+                history.push(Message::User(agent.launch_hint()));
                 return Ok(None);
             }
         };
@@ -347,9 +347,12 @@ impl TurnState<'_> {
                 self.stage = Stage::Assign;
                 agent.launch_hint()
             } else {
-                "[rupi] Call subagent now. Return a single tool call with a tasks array of name and task pairs."
+                format!(
+                    "[rupi] Call subagent now with {}. Return a single tool call with a tasks array of name and task pairs.",
+                    agent.worker_limit_hint()
+                )
             };
-            history.push(Message::User(next.into()));
+            history.push(Message::User(next));
             return Ok(None);
         }
         Ok(Some(reply))
@@ -476,9 +479,9 @@ impl TurnState<'_> {
                 Err(anyhow::anyhow!(if self.stage.launching() {
                     agent.launch_hint()
                 } else if self.stage == Stage::Regroup {
-                    prompt::REGROUP_HINT
+                    prompt::REGROUP_HINT.to_owned()
                 } else {
-                    "tool unavailable in this mode"
+                    "tool unavailable in this mode".to_owned()
                 }))
             } else if call.name == "result_page" {
                 self.evidence.read(&call.args)
@@ -608,7 +611,7 @@ impl TurnState<'_> {
         }
         if self.stage == Stage::Inspect {
             self.stage = Stage::Assign;
-            history.push(Message::User(agent.launch_hint().into()));
+            history.push(Message::User(agent.launch_hint()));
         }
         if run.lead() && run.mode.is_swarm() && run.board.pool.active() {
             if reply

@@ -750,8 +750,13 @@ impl Pool {
         }
         let names = names.join(", ");
         let result = if mode.is_swarm() {
+            let next = if state.available(self.limit) > 0 {
+                "Assign remaining independent work to free workers before waiting. Reuse idle owners. Leave slots free if all remaining work depends on active tasks."
+            } else {
+                "Do independent work first."
+            };
             format!(
-                "Started {names}. {} Share decisions via post. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
+                "Started {names}. {} Share decisions via post. {next} When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
                 self.status_for(&state, "lead")
             )
         } else {

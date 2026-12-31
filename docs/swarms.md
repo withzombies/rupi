@@ -119,7 +119,7 @@ Workers report their checkout paths. Inspect each with `git -C PATH status --sho
 
 Rupi defaults to eight active workers. For NemoChonk on Superalloy’s OpenAI-compatible API, Rupi uses the advertised stream count minus one for the lead, with a minimum of one worker and a maximum of 31. A single stream serves the worker and lead in turn. Without capacity information, the default stays at eight. Check `rupi --provider superalloy --models` for the detected limit.
 
-With 32 streams the lead can start 31 workers in a single call. For a broad review, ask it to split the work by module and give each worker a distinct question. The lead can leave slots free when tasks depend on one another. If other processes share the server, use `--workers N` to set a smaller team.
+The lead sees the effective worker limit in its assignment instructions, including after inspection, on a launch retry and when a persistent swarm regroups. With 32 NemoChonk streams it sees “up to 31 workers.” Pass `--workers 12` and it sees “up to 12 workers.” For broad work the lead is asked to launch independent modules and checks in one batch, with one writer per file. Narrow tasks and dependencies can leave slots free.
 
 `--workers` overrides the active worker limit. The lead is separate. The `subagent` schema shows the configured limit throughout the work phase. Launch results, board updates and direct reports tell the lead how many slots are free. Rupi checks the entire batch against actual capacity before starting anyone. If the batch is too large, the lead can reduce it or wait for a worker to finish.
 

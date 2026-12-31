@@ -91,28 +91,29 @@ impl ProgressCheck {
 }
 
 impl Agent {
-    /// The last message after inspection, including an output-limit retry.
-    pub(super) fn launch_hint(&self) -> &'static str {
-        match (self.current_access(), self.workers) {
-            (Access::Read, 1) => {
-                "[rupi] Inspection is over. Call subagent with one worker. Request findings and evidence only."
-            }
-            (Access::Read, 9..) => {
-                "[rupi] Inspection is over. Launch at least two workers in one call to subagent. Cover all independent questions now within the worker limit. Request findings and evidence only."
-            }
-            (Access::Read, _) => {
-                "[rupi] Inspection is over. Launch at least two workers together in one call to subagent. Give logic and coverage independent questions. Request findings and evidence only."
-            }
-            (_, 1) => {
-                "[rupi] Inspection is over. Call subagent with one worker. For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
-            }
-            (_, 9..) => {
-                "[rupi] Inspection is over. Launch at least two workers in one call to subagent. Batch all independent tasks within the worker limit. For requests to build, fix or improve, assign implementation and regression tests to separate owners. For review-only requests, ask for findings only."
-            }
-            _ => {
-                "[rupi] Inspection is over. Launch at least two workers together in one call to subagent, for example logic and coverage. For requests to build, fix or improve, assign a worker to implement one concrete behavior now. Give its regression test a separate owner. For review-only requests or questions, ask for findings only."
-            }
+    /// The configured limit stays stable across a turn. Free slots change
+    /// between requests and belong in reports and board updates instead.
+    pub(super) fn worker_limit_hint(&self) -> String {
+        if self.workers == 1 {
+            "one worker".to_owned()
+        } else {
+            format!("up to {} workers", self.workers)
         }
+    }
+
+    /// The last message after inspection, including an output-limit retry.
+    pub(super) fn launch_hint(&self) -> String {
+        let task = if self.current_access() == Access::Read {
+            "Cover independent questions by component. Request findings and evidence only."
+        } else if self.workers == 1 {
+            "For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
+        } else {
+            "For requests to build, fix or improve, give every independent deliverable its own worker now. Assign an implementation owner for each requested feature and separate workers for independent test files. Skip extra planning and review. For review-only requests or questions, ask for findings only."
+        };
+        format!(
+            "[rupi] Inspection is over. Use {} in one call to subagent. Respect any smaller user limit. {task}",
+            self.worker_limit_hint()
+        )
     }
 
     fn assignment_prompt(&self, stage: Stage, access: Access) -> String {
@@ -126,28 +127,23 @@ impl Agent {
         } else if self.workers == 1 {
             "For changes, assign the missing implementation now and own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, assign the missing implementation and runnable regression tests this round. Give each worker separate files and a shared expected behavior. Trust existing code over stale docs. For review-only work, request findings without edits. Example for a formatting fix: one worker preserves label casing, another adds a failing test for a mixed-case name."
+            "For changes, assign missing implementation and runnable regression tests to different owners. One writer per file. Trust existing code over stale docs. For example, a case fix needs label preservation and a failing test for mixed case. For review-only work, request findings without edits."
         };
-        let parallel = if self.workers > 8 {
-            " Launch all ready independent tasks in one batch within the limit. Split by module or check, avoid duplicate work and leave spare slots when work is serial."
+        let parallel = if self.workers > 1 {
+            " For broad work, launch all independent modules and checks in one batch. Use fewer workers for narrow tasks or serial dependencies. Respect user limits and avoid duplicate work."
         } else {
             ""
         };
+        let count = self.worker_limit_hint();
         if stage == Stage::Regroup {
             return format!(
                 "You lead a persistent swarm. All workers are idle. If verified work meets the user's explicit stopping condition, \
                  call finish_persistent with status user_limit now and quote that instruction exactly. \
                  Otherwise keep working. Workers can {abilities}.{parallel} {split} \
-                 Use subagent for the next independent tasks (1–{} workers). Reuse idle names and act on existing findings. \
-                 This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect external waits.",
-                self.workers
+                 Use subagent for the next independent tasks ({count}). Reuse idle names and act on existing findings. \
+                 This assignment step temporarily hides work tools. Call continue_solo to resume them for serial work or to verify a blocker. Respect external waits."
             );
         }
-        let count = match self.workers {
-            1 => "one named worker".to_string(),
-            2 => "two named workers".to_string(),
-            n => format!("2–{n} named workers"),
-        };
         format!(
             "You are rupi, the swarm lead. Call subagent once now with {count}. They can {abilities}.{parallel} {split} Integrate and verify."
         )
@@ -274,15 +270,15 @@ impl Agent {
         }
         if has("update_plan") && run.mode == Mode::Plan && has("subagent") {
             lines.push(format!(
-                "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request (up to {} workers).",
-                self.workers
+                "Handle focused plans yourself. Use update_plan for complex work and subagent for separate investigations or on request ({}).",
+                self.worker_limit_hint()
             ));
         } else if has("update_plan") {
             lines.push("Track complex work with update_plan.".into());
             if !run.mode.is_swarm() && has("subagent") {
                 lines.push(format!(
-                    "Use subagent for independent files (up to {} workers). Keep working.",
-                    self.workers
+                    "Use subagent for independent files ({}). Keep working.",
+                    self.worker_limit_hint()
                 ));
             }
         }

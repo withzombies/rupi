@@ -225,8 +225,10 @@ async fn one_named_task_uses_the_batch_path_and_respects_the_swarm_minimum() -> 
         .await?;
     assert!(rejected.contains("tasks array"), "{rejected}");
     let mut swarm = Session::default();
+    a.workers = 13;
     let error = a.run(&mut swarm, "inspect", Mode::Swarm).await.unwrap_err();
     assert!(error.to_string().contains("at least 2"), "{error}");
+    assert!(error.to_string().contains("up to 13 workers"), "{error}");
     assert!(swarm.posts.is_empty());
     Ok(())
 }

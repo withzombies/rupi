@@ -207,46 +207,73 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
 }
 
 #[tokio::test]
-async fn wide_swarms_batch_independent_work_without_forcing_redundant_assignments() -> Result<()> {
+async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -> Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("README"), "modules")?;
     let mut a = agent(&root);
-    a.workers = 31;
-    a.access = Access::Write;
-    a.model = respond(|r| {
-        if r.agent != "lead" {
-            return Ok(say("checked"));
-        }
-        if r.tools.len() == 1 && r.tools[0].name == "subagent" {
-            let tasks = &r.tools[0].schema["properties"]["tasks"];
-            assert_eq!(tasks["minItems"], 2);
-            assert_eq!(tasks["maxItems"], 31);
-            assert!(
-                r.system.contains("one batch") && r.system.contains("avoid duplicate"),
-                "{}",
-                r.system
-            );
-            assert!(
-                matches!(r.messages.last(),Some(Message::User(s)) if s.contains("independent") && s.contains("one call"))
-            );
-            return Ok(call(
-                "subagent",
-                json!({"tasks":[{"name":"one","task":"check path 1"},{"name":"two","task":"check path 2"}]}),
-            ));
-        }
-        if r.tools.iter().any(|t| t.name == "board") {
-            return Ok(say("done"));
-        }
-        Ok(call("ls", json!({})))
-    });
-    assert_eq!(
-        a.run(
-            &mut Session::default(),
-            "Inspect the two requested paths",
-            Mode::Swarm
-        )
-        .await?,
-        "done"
-    );
+    for (access, limit) in [(Access::Write, 31), (Access::Read, 31), (Access::Write, 5)] {
+        a.workers = limit;
+        a.access = access;
+        a.model = respond(move |r| {
+            if r.agent != "lead" {
+                return Ok(say("checked"));
+            }
+            if r.tools.len() == 1 && r.tools[0].name == "subagent" {
+                let tasks = &r.tools[0].schema["properties"]["tasks"];
+                assert_eq!(tasks["minItems"], 2);
+                assert_eq!(tasks["maxItems"], limit);
+                let expected = format!("up to {limit} workers");
+                assert!(
+                    r.system.contains("one batch")
+                        && r.system.contains("avoid duplicate")
+                        && r.system.contains(&expected)
+                        && r.system.contains("broad")
+                        && r.system.contains("narrow"),
+                    "{}",
+                    r.system
+                );
+                let Some(Message::User(hint)) = r.messages.last() else {
+                    panic!("missing launch hint")
+                };
+                assert!(
+                    hint.contains("independent")
+                        && hint.contains("one call")
+                        && hint.contains(&expected)
+                        && !hint.contains("8 workers")
+                        && !hint.contains("at least two"),
+                    "{hint}"
+                );
+                if access == Access::Read {
+                    assert!(hint.contains("findings") && !hint.contains("implementation"));
+                } else {
+                    assert!(hint.contains("review-only") && hint.contains("deliverable"));
+                    assert!(
+                        r.system.contains("implementation")
+                            && r.system.contains("regression tests")
+                    );
+                }
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"one","task":"check path 1"},{"name":"two","task":"check path 2"}]}),
+                ));
+            }
+            if r.tools.iter().any(|t| t.name == "board") {
+                let history = batch_reports(r.messages);
+                assert!(history.contains("before waiting"));
+                assert!(history.contains(&format!("Worker slots available: {}.", limit - 2)));
+                return Ok(say("done"));
+            }
+            Ok(call("ls", json!({})))
+        });
+        assert_eq!(
+            a.run(
+                &mut Session::default(),
+                "Inspect the two requested paths",
+                Mode::Swarm
+            )
+            .await?,
+            "done"
+        );
+    }
     Ok(())
 }

@@ -547,7 +547,13 @@ impl Agent {
         let minimum = stage.minimum_tasks(self.workers);
         ensure!(
             jobs.len() >= minimum,
-            "Launch at least {minimum} workers together in one subagent call. Split implementation and tests or investigation and review."
+            "Use {} in one subagent call. The tasks array requires at least {minimum} distinct {}.",
+            self.worker_limit_hint(),
+            if minimum == 1 {
+                "assignment"
+            } else {
+                "assignments"
+            }
         );
         let mut names = HashSet::new();
         for j in &jobs {

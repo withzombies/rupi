@@ -123,6 +123,9 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
     for (access, workers) in [
         (Access::Write, 2),
         (Access::Read, 2),
+        (Access::Read, 7),
+        (Access::Write, 6),
+        (Access::Write, 15),
         (Access::Write, 1),
         (Access::Read, 1),
     ] {
@@ -164,7 +167,11 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 );
             } else {
                 assert!(
-                    launch.contains("at least two") && launch.contains("one call"),
+                    r.system.contains(&format!("up to {workers} workers"))
+                        && r.system.contains("one batch")
+                        && launch.contains(&format!("up to {workers} workers"))
+                        && launch.contains("one call")
+                        && !launch.contains("at least two"),
                     "{launch}"
                 );
             }
@@ -210,7 +217,7 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 );
                 if workers > 1 {
                     assert!(
-                        r.system.contains("Example") && r.system.contains("failing test"),
+                        r.system.contains("example") && r.system.contains("failing test"),
                         "{}",
                         r.system
                     );
@@ -227,7 +234,10 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 json!({"name":"api","task":"check behavior"}),
                 json!({"name":"tests","task":"check coverage"}),
             ];
-            Ok(call("subagent", json!({"tasks":&tasks[..workers]})))
+            Ok(call(
+                "subagent",
+                json!({"tasks":&tasks[..workers.min(tasks.len())]}),
+            ))
         });
         a.run(
             &mut Session::default(),

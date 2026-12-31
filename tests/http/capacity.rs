@@ -135,6 +135,13 @@ fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
         let response = cmd.output().unwrap();
         assert!(response.status.success(), "{response:?}");
         let requests = handle.join().unwrap();
+        let role = requests[1].1["messages"][0]["content"].as_str().unwrap();
+        let limit_hint = if limit == 1 {
+            "one worker".to_owned()
+        } else {
+            format!("up to {limit} workers")
+        };
+        assert!(role.contains(&limit_hint), "{role}");
         let tools = requests[1].1["tools"].as_array().unwrap();
         let delegate = tools
             .iter()
@@ -144,6 +151,49 @@ fn default_worker_limit_uses_nemo_capacity_and_honors_explicit_overrides() {
             delegate["function"]["parameters"]["properties"]["tasks"]["maxItems"],
             limit
         );
+    }
+}
+
+#[test]
+fn swarm_launch_and_retry_use_the_effective_worker_limit() {
+    for (slots, manual, limit) in [(32, None, 31), (13, None, 12), (32, Some("5"), 5)] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "fn example() {}").unwrap();
+        // Prose after inspection and again at launch exercises both prompts
+        // without starting any workers.
+        let (base, handle) = server(vec![
+            nemo_catalog(slots),
+            reply(json!({"content":"inspected"})),
+            reply(json!({"content":"ready"})),
+            reply(json!({"content":"still ready"})),
+        ]);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rupi"));
+        cmd.current_dir(dir.path()).args([
+            "--base-url",
+            &base,
+            "--swarm",
+            "-p",
+            "Improve the library",
+        ]);
+        if let Some(value) = manual {
+            cmd.args(["--workers", value]);
+        }
+        let response = cmd.output().unwrap();
+        assert!(!response.status.success(), "{response:?}");
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 4, "{response:?}");
+        let expected = format!("up to {limit} workers");
+        for (_, request) in &requests[2..] {
+            let messages = request["messages"].as_array().unwrap();
+            for message in [&messages[0], messages.last().unwrap()] {
+                let hint = message["content"].as_str().unwrap();
+                assert!(hint.contains(&expected), "{hint}");
+                assert!(!hint.contains("at least two") && !hint.contains("8 workers"));
+            }
+            let tool = &request["tools"][0]["function"];
+            assert_eq!(tool["name"], "subagent");
+            assert_eq!(tool["parameters"]["properties"]["tasks"]["maxItems"], limit);
+        }
     }
 }
 
@@ -195,7 +245,9 @@ async fn nemo_swarm_can_have_31_workers_and_a_lead_in_flight() -> anyhow::Result
         assert!(req["max_tokens"].as_u64().unwrap() >= 4096);
         let prompt = req["messages"][0]["content"].as_str().unwrap();
         assert!(
-            prompt.contains("31") && prompt.contains("independent") && prompt.contains("one batch"),
+            prompt.contains("up to 31 workers")
+                && prompt.contains("independent")
+                && prompt.contains("one batch"),
             "{prompt}"
         );
         let tasks = (0..31)
