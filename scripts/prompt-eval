@@ -23,10 +23,20 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def decode(raw, stream, metrics=None):
+def bounded_lines(response):
+    remaining = MAX_RESPONSE
+    while line := response.readline(remaining + 1):
+        remaining -= len(line)
+        if remaining < 0:
+            raise ValueError("Response exceeds capture limit")
+        yield line
+
+
+def decode(raw, stream, metrics=None, started=None):
     """Reassemble the first choice. Tool names and arguments can span SSE events."""
     if stream:
-        events = (line[5:].strip() for line in raw.splitlines() if line.startswith(b"data:"))
+        lines = raw.splitlines() if isinstance(raw, bytes) else bounded_lines(raw)
+        events = (line[5:].strip() for line in lines if line.startswith(b"data:"))
     else:
         events = [raw]
     reply = {"role": "assistant", "content": ""}
@@ -73,6 +83,15 @@ def decode(raw, stream, metrics=None):
                 args = fn.get("arguments")
                 if args is not None:
                     call["function"]["arguments"] += args if isinstance(args, str) else encode(args)
+            if stream and started is not None and metrics["first_output_us"] is None:
+                if (
+                    thought
+                    or reply["content"]
+                    or any(
+                        c["function"]["name"] or c["function"]["arguments"] for c in calls.values()
+                    )
+                ):
+                    metrics["first_output_us"] = (time.perf_counter_ns() - started) // 1000
     if stream and not done and not finish:
         raise ValueError("incomplete provider stream")
     if finish in ("length", "max_tokens", "error", "error_finish"):
@@ -387,8 +406,11 @@ def request_bytes(body):
 
 
 def infer(body, port):
+    from prompt_profile import rate
+
     def send(route, payload=None):
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=300)) as conn:
+            started = time.perf_counter_ns()
             conn.request(
                 "GET" if payload is None else "POST",
                 route,
@@ -398,20 +420,34 @@ def infer(body, port):
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError(f"Superalloy {route} returned HTTP {response.status}")
-            raw = response.read(MAX_RESPONSE + 1)
-            if len(raw) > MAX_RESPONSE:
-                raise ValueError("Response exceeds capture limit")
-            return raw, response.headers.get_content_type() == "text/event-stream"
+            stream = (
+                payload is not None and response.headers.get_content_type() == "text/event-stream"
+            )
+            if stream:
+                raw = response
+            else:
+                raw = response.read(MAX_RESPONSE + 1)
+                if len(raw) > MAX_RESPONSE:
+                    raise ValueError("Response exceeds capture limit")
+            if payload is None:
+                return raw
+            sample = dict(
+                first_output_us=None, input_tokens=None, output_tokens=None, cached_tokens=None
+            )
+            reply, reason = decode(raw, stream, sample, started)
+            sample["elapsed_us"] = (time.perf_counter_ns() - started) // 1000
+            sample["output_tokens_per_second"] = rate(sample["output_tokens"], sample["elapsed_us"])
+            return reply, reason, sample
 
     data = request_bytes(body)
-    if json.loads(send("/health")[0]).get("status") != "ok":
+    if json.loads(send("/health")).get("status") != "ok":
         raise ValueError("Superalloy is not ready")
-    models = json.loads(send("/v1/models")[0])["data"]
+    models = json.loads(send("/v1/models"))["data"]
     if not any(m["id"] == body["model"] for m in models):
         raise ValueError("The recorded model is not loaded on Superalloy")
     # Allow the previous request to retire after its final stream frame.
     for _ in range(5):
-        metrics = send("/metrics")[0].splitlines()
+        metrics = send("/metrics").splitlines()
         if any(
             float(s.split()[1]) == 0
             for s in metrics
@@ -421,7 +457,7 @@ def infer(body, port):
         time.sleep(0.1)
     else:
         raise ValueError("Superalloy is busy or its active request count is unavailable")
-    return decode(*send("/v1/chat/completions", data))
+    return send("/v1/chat/completions", data)
 
 
 def checklist(call):
@@ -462,9 +498,14 @@ def items(steps):
     return Counter((t["step"], t["status"]) for t in steps)
 
 
-def sample(body, args):
-    reply, reason = infer(body, args.port)
+def sample(body, args, expect):
+    reply, reason, metrics = infer(body, args.port)
     result = describe(reply, reason, args.details)
+    result["metrics"] = metrics
+    if expect:
+        from prompt_benchmark import matches
+
+        result["passed"] = matches(expect, reply)
     call = single(reply, "update_plan")
     steps = checklist(call)
     if steps is not None:
@@ -482,25 +523,74 @@ def sample(body, args):
             call["function"]["arguments"] = encode(arguments(call))
             ack = {"role": "tool", "tool_call_id": call["id"], "content": "Plan updated"}
             following = dict(body, messages=body["messages"] + [reply, ack])
-            result["next"] = describe(*infer(following, args.port), details=args.details)
+            reply, reason, metrics = infer(following, args.port)
+            result["next"] = dict(describe(reply, reason, args.details), metrics=metrics)
     return result
 
 
-def compare(pair, seq, dropped, args):
+def compare(pair, seq, dropped, args, case=None, offset=0):
     # Preflight the entire pair before a single inference. Alternate which
     # variant goes first so one arm does not always get a warm prefix.
+    pairs = []
     for i, seed in enumerate(args.seeds or [None]):
         trial = [(name, dict(body, seed=seed) if seed is not None else body) for name, body in pair]
         sizes = {key: len(request_bytes(body)) for key, body in trial}
-        for variant, body in reversed(trial) if i % 2 else trial:
+        outcomes = {}
+        for variant, body in reversed(trial) if (i + offset) % 2 else trial:
             result = dict(variant=variant, seed=seed, request_bytes=sizes[variant])
+            if case:
+                result["request"] = case["request"]
             if args.current_turn:
                 result["dropped_messages"] = dropped
             if args.follow_up:
                 result["follow_up_seq"] = seq
             if args.live:
-                result.update(sample(body, args))
+                result.update(sample(body, args, case["expect"] if case else None))
             print(encode(result), flush=True)
+            outcomes[variant] = result
+        if case:
+            pairs.append(outcomes)
+    return pairs
+
+
+def prepare_suite(db, args):
+    from prompt_benchmark import cases
+
+    # Resolve every case in one consistent snapshot. No inference or server
+    # health probes until all inputs have been checked and the DB released.
+    prepared = []
+    for case in cases(args.benchmark):
+        config = argparse.Namespace(**vars(args))
+        config.request = case["request"]
+        [(row, reply, summary)] = requests(db, config)
+        pair, seq = variants(db, row, reply, args)
+        if len(pair) != 2:
+            raise ValueError("An unmatched follow-up needs a --baseline for paired scoring")
+        dropped = current_turn(db, row, pair) if args.current_turn else 0
+        tool = case["expect"].get("tool")
+        for _, body in pair:
+            if tool and not any(
+                t.get("function", {}).get("name") == tool for t in body.get("tools", [])
+            ):
+                raise ValueError(f"Expected tool unavailable in request {config.request}")
+            # The longest decimal seed bounds all of the actual samples.
+            request_bytes(dict(body, seed=max(args.seeds)) if args.seeds else body)
+        prepared.append((summary, pair, seq, dropped, case))
+    return prepared
+
+
+def benchmark(prepared, args):
+    from prompt_benchmark import report
+
+    pairs = []
+    for summary, pair, seq, dropped, case in prepared:
+        print(encode(summary), flush=True)
+        pairs.extend(compare(pair, seq, dropped, args, case, len(pairs)))
+    if args.live:
+        scores = report(pairs)
+        print(encode(dict(benchmark=scores)))
+        if scores["candidate"]["passed"] != scores["pairs"]:
+            raise SystemExit(1)
 
 
 def main():
@@ -516,6 +606,12 @@ def main():
     p.add_argument("--tool", help="Only replies calling this tool")
     p.add_argument(
         "--details", action="store_true", help="Show active step and worker assignment excerpts"
+    )
+    p.add_argument(
+        "--benchmark",
+        type=Path,
+        metavar="FILE",
+        help="Score paired decisions from a JSON case list",
     )
     p.add_argument("--request", type=int, help="One request sequence number")
     p.add_argument(
@@ -547,7 +643,17 @@ def main():
     args = p.parse_args()
     if args.baseline and not args.follow_up:
         p.error("--baseline requires --follow-up")
-    if (args.seeds or args.next) and not args.live:
+    if args.benchmark:
+        if (
+            not (args.system or args.follow_up)
+            or args.request is not None
+            or args.profile
+            or args.next
+        ):
+            p.error(
+                "--benchmark needs --system or --follow-up and replaces --request, --profile and --next"
+            )
+    if ((args.seeds and not args.benchmark) or args.next) and not args.live:
         p.error("--next and --seeds require --live")
     if not 1 <= args.port <= 65535:
         p.error("Expected a port between 1 and 65535")
@@ -556,12 +662,21 @@ def main():
     comparing = args.live or args.follow_up or args.system or args.current_turn
     if args.profile and (comparing or args.tool or args.request is not None):
         p.error("--profile accepts a whole session or --agent only")
-    if (comparing or args.request is not None) and not (0 < (args.request or 0) < 2**63):
+    if (
+        not args.benchmark
+        and (comparing or args.request is not None)
+        and not (0 < (args.request or 0) < 2**63)
+    ):
         p.error("Select one --request for comparison")
     path = args.session_dir.resolve() / "sessions.sqlite3"
     if path.is_symlink() or not path.is_file():
         p.error("No regular sessions.sqlite3 here. Legacy JSONL logs lack request capture.")
     try:
+        if args.benchmark:
+            with recording(path) as db:
+                prepared = prepare_suite(db, args)
+            benchmark(prepared, args)
+            return
         with recording(path) as db:
             if args.profile:
                 from prompt_profile import profile

@@ -110,14 +110,14 @@ def overlap(intervals):
     for start, end in intervals:
         if start < end:
             edges.extend(((start, 1), (end, -1)))
-    active = count = peak = last = 0
+    durations = Counter()
+    count = last = 0
     for timestamp, delta in sorted(edges):
-        if count:
-            active += timestamp - last
+        if count and timestamp > last:
+            durations[count] += timestamp - last
         last = timestamp
         count += delta
-        peak = max(peak, count)
-    return active, peak
+    return durations
 
 
 def operations(db, session, agent, start):
@@ -168,7 +168,9 @@ def profile(db, rows, agent, fragment):
             if inspected.setdefault(key, row["agent"]) != row["agent"]:
                 duplicates += 1
         yield dict(summary, prefix=prefix(fragment, previous, row))
-    active, peak = overlap(intervals)
+    durations = overlap(intervals)
+    active = sum(durations.values())
+    occupied = sum(n * ns for n, ns in durations.items())
     start = min(a for a, _ in intervals)
     wall = (max(b for _, b in intervals) - start) // 1000
     stats = summarize(samples)
@@ -177,7 +179,9 @@ def profile(db, rows, agent, fragment):
         requests_by_agent=agents,
         wall_us=wall,
         active_us=active // 1000,
-        peak_requests=peak,
+        concurrency_us={n: ns // 1000 for n, ns in sorted(durations.items())},
+        peak_requests=max(durations, default=0),
+        mean_active_requests=round(occupied / active, 6) if active else None,
         repeated_cross_agent_inspections=duplicates,
         output_tokens_per_second=rate(stats["output_tokens"], wall),
         active_output_tokens_per_second=rate(stats["output_tokens"], active // 1000),

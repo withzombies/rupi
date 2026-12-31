@@ -32,6 +32,8 @@ jobs:
           persist-credentials: false
       - name: Test installer
         run: scripts/test-install
+      - name: Test offline prompt evaluation and paired loopback replays
+        run: python3 -B scripts/test_prompt_eval.py
       - name: Install Linux sandbox
         if: runner.os == 'Linux'
         run: |

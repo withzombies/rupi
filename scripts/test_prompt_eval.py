@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -248,6 +249,8 @@ class Replay(unittest.TestCase):
         self.assertEqual(d["prefix"]["changes"], ["messages[0].content"])
         profile = end["profile"]
         self.assertEqual(profile["peak_requests"], 2)
+        self.assertEqual(profile["concurrency_us"], {"1": 6000000, "2": 1000000})
+        self.assertAlmostEqual(profile["mean_active_requests"], 8 / 7, places=5)
         self.assertEqual(profile["wall_us"], 10000000)
         self.assertEqual(profile["active_us"], 7000000)
         self.assertEqual(profile["output_tokens_per_second"], 7)
@@ -348,7 +351,7 @@ class Replay(unittest.TestCase):
             self.assertEqual(reader.execute(count).fetchone()[0], 1)
         self.assertEqual(len(self.invoke()), 2)
 
-    def local_server(self, *answers, busy=False):
+    def local_server(self, *answers, busy=False, pause=False):
         self.sent = []
         responses = iter(answers)
         sent = self.sent
@@ -364,6 +367,10 @@ class Replay(unittest.TestCase):
                     "Content-Type", "text/event-stream" if stream else "application/json"
                 )
                 self.end_headers()
+                if pause and stream:
+                    self.wfile.write(b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+                    self.wfile.flush()
+                    time.sleep(0.05)
                 self.wfile.write(data)
 
             def do_GET(self):
@@ -384,6 +391,134 @@ class Replay(unittest.TestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         return ["--live", "--port", str(server.server_port)]
+
+    def test_live_reports_first_output_after_metadata_and_actual_token_usage(self):
+        self.record(1, stop_stream())
+        live = self.local_server(
+            stream(
+                {"choices": [{"delta": {"reasoning_content": "private"}}]},
+                {"choices": [{"delta": {"tool_calls": [call("update_plan", {"plan": []})]}}]},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 100,
+                        "completion_tokens": 12,
+                        "prompt_tokens_details": {"cached_tokens": 80},
+                    },
+                },
+            ),
+            pause=True,
+        )
+        _, sample = self.invoke("--request", "1", *live)
+        metrics = sample["metrics"]
+        self.assertGreaterEqual(metrics["first_output_us"], 40000)
+        self.assertGreaterEqual(metrics["elapsed_us"], metrics["first_output_us"])
+        self.assertEqual(metrics["input_tokens"], 100)
+        self.assertEqual(metrics["output_tokens"], 12)
+        self.assertEqual(metrics["cached_tokens"], 80)
+        self.assertGreater(metrics["output_tokens_per_second"], 0)
+
+    def suite(self, *cases):
+        (self.root / "cases.json").write_text(json.dumps(cases))
+        (self.root / "new").write_text("private new system")
+        return ["--benchmark", "cases.json", "--system", "new"]
+
+    def test_benchmark_scores_next_actions_across_seeds_without_executing_them(self):
+        self.record(1, stop_stream())
+        self.record(2, response(text="ok"))
+        cases = self.suite(
+            {"request": 1, "expect": {"tool": "update_plan", "arguments": {"plan": []}}},
+            {"request": 2, "expect": {"text": "ok"}},
+        )
+        correct = response(call("update_plan", {"plan": []}))
+        wrong = response(call("update_plan", {"plan": self.plan}))
+        ok = response(text="ok")
+        bad = response(call("write", {"path": "marker", "content": "private"}))
+        live = self.local_server(wrong, correct, correct, correct, bad, ok, ok, bad)
+        self.invoke(*cases, *live[1:])
+        self.assertEqual(self.sent, [])
+        rows = self.invoke(*cases, "--seeds", "7", "23", *live)
+        self.assertEqual(len(self.sent), 8)
+        self.assertFalse((self.root / "marker").exists())
+        self.assertEqual([b["seed"] for b in self.sent], [7, 7, 23, 23] * 2)
+        self.assertEqual(
+            [b["messages"][0]["content"] == "private new system" for b in self.sent],
+            [False, True, True, False] * 2,
+        )
+        score = rows[-1]["benchmark"]
+        self.assertEqual(score["pairs"], 4)
+        self.assertEqual(score["improvements"], 3)
+        self.assertEqual(score["regressions"], 0)
+        self.assertEqual(score["baseline"]["passed"], 1)
+        self.assertEqual(score["candidate"]["passed"], 4)
+        self.assertEqual(score["candidate"]["elapsed_us"]["samples"], 4)
+        self.assertEqual(score["candidate"]["first_output_us"]["samples"], 0)
+        self.assertIsNone(score["candidate"]["cached_fraction"])
+        self.assertEqual(score["baseline"]["tools"]["write"], 2)
+        self.assertIsNone(score["baseline"]["output_tokens_per_second"])
+        self.assertEqual(score["paired_delta"]["input_tokens"]["samples"], 0)
+        self.assertEqual(score["paired_delta"]["elapsed_us"]["samples"], 4)
+
+    def test_benchmark_reports_only_matched_usage_and_alternates_single_seed_cases(self):
+        self.record(1, stop_stream())
+        self.record(2, response(text="ok"))
+        cases = self.suite(*[{"request": i, "expect": {"text": "ok"}} for i in (1, 2)])
+
+        def answer(n):
+            return stream(
+                {"choices": [{"delta": {"content": "ok"}}]},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": n,
+                        "completion_tokens": 4,
+                        "prompt_tokens_details": {"cached_tokens": 50},
+                    },
+                },
+            )
+
+        live = self.local_server(answer(150), answer(100), answer(110), response(text="ok"))
+        score = self.invoke(*cases, *live)[-1]["benchmark"]
+        self.assertEqual(score["candidate"]["input_tokens"], 210)
+        self.assertEqual(score["baseline"]["input_samples"], 1)
+        self.assertEqual(score["paired_delta"]["input_tokens"]["samples"], 1)
+        self.assertEqual(score["paired_delta"]["input_tokens"]["total"], -50)
+        self.assertGreater(score["candidate"]["output_tokens_per_second"], 0)
+        self.assertEqual(score["candidate"]["cached_fraction"], round(100 / 210, 6))
+
+    def test_benchmark_rejects_invalid_or_unavailable_cases_before_any_inference(self):
+        self.record(1, stop_stream())
+        self.record(2, stop_stream(), omitted=1)
+        live = self.local_server()
+        case = {"request": 1, "expect": {"text": "ok"}}
+        for invalid in [
+            {"request": 2, "expect": {"text": "ok"}},
+            {"request": 3, "expect": {"tool": "update_plan"}},
+            {"request": 1, "expect": {"tool": "made_up"}},
+            {"request": 1, "expect": {"tool": "update_plan", "args": {}}},
+            {"request": 1, "expect": {}},
+            {"request": 1, "expect": {"text": "ok", "tool": "update_plan"}},
+        ]:
+            self.invoke(*self.suite(case, invalid), *live, ok=False)
+        self.assertFalse(self.sent)
+
+    def test_benchmark_failed_candidate_exits_nonzero_and_keeps_report(self):
+        self.record(1, stop_stream())
+        args = self.suite({"request": 1, "expect": {"tool": "update_plan"}})
+        invalid = call("update_plan", {})
+        invalid["function"]["arguments"] = "oops"
+        live = self.local_server(response(call("update_plan", {"plan": []})), response(invalid))
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--session-dir", ".", *args, *live],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        summary = json.loads(result.stdout.splitlines()[-1])["benchmark"]
+        self.assertEqual(summary["regressions"], 1)
+        self.assertEqual(summary["candidate"]["passed"], 0)
 
     def test_pair_stop_against_actual_follow_up_then_acknowledge_only_a_plan(self):
         self.record(1, stop_stream())
