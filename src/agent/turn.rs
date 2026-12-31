@@ -547,11 +547,15 @@ impl TurnState<'_> {
                 self.progress_check.record(call, &result);
             }
             if run.mode.is_swarm() || run.mode.is_persistent() {
-                run.board
-                    .progress
-                    .lock()
-                    .unwrap()
-                    .record(&agent.workspace, call, &result);
+                let changed = {
+                    let mut progress = run.board.progress.lock().unwrap();
+                    let before = progress.changes;
+                    progress.record(&agent.workspace, call, &result);
+                    progress.changes != before
+                };
+                if run.mode == Mode::PersistentSwarm && changed {
+                    run.board.pool.project_changed();
+                }
             }
             if let Some(progress) = &mut run.progress
                 && let Some(path) = progress.record(&agent.workspace, call, &result)

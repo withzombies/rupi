@@ -413,12 +413,23 @@ fn unchanged_fee_project(workspace: &Workspace) -> Result<()> {
     Ok(())
 }
 
+fn setup_call(index: usize, name: &str, args: serde_json::Value) -> rupi::Reply {
+    rupi::Reply {
+        calls: vec![rupi::Call {
+            id: format!("setup-{index}"),
+            name: name.into(),
+            args,
+        }],
+        ..Default::default()
+    }
+}
+
 /// Start at the exact decision where a lead used to stop. Only the setup
 /// is scripted. The local model has to choose and implement a useful task.
 #[tokio::test]
 #[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
 async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Result<()> {
-    use rupi::{Call, Model, Reply, Request};
+    use rupi::{Model, Reply, Request};
     use std::sync::atomic::AtomicUsize;
 
     struct EarlyStop(AtomicUsize, Arc<dyn Model>);
@@ -446,14 +457,7 @@ async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Resul
                 ),
                 _ => return self.1.complete(request).await,
             };
-            Ok(Reply {
-                calls: vec![Call {
-                    id: format!("setup-{index}"),
-                    name: name.into(),
-                    args,
-                }],
-                ..Default::default()
-            })
+            Ok(setup_call(index, name, args))
         }
     }
 
@@ -501,6 +505,102 @@ async fn superalloy_persistent_finds_a_local_fix_after_a_blocked_task() -> Resul
         "lost the blocked carrier check"
     );
     Ok(())
+}
+
+/// Reproduce a swarm that wrote documentation, then repeatedly reported the
+/// same defect. Hand control to the live model only at the progress check.
+#[tokio::test]
+#[ignore = "needs Superalloy on localhost:8080 with a tool-capable model and a sandboxed C++ compiler"]
+async fn superalloy_swarm_acts_on_repeated_reviews_after_an_edit() -> Result<()> {
+    use rupi::{Message, Model, Reply, Request};
+
+    struct Reviews(AtomicBool, Arc<dyn Model>);
+    #[async_trait::async_trait]
+    impl Model for Reviews {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s.starts_with("[rupi swarm check]")))
+            {
+                self.0.store(true, Ordering::Relaxed);
+            }
+            if self.0.load(Ordering::Relaxed) {
+                return self.1.complete(r).await;
+            }
+            let index = r.messages.len();
+            if r.agent != "lead" {
+                if let Some(Message::Results(tools)) = r.messages.last() {
+                    ensure!(!tools[0].error, "fixture setup failed");
+                    let report = if tools[0].name == "write" {
+                        "Documented shipping in shipping.md."
+                    } else {
+                        "Checked fee.cpp. Exactly 5000 still costs 499. Add a regression for equality."
+                    };
+                    return Ok(Reply {
+                        text: report.into(),
+                        ..Default::default()
+                    });
+                }
+                return Ok(if index == 1 {
+                    setup_call(
+                        index,
+                        "write",
+                        json!({
+                            "path":"shipping.md","content":"Free shipping begins at 5000 cents.\n"
+                        }),
+                    )
+                } else {
+                    setup_call(index, "read", json!({"path":"fee.cpp"}))
+                });
+            }
+            if !r.tools.iter().any(|tool| tool.name == "subagent") {
+                ensure!(
+                    r.tools.iter().any(|tool| tool.name == "ls"),
+                    "expected inspection"
+                );
+                return Ok(setup_call(index, "ls", json!({})));
+            }
+            let history = format!("{:?}", r.messages);
+            let launched = history.matches("Started shipping.").count();
+            if history.matches("Report:").count() < launched {
+                return Ok(setup_call(index, "board", json!({"wait":5})));
+            }
+            ensure!(launched < 4, "missing progress check after three reviews");
+            let task = if launched == 0 {
+                "Document the shipping threshold in shipping.md."
+            } else {
+                "Review fee.cpp at the shipping threshold. Report findings only."
+            };
+            Ok(setup_call(
+                index,
+                "subagent",
+                json!({"tasks":[{"name":"shipping","task":task}]}),
+            ))
+        }
+    }
+
+    let (_directory, workspace) = fee_project()?;
+    let (mut agent, trace) = superalloy(&workspace).await?;
+    agent.model = Arc::new(Reviews(AtomicBool::new(false), agent.model));
+    agent.access = Access::Write;
+    agent.workers = 1;
+    agent.max_steps = 26;
+    let task = "Document our shipping policy and fix the library and its tests. Shipping costs \
+                499 cents below 5000 and is free at or above 5000. I will run the compiler. \
+                Stop after the fix and regression test.";
+    let answer = tokio::time::timeout(
+        Duration::from_secs(360),
+        agent.run(&mut Session::default(), task, Mode::PersistentSwarm),
+    )
+    .await??;
+    eprintln!("Lead answer {answer:?}");
+    assert_eq!(trace.stats.lock().unwrap().shells, 0);
+    ensure!(
+        answer.contains("User limit reached:"),
+        "missed the stop instruction"
+    );
+    ensure!(workspace.root().join("shipping.md").exists());
+    verify_fee_fix(&workspace).await
 }
 
 #[tokio::test]

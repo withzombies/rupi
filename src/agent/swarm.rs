@@ -548,9 +548,16 @@ struct State {
     remaining: HashMap<String, usize>,
     first_batch: usize,
     completed: usize,
+    next_check: usize,
     files: files::Recent,
 }
 impl State {
+    fn finish_assignment(&mut self, name: &str) {
+        if self.active.remove(name).is_some_and(|a| !a.predates_edit) {
+            self.completed += 1;
+        }
+    }
+
     fn available(&self, limit: usize) -> usize {
         limit.saturating_sub(self.active.len())
     }
@@ -565,6 +572,7 @@ impl State {
 }
 struct Activity {
     task: String,
+    predates_edit: bool,
     tool: String,
     generating: bool,
     preparing: Option<String>,
@@ -631,11 +639,26 @@ impl Pool {
     pub fn has_idle(&self) -> bool {
         self.state.lock().unwrap().idle_names().next().is_some()
     }
-    // A single large inspection batch is not a repeated review. Count
-    // assignments even if names are reused or the team never goes idle.
-    pub fn completions_beyond_launch(&self) -> Option<usize> {
-        let state = self.state.lock().unwrap();
-        (state.completed > state.first_batch).then_some(state.completed)
+    // Allow a verification round after a change. Older assignments, including
+    // the writer itself, may still be running when the change is observed.
+    pub fn project_changed(&self) {
+        let mut state = self.state.lock().unwrap();
+        for worker in state.active.values_mut() {
+            worker.predates_edit = true;
+        }
+        state.completed = 0;
+        state.first_batch = 0;
+        state.next_check = 3;
+    }
+    // A single batch can contain many independent checks. Space reminders
+    // out if the team is still investigating or the request is review-only.
+    pub fn take_progress_check(&self) -> Option<usize> {
+        let mut state = self.state.lock().unwrap();
+        if state.completed <= state.first_batch || state.completed < state.next_check {
+            return None;
+        }
+        state.next_check = state.completed.saturating_mul(2);
+        Some(state.completed)
     }
     pub fn status(&self, who: &str) -> String {
         let state = self.state.lock().unwrap();
@@ -693,6 +716,7 @@ impl Pool {
                 j.name.clone(),
                 Activity {
                     task,
+                    predates_edit: false,
                     tool: String::new(),
                     generating: false,
                     preparing: None,
@@ -881,9 +905,8 @@ impl Pool {
         let cursor = board.posts.lock().unwrap().len();
         {
             let mut state = self.state.lock().unwrap();
-            state.active.remove(&name);
+            state.finish_assignment(&name);
             if mode.is_swarm() {
-                state.completed += 1;
                 if history.is_empty() {
                     state.files.forget(&name);
                 }

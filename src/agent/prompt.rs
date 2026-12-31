@@ -9,13 +9,12 @@ pub(super) fn inspection(call: &Call) -> bool {
 }
 
 /// One local reminder per assignment. A persistent lead also gets a
-/// check across assignments while the whole team is still inspecting.
+/// check across assignments each time the team returns to inspection.
 /// A shell can inspect, test or change files, so never claim nothing changed.
 #[derive(Default)]
 pub(super) struct ProgressCheck {
     checks: usize,
     finished: bool,
-    next_swarm_check: usize,
 }
 
 impl ProgressCheck {
@@ -23,12 +22,7 @@ impl ProgressCheck {
         if !run.lead() || run.mode != Mode::PersistentSwarm || run.board.decision.pending() {
             return None;
         }
-        let count = run.board.pool.completions_beyond_launch()?;
-        if count < self.next_swarm_check || run.board.progress.lock().unwrap().has_project_edits() {
-            return None;
-        }
-        // Space checks out for lengthy research and review-only requests.
-        self.next_swarm_check = count.saturating_mul(2);
+        let count = run.board.pool.take_progress_check()?;
         self.finished = true;
         let notice =
             format!("{count} worker assignments finished without an observed write or edit");
@@ -37,7 +31,7 @@ impl ProgressCheck {
             Event::Next(&format!("Checking progress · {notice}")),
         );
         Some(Message::User(format!(
-            "[rupi swarm check] {notice}. Bash may have changed files. Check existing work and active owners. For a requested change still missing, reuse an idle worker to implement a specific fix with a runnable regression test now. For review-only work or questions, stay read-only and report evidence."
+            "[rupi swarm check] {notice}. Bash may have changed files. Check active owners and finish pending verification. If a requested change still lacks an owner, use existing findings to assign one specific fix and a runnable regression test. Avoid another review of the same work. For review-only work or questions, stay read-only and report evidence."
         )))
     }
 

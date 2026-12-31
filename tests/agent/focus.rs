@@ -461,7 +461,7 @@ async fn a_waiting_lead_uses_worker_findings_once_until_anyone_changes_the_proje
 }
 
 #[tokio::test]
-async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Result<()> {
+async fn repeated_reviews_prompt_the_persistent_lead_again_after_a_file_change() -> Result<()> {
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -478,7 +478,7 @@ async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Re
     }
     for (mode, access, change, expected) in [
         (Mode::PersistentSwarm, Access::Write, None, vec![2, 4]),
-        (Mode::PersistentSwarm, Access::Write, Some(1), vec![]),
+        (Mode::PersistentSwarm, Access::Write, Some(1), vec![4]),
         (Mode::PersistentSwarm, Access::Write, Some(3), vec![2]),
         (Mode::PersistentSwarm, Access::Read, None, vec![]),
         (Mode::Swarm, Access::Write, None, vec![]),
@@ -500,7 +500,11 @@ async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Re
                     && s.starts_with("[rupi swarm check]")
                 {
                     assert_eq!(r.agent, "lead");
-                    assert!(s.contains(&format!("{done} worker assignments")));
+                    let completed = done - change.filter(|&round| round < done).unwrap_or(0);
+                    assert!(
+                        s.contains(&format!("{completed} worker assignments")),
+                        "{s}"
+                    );
                     assert!(
                         s.contains("regression") && s.contains("review-only") && s.contains("Bash"),
                         "{s}"
@@ -509,8 +513,8 @@ async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Re
                 }
             }
             if r.agent == "audit" {
-                // Keep the same name across short assignments. Even a failed
-                // write must not hide a later run of inspections.
+                // Keep the same name across short assignments. Neither a failed
+                // write nor repeating identical content counts as a fresh edit.
                 let round = r
                     .messages
                     .iter()
@@ -519,7 +523,7 @@ async fn repeated_reviews_prompt_the_persistent_lead_until_a_file_change() -> Re
                 if access == Access::Write
                     && matches!(r.messages.last(), Some(Message::User(s)) if s.starts_with("Check round"))
                 {
-                    let path = if change == Some(round) {
+                    let path = if change.is_some_and(|first| first <= round) {
                         "test"
                     } else {
                         "$TMPDIR/probe"

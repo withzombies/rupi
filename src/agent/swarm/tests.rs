@@ -9,6 +9,42 @@ fn follow_up(name: &str, path: &str) -> Job {
 }
 
 #[test]
+fn after_an_edit_only_fresh_assignments_count_and_one_verification_batch_is_quiet() -> Result<()> {
+    let pool = Pool::default();
+    let start = |names: &[&str]| {
+        let jobs = names
+            .iter()
+            .map(|name| Job {
+                name: (*name).to_string(),
+                task: "verify".into(),
+                reuse_for: None,
+            })
+            .collect();
+        pool.submit(jobs, 8, Mode::PersistentSwarm)
+    };
+    let done = |name| pool.state.lock().unwrap().finish_assignment(name);
+    start(&["writer", "busy"])?;
+    pool.project_changed();
+    done("writer");
+    start(&["one", "two", "three"])?;
+    for who in ["one", "busy", "two", "three"] {
+        done(who);
+        assert_eq!(pool.take_progress_check(), None);
+    }
+    start(&["four"])?;
+    done("four");
+    assert_eq!(pool.take_progress_check(), Some(4));
+    assert_eq!(pool.take_progress_check(), None);
+    pool.project_changed();
+    for who in ["five", "six", "seven"] {
+        start(&[who])?;
+        done(who);
+    }
+    assert_eq!(pool.take_progress_check(), Some(3));
+    Ok(())
+}
+
+#[test]
 fn file_reuse_reserves_each_idle_worker_once_and_rejects_collisions_atomically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::new(dir.path())?;
