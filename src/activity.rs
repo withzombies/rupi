@@ -158,6 +158,9 @@ pub(crate) fn summary(c: &Call, root: &Path) -> String {
             .map(|n| format!("wait {n}s"))
             .unwrap_or_default(),
         "continue_solo" => a["reason"].as_str().unwrap_or_default().to_owned(),
+        // A request to stop can return another task. The final report
+        // carries the outcome once the lead has actually stopped.
+        "finish_persistent" if text("status").trim() == "blocked" => "checking blockers".into(),
         _ => ["query", "question", "status", "message"]
             .iter()
             .find_map(|k| a[k].as_str())

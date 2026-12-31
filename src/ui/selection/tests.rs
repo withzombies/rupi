@@ -67,6 +67,59 @@ fn last_answer_reader_starts_at_the_top_and_pages_across_a_single_long_line() {
 }
 
 #[tokio::test]
+async fn a_blocked_task_shows_the_next_direction_in_chat_and_the_lead_view() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("/persistent improve and stop after verification");
+    model.next(&mut ui).await.call("ls", serde_json::json!({}));
+    model.next(&mut ui).await.call(
+        "update_plan",
+        serde_json::json!({
+            "plan":[{"step":"Verify Linux","status":"pending"}]
+        }),
+    );
+    model.next(&mut ui).await.call(
+        "finish_persistent",
+        serde_json::json!({
+            "status":"blocked","summary":"Cannot run Linux tests",
+            "evidence":"No VM","alternatives":"No remote runner"
+        }),
+    );
+    let next = model.next(&mut ui).await;
+    assert!(!next.results[0].error);
+    assert!(ui.last_answer.is_empty());
+    next.call(
+        "update_plan",
+        serde_json::json!({"plan":[
+            {"step":"Verify Linux","status":"pending"},
+            {"step":"Test local cancellation","status":"in_progress"}
+        ]}),
+    );
+    let finish = model.next(&mut ui).await;
+    for view in [testing::shown(&ui), ui.agent_lines().unwrap().join("\n")] {
+        assert!(
+            view.contains("Looking for a missing regression case"),
+            "{view}"
+        );
+        assert!(view.contains("Test local cancellation"), "{view}");
+        assert!(!view.contains("finish_persistent  blocked"), "{view}");
+    }
+    finish.call(
+        "finish_persistent",
+        serde_json::json!({
+            "status":"user_limit","limit":"stop after verification","summary":"Verified",
+            "evidence":"Local check passed"
+        }),
+    );
+    model
+        .finish(
+            &mut ui,
+            "Verified\nUser limit reached: stop after verification\nLocal check passed",
+        )
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn long_persistent_finish_is_readable_in_activity_and_after_resume() -> Result<()> {
     let (_root, mut u, mut model) = testing::project()?;
     let evidence = (0..180)

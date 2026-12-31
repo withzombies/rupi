@@ -260,6 +260,7 @@ impl Ui {
                     self.hint = text.clone();
                 } else {
                     let m = member.or_default();
+                    m.transcript.push(Line::from(text.clone()).fg(GOLD));
                     if matches!(m.phase, Phase::Reviewing) {
                         m.phase = Phase::Working;
                     }
