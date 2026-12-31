@@ -160,28 +160,26 @@ async fn launch_gives_writers_an_example_and_respects_read_only_assignments() ->
                 panic!("expected a launch instruction after inspection")
             };
             assert!(launch.contains("subagent"), "{launch}");
+            assert!(
+                launch.contains("review") && launch.contains("reserved"),
+                "{launch}"
+            );
             if workers == 1 {
                 assert!(
                     launch.contains("one worker") && !launch.contains("separate owner"),
                     "{launch}"
                 );
-            } else if workers == 2 {
-                let tasks = &r.tools[0].schema["properties"]["tasks"];
-                assert_eq!(tasks["minItems"], tasks["maxItems"]);
-                for instruction in [r.system, launch.as_str()] {
-                    assert!(instruction.contains("exactly 2 workers"), "{instruction}");
-                    assert!(instruction.contains("logic") && instruction.contains("coverage"));
-                    assert!(
-                        !instruction.contains("fewer workers")
-                            && !instruction.contains("smaller user limit")
-                    );
-                }
             } else {
+                let tasks = &r.tools[0].schema["properties"]["tasks"];
+                assert_eq!(tasks["minItems"], 1);
+                assert_eq!(tasks["maxItems"], workers);
                 assert!(
                     r.system.contains(&format!("up to {workers} workers"))
                         && r.system.contains("one batch")
                         && launch.contains(&format!("up to {workers} workers"))
                         && launch.contains("one call")
+                        && launch.contains("smaller user limit")
+                        && !launch.contains("exactly")
                         && !launch.contains("at least two"),
                     "{launch}"
                 );

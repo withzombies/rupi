@@ -21,13 +21,10 @@ impl Model for Manager {
         if step < 3 {
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
-            assert_eq!(r.tools[0].schema["properties"]["tasks"]["minItems"], 2);
+            assert_eq!(r.tools[0].schema["properties"]["tasks"]["minItems"], 1);
             return Ok(match step {
                 0 => call("write", json!({"path":"premature","content":"no"})),
-                1 => call(
-                    "subagent",
-                    json!({"tasks":[{"name":"solo","task":"do everything"}]}),
-                ),
+                1 => call("subagent", json!({"tasks":[]})),
                 _ => call(
                     "subagent",
                     json!({"tasks":[{"name":"impl","task":"implement"},{"name":"qa","task":"test"}]}),
@@ -184,7 +181,7 @@ async fn swarm_does_not_launch_without_a_step_left_to_collect_workers() {
 }
 
 #[tokio::test]
-async fn one_named_task_uses_the_batch_path_and_respects_the_swarm_minimum() -> Result<()> {
+async fn one_named_task_can_start_a_swarm_with_capacity_to_spare() -> Result<()> {
     struct Single;
     #[async_trait::async_trait]
     impl Model for Single {
@@ -226,10 +223,18 @@ async fn one_named_task_uses_the_batch_path_and_respects_the_swarm_minimum() -> 
     assert!(rejected.contains("tasks array"), "{rejected}");
     let mut swarm = Session::default();
     a.workers = 13;
-    let error = a.run(&mut swarm, "inspect", Mode::Swarm).await.unwrap_err();
-    assert!(error.to_string().contains("at least 2"), "{error}");
-    assert!(error.to_string().contains("up to 13 workers"), "{error}");
-    assert!(swarm.posts.is_empty());
+    let response = a.run(&mut swarm, "inspect", Mode::Swarm).await?;
+    assert!(response.contains("Started backend-review"), "{response}");
+    assert!(
+        response.contains("You can start 12 more workers"),
+        "{response}"
+    );
+    assert!(
+        swarm
+            .posts
+            .iter()
+            .any(|p| p.from == "backend-review" && p.message.contains("checked"))
+    );
     Ok(())
 }
 

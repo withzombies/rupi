@@ -220,7 +220,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             }
             if r.tools.len() == 1 && r.tools[0].name == "subagent" {
                 let tasks = &r.tools[0].schema["properties"]["tasks"];
-                assert_eq!(tasks["minItems"], 2);
+                assert_eq!(tasks["minItems"], 1);
                 assert_eq!(tasks["maxItems"], limit);
                 let expected = format!("up to {limit} workers");
                 assert!(
@@ -260,7 +260,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             if r.tools.iter().any(|t| t.name == "board") {
                 let history = batch_reports(r.messages);
                 assert!(history.contains("before waiting"));
-                assert!(history.contains(&format!("Worker slots available: {}.", limit - 2)));
+                assert!(history.contains(&format!("You can start {} more workers", limit - 2)));
                 return Ok(say("done"));
             }
             Ok(call("ls", json!({})))

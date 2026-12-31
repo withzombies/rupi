@@ -188,11 +188,7 @@ fn swarm_launch_and_retry_use_the_effective_worker_limit() {
         assert!(!response.status.success(), "{response:?}");
         let requests = handle.join().unwrap();
         assert_eq!(requests.len(), 4, "{response:?}");
-        let expected = if limit == 2 {
-            "exactly 2 workers".to_owned()
-        } else {
-            format!("up to {limit} workers")
-        };
+        let expected = format!("up to {limit} workers");
         for (_, request) in &requests[2..] {
             let messages = request["messages"].as_array().unwrap();
             for message in [&messages[0], messages.last().unwrap()] {
@@ -202,6 +198,7 @@ fn swarm_launch_and_retry_use_the_effective_worker_limit() {
             }
             let tool = &request["tools"][0]["function"];
             assert_eq!(tool["name"], "subagent");
+            assert_eq!(tool["parameters"]["properties"]["tasks"]["minItems"], 1);
             assert_eq!(tool["parameters"]["properties"]["tasks"]["maxItems"], limit);
         }
     }

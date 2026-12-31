@@ -41,14 +41,6 @@ impl Stage {
         matches!(self, Self::Inspect | Self::Assign)
     }
 
-    pub fn minimum_tasks(self, limit: usize) -> usize {
-        if self == Self::Assign {
-            limit.min(2)
-        } else {
-            1
-        }
-    }
-
     pub fn integrating(self) -> bool {
         matches!(self, Self::Integrate | Self::SwarmReport)
     }

@@ -368,7 +368,7 @@ async fn chat_lead_can_work_and_launch_again_before_any_worker_finishes() -> Res
             }
             if !history.contains("lead.txt") {
                 assert_eq!(capacity(), Some(2));
-                assert!(history.contains("Worker slots available: 1"));
+                assert!(history.contains("You can start 1 more worker."));
                 assert!(history.contains("Started first"));
                 assert!(!history.contains("board(wait") && !history.contains("via post"));
                 return Ok(call("write", json!({"path":"lead.txt","content":"lead"})));

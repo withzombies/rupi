@@ -20,6 +20,7 @@ use std::{
 #[derive(Default)]
 struct Stats {
     active: usize,
+    started: BTreeSet<String>,
     peak: usize,
     streaming: BTreeSet<String>,
     peak_streams: usize,
@@ -61,6 +62,7 @@ impl Observer for Trace {
                 None => stats.unmetered += 1,
             },
             Event::Start(_) => {
+                stats.started.insert(who.into());
                 stats.active += 1;
                 stats.peak = stats.peak.max(stats.active);
             }
@@ -791,10 +793,8 @@ async fn exercise_fee_swarm(instruction: &str, change: bool) -> Result<()> {
         let answer = result.context("fee swarm took more than five minutes")??;
         eprintln!("Lead answer {answer:?}");
         assert_eq!(stats.shells, 0);
-        assert!(
-            stats.reports.len() >= 2,
-            "expected reports from both workers"
-        );
+        assert!((1..=agent.workers).contains(&stats.peak));
+        assert_eq!(stats.reports, stats.started, "missing worker report");
         assert_eq!(stats.active, 0);
         if change {
             assert!(

@@ -78,7 +78,6 @@ impl Run<'_> {
     }
 
     fn delegation_tool(&self, stage: Stage, max: usize, access: Access) -> Tool {
-        let min = stage.minimum_tasks(max);
         // Workers receive this assignment, not the lead's conversation.
         let mut name_hint = String::from(
             "Unique name such as logic or coverage. Use ASCII letters, digits, - or _. The names lead, review, you and all are reserved.",
@@ -112,7 +111,7 @@ impl Run<'_> {
         Tool::new(
             "subagent",
             description,
-            json!({"tasks":{"type":"array","minItems":min,"maxItems":max,"items":task}}),
+            json!({"tasks":{"type":"array","minItems":1,"maxItems":max,"items":task}}),
             &["tasks"],
         )
     }

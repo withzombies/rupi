@@ -544,16 +544,10 @@ impl Agent {
                 "subagent requires a tasks array of objects with string fields name and task"
             )
         })?;
-        let minimum = stage.minimum_tasks(self.workers);
         ensure!(
-            jobs.len() >= minimum,
-            "Use {} in one subagent call. The tasks array requires at least {minimum} distinct {}.",
-            self.worker_limit_hint(stage),
-            if minimum == 1 {
-                "assignment"
-            } else {
-                "assignments"
-            }
+            !jobs.is_empty(),
+            "The tasks array needs at least one assignment. Use {} in one subagent call.",
+            self.worker_limit_hint()
         );
         let mut names = HashSet::new();
         for j in &jobs {

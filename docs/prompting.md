@@ -40,7 +40,7 @@ Run `cargo test --locked --test agent focus::` for deterministic checks of what 
 cargo test --locked --test live superalloy_swarm_change_and_review -- --ignored --nocapture --test-threads 1
 ```
 
-Both cases start with fresh copies of the same C++ bug, two workers, file writes enabled and shell access disabled for the model. Each uses persistent swarm mode with a stopping condition, a 12-step limit and a five-minute timeout.
+Both cases start with fresh copies of the same C++ bug, a two-worker limit, file writes enabled and shell access disabled for the model. The lead picks the team size. Every worker it starts must report back. Each case uses persistent swarm mode with a stopping condition, a 12-step limit and a five-minute timeout.
 
 - The fix must change the implementation and the existing test. The harness compiles the test against both versions. It must fail before the fix and pass afterwards. A separate program checks three inputs around the boundary.
 - The review must name the boundary and leave both files unchanged. The harness also checks for extra files and successful project writes. Read the answer to judge the explanation.

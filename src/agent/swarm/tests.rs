@@ -1,5 +1,39 @@
 use super::*;
 
+#[test]
+fn launch_nudges_use_real_free_slots_and_stop_at_capacity() -> Result<()> {
+    for mode in [Mode::Swarm, Mode::PersistentSwarm, Mode::Chat] {
+        let pool = Pool::new(31);
+        let start = |ids: std::ops::Range<usize>| {
+            let jobs = ids
+                .map(|id| Job {
+                    name: format!("module-{id}"),
+                    task: format!("check module {id}"),
+                    reuse_for: None,
+                })
+                .collect();
+            pool.submit(jobs, mode)
+        };
+        let first = start(0..5)?;
+        assert!(first.contains("You can start 26 more workers"), "{first}");
+        assert!(
+            first.contains("independent") && first.contains("user"),
+            "{first}"
+        );
+        assert!(!pool.status("module-1").contains("You can start"));
+        let one = start(5..30)?;
+        assert!(one.contains("You can start 1 more worker."), "{one}");
+        let full = start(30..31)?;
+        assert!(full.contains("Worker slots available: 0"), "{full}");
+        assert!(!full.contains("You can start"), "{full}");
+        assert!(start(31..32).is_err());
+        pool.state.lock().unwrap().finish_assignment("module-0");
+        pool.state.lock().unwrap().finish_assignment("module-2");
+        assert!(start(31..32)?.contains("You can start 1 more worker."));
+    }
+    Ok(())
+}
+
 fn follow_up(name: &str, path: &str) -> Job {
     Job {
         name: name.into(),

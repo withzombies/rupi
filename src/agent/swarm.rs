@@ -694,16 +694,16 @@ impl Pool {
         Some(state.completed)
     }
     pub fn status(&self, who: &str) -> String {
-        self.status_for(&self.state.lock().unwrap(), who)
+        let state = self.state.lock().unwrap();
+        Self::roster(&state, (who == "lead").then(|| self.slots(&state)))
     }
-    fn status_for(&self, state: &State, who: &str) -> String {
+    fn roster(state: &State, lead_notice: Option<String>) -> String {
         let mut idle = state.idle_names().collect::<Vec<_>>();
         idle.sort();
-        let prefix = if who == "lead" {
-            format!("{} ", self.slots(state))
-        } else {
-            String::new()
-        };
+        let prefix = lead_notice
+            .as_ref()
+            .map(|s| format!("{s} "))
+            .unwrap_or_default();
         let idle = idle.join(", ");
         let roster = |describe: fn(&str, &Activity) -> String| {
             let active = state
@@ -722,7 +722,7 @@ impl Pool {
         if status.len() > ROSTER_BYTES {
             status = roster(|name, _| name.to_owned());
         }
-        if who == "lead" {
+        if lead_notice.is_some() {
             state.suggest_workers(&mut status);
         }
         if status.len() > ROSTER_BYTES {
@@ -776,20 +776,26 @@ impl Pool {
             state.jobs.push_back(j);
         }
         let names = names.join(", ");
-        let result = if mode.is_swarm() {
-            let next = if state.available(self.limit) > 0 {
-                "Assign remaining independent work to free workers before waiting. Reuse idle owners. Leave slots free if all remaining work depends on active tasks."
-            } else {
-                "Do independent work first."
-            };
+        // Use the same locked snapshot that accepted the whole batch.
+        // Later board updates and reports carry fresh counts without
+        // repeating the invitation to delegate on every model step.
+        let available = state.available(self.limit);
+        let capacity = if available == 0 {
+            self.slots(&state)
+        } else {
+            let unit = if available == 1 { "worker" } else { "workers" };
             format!(
-                "Started {names}. {} Share decisions via post. {next} When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
-                self.status_for(&state, "lead")
+                "You can start {available} more {unit}. Use subagent for other independent work before waiting. Respect the user's scope and limits. Leave slots free if tasks overlap or depend on active work."
+            )
+        };
+        let result = if mode.is_swarm() {
+            format!(
+                "Started {names}. {} Share decisions via post. Reuse idle owners. Do independent work first. When only a worker dependency remains, use board(wait=120). Verify the integrated result yourself.",
+                Self::roster(&state, Some(capacity))
             )
         } else {
             format!(
-                "Started {names}. {} Continue independent work. Reports arrive automatically.",
-                self.slots(&state)
+                "Started {names}. {capacity} Continue independent work. Reports arrive automatically."
             )
         };
         drop(state);
