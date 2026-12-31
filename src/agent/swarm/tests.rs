@@ -90,6 +90,62 @@ fn worker_names_recover_spaces_before_batch_dispatch() -> Result<()> {
 }
 
 #[test]
+fn workflow_recovers_a_reserved_reviewer_and_updates_exact_dependencies() -> Result<()> {
+    let pool = Pool::new(4);
+    let jobs = serde_json::from_value(json!([
+        {"name":"hpack","task":"author"},
+        {"name":"review","task":"check","after":["hpack"]},
+        {"name":"final","task":"integrate","after":["review"]}
+    ]))?;
+    let ack = pool.submit(jobs, Mode::PersistentSwarm)?;
+    assert!(
+        ack.contains("review → batch-review") && ack.contains("Waiting: [batch-review, final]"),
+        "{ack}"
+    );
+    assert_eq!(pool.take_jobs(Mode::Swarm).0[0].name, "hpack");
+    let s = pool.state.lock().unwrap();
+    assert_eq!(s.waiting[0].name, "batch-review");
+    assert_eq!(s.waiting[1].flow.after, ["batch-review"]);
+    Ok(())
+}
+
+#[test]
+fn workflow_reviewer_repair_cannot_alias_another_worker_or_an_invalid_edge() -> Result<()> {
+    for collision in ["idle", "active", "exhausted", "batch", "edge", "duplicate"] {
+        let pool = Pool::new(5);
+        let mut jobs = json!([{"name":"review","task":"check"},{"name":"api","task":"code"}]);
+        match collision {
+            "idle" => {
+                pool.state
+                    .lock()
+                    .unwrap()
+                    .idle
+                    .insert("batch-review".into(), Default::default());
+            }
+            "active" => {
+                pool.submit(
+                    serde_json::from_value(json!([{"name":"batch-review","task":"active"}]))?,
+                    Mode::Swarm,
+                )?;
+                pool.take_jobs(Mode::Swarm);
+            }
+            "exhausted" => pool.spend("batch-review", 0),
+            "batch" => jobs[1]["name"] = json!("batch-review"),
+            "edge" => jobs[1]["after"] = json!(["batch-review"]),
+            "duplicate" => jobs[1]["name"] = json!("review"),
+            _ => unreachable!(),
+        }
+        assert!(
+            pool.submit(serde_json::from_value(jobs)?, Mode::Swarm)
+                .is_err(),
+            "{collision}"
+        );
+        assert!(pool.take_jobs(Mode::Swarm).0.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn worker_names_reject_ambiguous_repairs_before_starting_any_jobs() {
     for name in [
         "one two",

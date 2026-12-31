@@ -204,6 +204,17 @@ class Replay(unittest.TestCase):
         self.assertIn("api.rs", api["task"])
         self.assertIn("types.rs", api["task"])
 
+    def test_workflow_export_reproduces_reserved_reviewer_repair(self):
+        self.record(1, response(call("subagent", {"tasks": [
+            {"name": "review", "task": "inspect"},
+            {"name": "check", "task": "verify", "after": ["review"]},
+        ]})))
+        result = self.workflow("1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        author, check = json.loads((self.root / "plan.json").read_text())["tasks"]
+        self.assertEqual(author["name"], "batch-review")
+        self.assertEqual(check["after"], ["batch-review"])
+
     def test_workflow_export_rejects_unresolved_recorded_dependencies(self):
         for i, bad in enumerate([
             {"after": ["unknown"]}, {"outputs": ["./file"]}, {"inputs": ["absent"]},

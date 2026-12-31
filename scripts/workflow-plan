@@ -39,6 +39,16 @@ def jobs(reply):
         tasks = batch.get("tasks", [batch])
         if not isinstance(tasks, list) or not tasks:
             raise ValueError("Invalid task list")
+        if any(isinstance(t, dict) and t.get("name") == "review" for t in tasks):
+            for job in tasks:
+                if not isinstance(job, dict):
+                    raise ValueError("Invalid task")
+                after = strings(job, "after")
+                if "batch-review" in after:
+                    raise ValueError("Ambiguous reviewer reference")
+                if job.get("name") == "review":
+                    job["name"] = "batch-review"
+                job["after"] = ["batch-review" if p == "review" else p for p in after]
         owners, jobs_by_name = {}, {}
         for t in tasks:
             if not isinstance(t, dict) or t.get("reuse_for") is not None:

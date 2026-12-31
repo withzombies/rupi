@@ -54,7 +54,7 @@ Inspection and assignment use different tools. Some local models answer the insp
 
 The `subagent` tool takes a `tasks` array of `{name, task}` objects and optional `shared` instructions. Some models send a single task directly. Rupi accepts that form with the same fields, worker limits and permissions.
 
-Use unique worker names of up to 48 ASCII letters, digits, hyphens or underscores. Rupi reserves `lead`, `review`, `you` and `all`. Spaces in a new label such as `response review` become hyphens. Use the name in the launch result for posts and follow-ups. If a correction would collide with another name in the batch or an existing worker, Rupi rejects the batch before starting any of its tasks.
+Use unique worker names of up to 48 ASCII letters, digits, hyphens or underscores. Rupi reserves `lead`, `review`, `you` and `all`. If a swarm call uses the literal name `review`, Rupi can rename it to `batch-review` and update its `after` references in that call. Spaces in a new label such as `response review` become hyphens. Use the name in the launch result for posts and follow-ups. If a correction would collide with another name in the batch or an existing worker, Rupi rejects the batch before starting any of its tasks.
 
 For swarm follow-ups, the lead's roster shows up to six recent project files alongside the idle workers who edited or read them. The lead can reuse the name directly or add `reuse_for` to a task. For example, this assignment goes to the available editor of `src/http.rs`, then an available reader if there is no idle editor. If neither is available, Rupi uses `http-fix`. When the names differ, the launch result shows the requested name followed by the running worker, such as `http-fix → transport`. Send posts to `transport`.
 

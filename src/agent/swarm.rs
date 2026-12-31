@@ -595,6 +595,38 @@ struct State {
     files: files::Recent,
 }
 impl State {
+    // A swarm cannot have the separate reviewed-mode supervisor. Keep that
+    // reserved identity out of the transcript without regenerating a whole
+    // batch for a single literal "review" label. Never resume another owner.
+    fn recover_reviewer(&self, jobs: &mut [Job]) -> Result<bool> {
+        const NAME: &str = "batch-review";
+        let Some(reviewer) = jobs
+            .iter_mut()
+            .find(|j| j.name == "review" && j.reuse_for.is_none())
+        else {
+            return Ok(false);
+        };
+        ensure!(
+            !self.reserved(NAME)
+                && !self.remaining.contains_key(NAME)
+                && !self.idle.contains_key(NAME),
+            "Choose a fresh reviewer name. Both review and batch-review are reserved."
+        );
+        reviewer.name = NAME.into();
+        for job in jobs {
+            for parent in &mut job.flow.after {
+                ensure!(
+                    parent != NAME,
+                    "Choose a unique reviewer name and use that exact name in after."
+                );
+                if parent == "review" {
+                    *parent = NAME.into();
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn validate_jobs(&self, jobs: &mut [Job]) -> Result<()> {
         let mut names = HashSet::new();
         for (i, job) in jobs.iter_mut().enumerate() {
@@ -837,6 +869,7 @@ impl Pool {
             self.limit,
             self.slots(&state)
         );
+        let renamed = mode.is_swarm() && state.recover_reviewer(&mut jobs)?;
         state.validate_jobs(&mut jobs)?;
         if jobs.iter().any(|j| !j.flow.empty()) {
             ensure!(
@@ -879,6 +912,11 @@ impl Pool {
             format!("You can start {available} more {unit}. {next}")
         };
         let result = if mode.is_swarm() {
+            let rename = if renamed {
+                " Renamed review → batch-review. Use batch-review for posts and follow-ups."
+            } else {
+                ""
+            };
             let reused = if routes.is_empty() {
                 String::new()
             } else {
@@ -888,7 +926,7 @@ impl Pool {
                 )
             };
             format!(
-                "Started {names}.{reused} {} Share decisions via post. Reuse idle owners. Do independent work before waiting on a dependency. Verify the integrated result yourself. {capacity}",
+                "Started {names}.{rename}{reused} {} Share decisions via post. Reuse idle owners. Do independent work before waiting on a dependency. Verify the integrated result yourself. {capacity}",
                 Self::roster(&state, Roster::Launch)
             )
         } else {
