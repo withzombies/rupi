@@ -108,6 +108,14 @@ RUPI_WORKFLOW_SECONDS=1500 \
 
 The runner uses the model's worker limit, 24 steps per agent and a wall limit of 540 seconds unless overridden. Run one trial at a time. Keep other traffic off the server when comparing rates.
 
+## Measure aggregate throughput
+
+Use `scripts/swarm-rate --record samples.json -- COMMAND` around a local run. Only this trial should use the server during sampling. Pass the resulting JSON back to `scripts/swarm-rate samples.json` to score it offline. The default target is 400 output tokens/s.
+
+- `whole` includes launch, prefill and drain. `best_60s` uses a full minute or longer. `rolling_minutes` samples minute windows on a ten-second grid and counts those meeting the target. `busy_minutes` includes only windows averaging at least 24 active requests.
+- `by_active_requests` groups sample intervals by the active request count at both ends. Intervals with different counts go into `transition`. Read the elapsed seconds alongside each rate. Counters cannot show changes in occupancy between samples.
+- `tps` includes stalls and prompt processing. `decode_only_tps` counts only intervals with output and no prefill. The latter helps estimate how much prefill costs for a given team size.
+
 ## Score results
 
 The `WORKFLOW` JSON line includes launch and finish times, the first effective edit, edits by worker, failed reads, repeated inspections, skipped assignments, unfinished tasks and token usage. Duplicates count calls with the same tool and arguments from a different worker than the first caller. A test run that reaches its wall limit still returns partial measurements. Inspect `timed_out`, `complete`, `active` and `skipped` before drawing conclusions.

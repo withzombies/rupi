@@ -37,6 +37,31 @@ class Rates(unittest.TestCase):
         self.assertEqual(info["windows"], 0)
         self.assertIsNone(info["median_tps"])
 
+    def test_minute_rates_count_fast_small_teams_too(self):
+        rows = [sample(t, 405*t, active=6) for t in range(81)]
+        info = report(rows, 400)
+        self.assertEqual(info["busy_minutes"]["windows"], 0)
+        self.assertEqual(info["rolling_minutes"]["windows"], 3)
+        self.assertEqual(info["rolling_minutes"]["at_target"], 3)
+        self.assertEqual(info["rolling_minutes"]["median_tps"], 405)
+        self.assertEqual(report(rows[:60], 400)["rolling_minutes"]["windows"], 0)
+
+    def test_concurrency_rates_use_elapsed_time_and_separate_transitions(self):
+        rows = [
+            sample(0, 0, active=2), sample(1, 400, active=2),
+            sample(4, 1000, 501, 2), sample(5, 1100, 501, 7),
+            sample(7, 1100, 501, 7), sample(8, 1600, 501, 7),
+        ]
+        rates = report(rows, 400)["by_active_requests"]
+        self.assertEqual(rates["2"]["tps"], 250)
+        self.assertEqual(rates["2"]["decode_only_tps"], 400)
+        self.assertEqual(rates["2"]["prefill"], 501)
+        self.assertEqual(rates["transition"]["seconds"], 1)
+        self.assertEqual(rates["7"]["seconds"], 3)
+        self.assertEqual(rates["7"]["tps"], 166.667)
+        self.assertEqual(rates["7"]["decode_only_tps"], 500)
+        self.assertEqual(sum(d["tokens"] for d in rates.values()), 1600)
+
     def test_short_peak_cannot_pass_a_minute(self):
         rows = [sample(0, 800), sample(10, 5800, 0, 30), sample(12, 6000)]
         info = report(rows, 400)

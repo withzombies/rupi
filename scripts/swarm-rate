@@ -73,7 +73,7 @@ def rolling(rows, seconds):
     return span(rows, *best[1:]) if best else None
 
 
-def busy_minutes(rows, target):
+def minute_rates(rows, target, min_active):
     """60-second observations on a 10-second grid, including initial prefill."""
     rates = []
     end = 0
@@ -88,10 +88,10 @@ def busy_minutes(rows, target):
         if end == len(rows):
             break
         total += 1
-        if span(rows, i, end)["mean_active"] >= 24:
+        if not min_active or span(rows, i, end)["mean_active"] >= min_active:
             rates.append((rows[end][DECODE] - row[DECODE]) / (rows[end]["ts"] - row["ts"]))
     return dict(
-        min_mean_active=24, all_windows=total, windows=len(rates),
+        min_mean_active=min_active, all_windows=total, windows=len(rates),
         median_tps=round(median(rates), 3) if rates else None,
         at_90_percent=sum(r >= target * 0.9 for r in rates),
         at_target=sum(r >= target for r in rates),
@@ -104,6 +104,7 @@ def report(data, target):
     activity = dict.fromkeys(
         ("prefill_only", "decode_only", "mixed", "waiting", "idle"), 0
     )
+    by_active = {}
     reached = largest = 0
     for a, b in zip(rows, rows[1:]):
         duration = b["ts"] - a["ts"]
@@ -122,11 +123,30 @@ def report(data, target):
                 else "idle"
             )
         activity[kind] += duration
+        # Do not credit a burst during ramp-up or drain to either endpoint.
+        key = str(a[ACTIVE]) if a[ACTIVE] == b[ACTIVE] else "transition"
+        group = by_active.setdefault(key, dict(
+            seconds=0, tokens=0, prefill=0, decode_only_seconds=0, decode_only_tokens=0,
+        ))
+        group["seconds"] += duration
+        group["tokens"] += out
+        group["prefill"] += b[PREFILL] - a[PREFILL]
+        if kind == "decode_only":
+            group["decode_only_seconds"] += duration
+            group["decode_only_tokens"] += out
+    for group in by_active.values():
+        for prefix in ("", "decode_only_"):
+            seconds = group[prefix + "seconds"]
+            tokens = group[prefix + "tokens"]
+            group[prefix + "tps"] = round(tokens / seconds, 3) if seconds else None
+            group[prefix + "seconds"] = round(seconds, 6)
     result = dict(
         whole=span(rows, 0, len(rows) - 1),
         best_10s=rolling(rows, 10),
         best_60s=rolling(rows, 60),
-        busy_minutes=busy_minutes(rows, target),
+        busy_minutes=minute_rates(rows, target, 24),
+        rolling_minutes=minute_rates(rows, target, 0),
+        by_active_requests=by_active,
         target_tps=target,
         sample_seconds_at_target=round(reached, 6),
         max_sample_gap_s=round(largest, 6),
