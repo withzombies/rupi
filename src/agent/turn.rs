@@ -123,6 +123,22 @@ struct TurnState<'a> {
 }
 
 impl TurnState<'_> {
+    fn start_assignment(&mut self, agent: &Agent, history: &mut Vec<Message>) {
+        self.stage = Stage::Assign;
+        let mut hint = agent.launch_hint();
+        if self.evidence.has_pages() {
+            hint.push_str(" Some results are excerpts. Give workers file paths and what to check. Only you can use these result_page IDs after launch.");
+        }
+        // A short request can be buried under many pages of inspection.
+        // Repeat it whole or not at all. A trailing constraint can reverse
+        // the meaning, and intervening user input can change the scope.
+        if self.objective.len() <= 512 && !self.turn_input.any_steer(history, |_| true) {
+            hint.push_str("\n\nUser request\n");
+            hint.push_str(self.objective);
+        }
+        history.push(Message::User(hint));
+    }
+
     fn advance(
         &mut self,
         agent: &Agent,
@@ -318,12 +334,11 @@ impl TurnState<'_> {
                 return Ok(None);
             }
             Ok(recovery::Decision::Delegate) => {
-                self.stage = Stage::Assign;
                 agent.observer.event(
                     who,
                     Event::Next("Inspection hit the output limit. Moving to worker assignment."),
                 );
-                history.push(Message::User(agent.launch_hint()));
+                self.start_assignment(agent, history);
                 return Ok(None);
             }
         };
@@ -357,13 +372,11 @@ impl TurnState<'_> {
             );
         }
         if self.stage.launching() && reply.calls.is_empty() {
-            let next = if self.stage == Stage::Inspect {
-                self.stage = Stage::Assign;
-                agent.launch_hint()
+            if self.stage == Stage::Inspect {
+                self.start_assignment(agent, history);
             } else {
-                agent.launch_retry_hint()
-            };
-            history.push(Message::User(next));
+                history.push(Message::User(agent.launch_retry_hint()));
+            }
             return Ok(None);
         }
         Ok(Some(reply))
@@ -642,12 +655,7 @@ impl TurnState<'_> {
             self.persistence.after_step(agent, run, history).await;
         }
         if self.stage == Stage::Inspect {
-            self.stage = Stage::Assign;
-            let mut hint = agent.launch_hint();
-            if self.evidence.has_pages() {
-                hint.push_str(" Some results are excerpts. Give workers file paths and what to check. Only you can use these result_page IDs after launch.");
-            }
-            history.push(Message::User(hint));
+            self.start_assignment(agent, history);
         }
         if run.lead() && run.mode.is_swarm() && run.board.pool.active() {
             if reply

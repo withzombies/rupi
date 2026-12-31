@@ -156,6 +156,7 @@ async fn stale_reads_get_individual_errors_and_one_brief_launch_correction() -> 
 
 struct ExistingProject {
     truncate_first: bool,
+    request: String,
 }
 #[async_trait::async_trait]
 impl Model for ExistingProject {
@@ -194,8 +195,23 @@ impl Model for ExistingProject {
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
             assert!(r.system.contains("existing"));
-            assert!(matches!(r.messages.last(), Some(Message::User(s))
-                if s.contains("tools changed") && s.contains("subagent tool is available now")));
+            let Some(Message::User(launch)) = r.messages.last() else {
+                panic!("missing assignment instruction");
+            };
+            assert!(
+                launch.contains("tools changed")
+                    && launch.contains("subagent tool is available now")
+            );
+            // Preserve intent after a large inspection without elevating it
+            // to system text, recopying project data or dropping a constraint.
+            assert!(history.contains("Project convention"));
+            assert!(!launch.contains("Project convention") && !launch.contains("fn existing()"));
+            assert!(!r.system.contains(&self.request));
+            if self.request.len() < 512 {
+                assert!(launch.contains(&self.request), "{launch}");
+            } else {
+                assert!(!launch.contains("Long request"));
+            }
             return Ok(call(
                 "subagent",
                 json!({"tasks":[{"name":"api","task":"implement"},{"name":"tests","task":"test"}]}),
@@ -250,6 +266,7 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
     let d = tempfile::tempdir().unwrap();
     for (path, body) in [
         ("src/api.rs", "fn existing() {}"),
+        ("AGENTS.md", "Project convention"),
         ("target/nested.rs", "ignored"),
         ("Cargo.toml", "[package]"),
         (".secret", "private"),
@@ -260,10 +277,20 @@ async fn an_existing_project_gets_one_inspection_batch_before_delegation() {
     }
     let mut a = agent(&d);
     a.access = Access::All;
-    for truncate_first in [false, true] {
-        a.model = Arc::new(ExistingProject { truncate_first });
+    for (truncate_first, request) in [
+        (false, "Get the API working and tested.".to_owned()),
+        (true, "Review the API. Findings only, no edits.".to_owned()),
+        (
+            false,
+            format!("Long request {}. No edits.", "detail ".repeat(500)),
+        ),
+    ] {
+        a.model = Arc::new(ExistingProject {
+            truncate_first,
+            request: request.clone(),
+        });
         assert_eq!(
-            a.run(&mut Session::default(), "team", Mode::Swarm)
+            a.run(&mut Session::default(), &request, Mode::Swarm)
                 .await
                 .unwrap(),
             "done"
