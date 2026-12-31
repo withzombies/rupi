@@ -125,9 +125,13 @@ class Replay(unittest.TestCase):
 
     def record(self, seq, reply, agent="lead", state="completed", omitted=0, truncated=0):
         def fragment(data):
-            return self.db.execute(
-                "INSERT INTO fragments(data) VALUES(?)", (json.dumps(data),)
-            ).lastrowid
+            stored = json.dumps(data)
+            existing = self.db.execute(
+                "SELECT id FROM fragments WHERE data=?", (stored,)
+            ).fetchone()
+            if existing:
+                return existing[0]
+            return self.db.execute("INSERT INTO fragments(data) VALUES(?)", (stored,)).lastrowid
 
         body = dict(
             self.body,
@@ -183,6 +187,107 @@ class Replay(unittest.TestCase):
         self.assertEqual(row["calls"], ["finish_persistent"])
         self.assertEqual(row["finish"], "blocked")
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (123, 45))
+
+    def add_times(self, starts):
+        self.db.execute("ALTER TABLE events ADD COLUMN seq INTEGER DEFAULT 1")
+        self.db.execute("ALTER TABLE requests ADD COLUMN started_ns")
+        self.db.execute("ALTER TABLE requests ADD COLUMN elapsed_us")
+        self.db.executemany(
+            "UPDATE requests SET started_ns=?,elapsed_us=? WHERE seq=?",
+            [(t * 1000000000, 2000000, i) for i, t in enumerate(starts, 1)],
+        )
+        self.db.commit()
+
+    def test_profile_identifies_changed_schema_and_measures_overlapping_attempts(self):
+        read = response(call("read", {"path": "private"}))
+        self.body["tools"][2]["function"]["parameters"] = {"properties": {"tasks": {"maxItems": 6}}}
+        self.record(1, read)
+        self.record(2, read, agent="audit")
+        self.body["messages"].append({"role": "assistant", "content": "private"})
+        self.body["tools"][2]["function"]["parameters"]["properties"]["tasks"]["maxItems"] = 5
+        self.record(3, response(text="done"))
+        self.body["messages"][0]["content"] = "private change"
+        self.record(4, response(text="other"), state="retry")
+        self.add_times([1, 2, 7, 9])
+        self.db.execute(
+            "CREATE TABLE request_metrics(session_id,seq,queue_us,first_output_us,cached_tokens)"
+        )
+        self.db.executemany(
+            "INSERT INTO request_metrics VALUES(?,?,?,?,?)",
+            [(SESSION, 1, 5, 4500, 80), (SESSION, 3, 1, 99000, 0)],
+        )
+        self.db.executemany(
+            "INSERT INTO inferences VALUES(?,?,?,?)",
+            [(SESSION, 1, 100, 10), (SESSION, 2, 500, 20), (SESSION, 3, 300, 40)],
+        )
+        self.db.execute(
+            "INSERT INTO events(session_id,turn,kind,data) VALUES(?,2,'operation',?)",
+            (
+                SESSION,
+                json.dumps(
+                    {
+                        "status": "completed",
+                        "effect": "file_changed",
+                        "agent": "audit",
+                        "at_ns": 3500000000,
+                    }
+                ),
+            ),
+        )
+        self.db.commit()
+        a, b, c, d, end = self.invoke("--profile")
+        self.assertEqual(a["metrics"]["first_output_us"], 4500)
+        self.assertEqual(a["metrics"]["output_tokens_per_second"], 5)
+        self.assertIsNone(b["prefix"])
+        self.assertIsNone(b["metrics"]["cached_tokens"])
+        self.assertEqual(c["prefix"]["previous_seq"], 1)
+        self.assertEqual(c["prefix"]["shared_messages"], 4)
+        self.assertEqual(
+            c["prefix"]["changes"], ["tools[2].function.parameters.properties.tasks.maxItems"]
+        )
+        self.assertEqual(d["prefix"]["changes"], ["messages[0].content"])
+        profile = end["profile"]
+        self.assertEqual(profile["peak_requests"], 2)
+        self.assertEqual(profile["wall_us"], 10000000)
+        self.assertEqual(profile["active_us"], 7000000)
+        self.assertEqual(profile["output_tokens_per_second"], 7)
+        self.assertEqual(profile["active_output_tokens_per_second"], 10)
+        self.assertEqual(profile["cached_fraction"], 0.2)
+        self.assertEqual(profile["cache_samples"], 2)
+        self.assertEqual(profile["queue_us"]["total"], 6)
+        self.assertEqual(profile["first_output_us"]["p95"], 99000)
+        self.assertEqual(profile["states"], {"completed": 3, "retry": 1})
+        self.assertEqual(profile["first_change_us"], 2500000)
+        self.assertEqual(profile["repeated_cross_agent_inspections"], 1)
+        self.assertIsNone(
+            self.invoke("--profile", "--agent", "lead")[-1]["profile"]["first_change_us"]
+        )
+
+    def test_profile_reads_cache_usage_from_historical_streams_and_leaves_timing_unknown(self):
+        self.record(
+            1,
+            stream(
+                {"choices": [{"delta": {"content": "ok"}}]},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 80,
+                        "completion_tokens": 4,
+                        "prompt_tokens_details": {"cached_tokens": 64},
+                    },
+                },
+            ),
+        )
+        self.body["messages"].append({"role": "user", "content": "private"})
+        self.record(2, response(text="done"))
+        self.add_times([1, 3])
+        a, b, end = self.invoke("--profile")
+        self.assertEqual(a["metrics"]["cached_tokens"], 64)
+        self.assertIsNone(a["metrics"]["first_output_us"])
+        self.assertEqual(b["prefix"]["changes"], [])
+        self.assertEqual(end["profile"]["cached_fraction"], 0.8)
+        self.assertIsNone(end["profile"]["first_output_us"]["p50"])
+        self.assertEqual(end["profile"]["output_samples"], 1)
 
     def closed_wal(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")

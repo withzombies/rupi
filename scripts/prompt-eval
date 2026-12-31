@@ -23,7 +23,7 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def decode(raw, stream):
+def decode(raw, stream, metrics=None):
     """Reassemble the first choice. Tool names and arguments can span SSE events."""
     if stream:
         events = (line[5:].strip() for line in raw.splitlines() if line.startswith(b"data:"))
@@ -42,6 +42,16 @@ def decode(raw, stream):
         chunk = json.loads(event)
         if chunk.get("error"):
             raise ValueError("provider error")
+        if metrics is not None and chunk.get("usage"):
+            usage = chunk["usage"]
+            details = usage.get("prompt_tokens_details") or {}
+            for key, count in (
+                ("input_tokens", usage.get("prompt_tokens")),
+                ("output_tokens", usage.get("completion_tokens")),
+                ("cached_tokens", details.get("cached_tokens")),
+            ):
+                if metrics.get(key) is None and isinstance(count, int) and count >= 0:
+                    metrics[key] = count
         for choice in chunk.get("choices", []):
             if choice.get("index", 0) != 0:
                 continue
@@ -74,7 +84,7 @@ def decode(raw, stream):
     return reply, finish
 
 
-def recorded(row):
+def recorded(row, metrics=None):
     if row["state"] != "completed":
         return {}, row["state"]
     if row["truncated"]:
@@ -86,7 +96,7 @@ def recorded(row):
         raw = inflater.decompress(row["response_zlib"] or b"", MAX_RESPONSE + 1)
         if not inflater.eof or len(raw) > MAX_RESPONSE:
             raise ValueError("invalid recording")
-        return decode(raw, row["stream"])
+        return decode(raw, row["stream"], metrics)
     except (zlib.error, ValueError, KeyError, TypeError, AttributeError):
         return {}, "unreadable"
 
@@ -184,6 +194,16 @@ def requests(db, args):
     if version == 3:
         usage = "i.input_tokens, i.output_tokens"
         join = "LEFT JOIN inferences i ON i.session_id=r.session_id AND i.request_seq=r.seq"
+    if args.profile:
+        from prompt_profile import rate
+
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_metrics'"
+        ).fetchone():
+            usage += ", m.queue_us, m.first_output_us, m.cached_tokens"
+            join += " LEFT JOIN request_metrics m ON m.session_id=r.session_id AND m.seq=r.seq"
+        else:
+            usage += ", NULL AS queue_us, NULL AS first_output_us, NULL AS cached_tokens"
     rows = db.execute(
         f"""
         SELECT r.*, {usage} FROM requests r {join}
@@ -194,8 +214,26 @@ def requests(db, args):
     )
     found = False
     for row in rows:
-        reply, reason = recorded(row)
+        metrics = None
+        if args.profile:
+            metrics = {
+                key: row[key]
+                for key in (
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_tokens",
+                    "queue_us",
+                    "first_output_us",
+                    "elapsed_us",
+                )
+            }
+        reply, reason = recorded(row, metrics)
         summary = describe(reply, reason, args.details)
+        if metrics is not None:
+            metrics["output_tokens_per_second"] = rate(
+                metrics["output_tokens"], metrics["elapsed_us"]
+            )
+            summary.update(state=row["state"], metrics=metrics)
         if args.tool and args.tool not in summary["calls"]:
             continue
         found = True
@@ -216,20 +254,21 @@ def requests(db, args):
         raise ValueError("No matching recorded requests in this session")
 
 
+def fragment(db, key):
+    record = db.execute("SELECT data FROM fragments WHERE id=?", (key,)).fetchone()
+    if not record:
+        raise ValueError("Missing recorded fragment")
+    return json.loads(record[0])
+
+
 def expand(db, row):
     if row["images_omitted"] or row["path"] != "chat/completions":
         raise ValueError("Need a Chat Completions request with no omitted images")
     body = json.loads(row["body"])
 
-    def fragment(key):
-        record = db.execute("SELECT data FROM fragments WHERE id=?", (key,)).fetchone()
-        if not record:
-            raise ValueError("Missing recorded fragment")
-        return json.loads(record[0])
-
-    body["messages"] = [fragment(key) for key in body["messages"]]
+    body["messages"] = [fragment(db, key) for key in body["messages"]]
     if "tools" in body:
-        body["tools"] = fragment(body["tools"])
+        body["tools"] = fragment(db, body["tools"])
     return body
 
 
@@ -470,6 +509,9 @@ def main():
     p.add_argument(
         "--session", default="latest", help="Session ID in this workspace (default latest)"
     )
+    p.add_argument(
+        "--profile", action="store_true", help="Profile a whole session or agent offline"
+    )
     p.add_argument("--agent", help="Only this lead or worker name")
     p.add_argument("--tool", help="Only replies calling this tool")
     p.add_argument(
@@ -512,6 +554,8 @@ def main():
     if args.seeds and any(n < 0 or n >= 2**64 for n in args.seeds):
         p.error("Use nonnegative 64-bit seeds")
     comparing = args.live or args.follow_up or args.system or args.current_turn
+    if args.profile and (comparing or args.tool or args.request is not None):
+        p.error("--profile accepts a whole session or --agent only")
     if (comparing or args.request is not None) and not (0 < (args.request or 0) < 2**63):
         p.error("Select one --request for comparison")
     path = args.session_dir.resolve() / "sessions.sqlite3"
@@ -519,6 +563,14 @@ def main():
         p.error("No regular sessions.sqlite3 here. Legacy JSONL logs lack request capture.")
     try:
         with recording(path) as db:
+            if args.profile:
+                from prompt_profile import profile
+
+                for item in profile(
+                    db, requests(db, args), args.agent, lambda key: fragment(db, key)
+                ):
+                    print(encode(item))
+                return
             for row, reply, summary in requests(db, args):
                 print(encode(summary), flush=True)
                 if comparing:
