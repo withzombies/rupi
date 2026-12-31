@@ -85,6 +85,7 @@ To test shared context, compare the same plan with and without a launch-time cop
 
 For a matched pair, leave the assignments and project snapshot unchanged. Set one of these optional top-level fields on a copy of the plan.
 
+- `"workers": 8` limits the number of concurrent workers without dropping tasks. The trial caps this value at the discovered worker limit and records the effective count.
 - `"prefill_ms": 0` releases the first shared batch immediately. A positive value bounds how long peers wait for the first worker to start streaming before they send their requests. Omit this field to use the provider default.
 - `"prefer_direct": true` asks the automatic model profile for a direct response on worker calls. Model adapters may ignore this hint. Explicit reasoning settings take priority.
 

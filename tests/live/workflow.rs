@@ -34,6 +34,8 @@ impl Handoff {
 #[derive(Clone, Deserialize)]
 struct Plan {
     #[serde(default)]
+    workers: Option<usize>,
+    #[serde(default)]
     prefill_ms: Option<u64>,
     #[serde(default)]
     prefer_direct: bool,
@@ -275,12 +277,13 @@ impl Counts {
 
 impl Dispatch {
     fn install(a: &mut Agent, plan: Plan, graph: bool) -> Result<Arc<Self>> {
+        let limit = plan.workers.unwrap_or(a.workers).min(a.workers);
         let driver = Arc::new(Self {
             workers: a.model.clone(),
             prefill_ms: plan.prefill_ms,
             prefer_direct: plan.prefer_direct,
             state: Mutex::new(State {
-                queue: Queue::new(plan, a.workers, graph)?,
+                queue: Queue::new(plan, limit, graph)?,
                 failed: BTreeSet::new(),
                 reports: BTreeMap::new(),
                 counts: Counts::default(),
@@ -290,6 +293,7 @@ impl Dispatch {
             start: Instant::now(),
             root: a.workspace.root().to_owned(),
         });
+        a.workers = limit;
         a.model = driver.clone();
         a.observer = driver.clone();
         Ok(driver)
@@ -489,7 +493,7 @@ async fn superalloy_workflow_trial() -> Result<()> {
     eprintln!(
         "WORKFLOW {}",
         json!({
-            "mode":mode,"prefer_direct":dispatch.prefer_direct,"prefill_ms":dispatch.prefill_ms,"elapsed":dispatch.start.elapsed().as_secs_f64(),
+            "mode":mode,"workers":agent.workers,"prefer_direct":dispatch.prefer_direct,"prefill_ms":dispatch.prefill_ms,"elapsed":dispatch.start.elapsed().as_secs_f64(),
             "timed_out":result.is_err(),"counts":s.counts,
             "complete":s.queue.completed,"skipped":s.queue.skipped,"active":s.queue.active
         })
@@ -866,6 +870,29 @@ async fn workflow_starts_dependents_after_success_during_other_work() -> Result<
         assert_eq!(s.queue.completed.len(), 4);
         assert!(s.queue.completed.values().all(|ok| *ok));
     }
+    Ok(())
+}
+
+#[test]
+fn workflow_trial_compares_widths_without_changing_the_plan_or_exceeding_capacity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (requested, expected) in [(None, 3), (Some(2), 2), (Some(10), 3)] {
+        let mut a = Agent::new(Arc::new(Never), Workspace::new(dir.path())?);
+        a.workers = 3;
+        let plan = serde_json::from_value(json!({"workers":requested,"tasks":[
+            {"name":"a","task":"work"},{"name":"b","task":"work"},
+            {"name":"c","task":"work"},{"name":"d","task":"work"}
+        ]}))?;
+        let d = Dispatch::install(&mut a, plan, false)?;
+        let mut s = d.state.lock().unwrap();
+        assert_eq!(s.queue.plan.tasks.len(), 4);
+        assert_eq!(s.queue.take_ready().len(), expected);
+        assert_eq!(a.workers, expected);
+    }
+    let mut a = Agent::new(Arc::new(Never), Workspace::new(dir.path())?);
+    let invalid =
+        serde_json::from_value(json!({"workers":0,"tasks":[{"name":"a","task":"check"}]}))?;
+    assert!(Dispatch::install(&mut a, invalid, false).is_err());
     Ok(())
 }
 
