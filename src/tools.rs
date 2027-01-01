@@ -59,6 +59,7 @@ pub(crate) fn definitions_for(writable: bool, (default, max): (u64, u64)) -> Vec
         tools.push(Tool::new(
             "bash",
             &format!("Run commands in the workspace. Keep source and tests in the project, including reproductions. {timer} Bound fuzzers and probes explicitly. \
+                A bare wait also waits for servers started with &, so wait for specific PIDs. \
                 For checks, wait for dependencies to be ready. Assert the expected HTTP status and body. Exit nonzero on any mismatch. \
                 Use set -o pipefail for checks. A trailing echo masks failures, so save and exit with the failing status. \
                 Verify counts of tests discovered and how many actually ran. Report only configurations and dependency paths exercised. Check the full log for warnings before claiming a clean build. \

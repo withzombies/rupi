@@ -9,6 +9,10 @@ mod limit;
 mod next;
 
 const MAX_SLEEP_MS: u64 = 12 * 60 * 60 * 1_000;
+/// Longest rest outside a persistent lead, which may monitor for hours.
+pub(super) const MAX_WAIT_MS: u64 = 60 * 60 * 1_000;
+/// Check in on a slow command this often when there is nothing else to do.
+const AWAIT_SHELL: Duration = Duration::from_secs(600);
 // Allow a short integration cycle (test, reproduce, fix, verify) before
 // asking for assignments again, even if the lead never sends a report.
 const SOLO_STEPS: u8 = 4;
@@ -55,17 +59,21 @@ pub(super) fn tools(stage: Stage) -> [Tool; 3] {
             json!({}),
             &[],
         ),
-        Tool::new(
-            "sleep",
-            "Rest until the next check without polling. New input, worker reports and background results wake you early. Do independent work first.",
-            json!({
-                "duration_ms":{"type":"integer","minimum":1,"maximum":MAX_SLEEP_MS},
-                "next":{"type":"string","description":"Briefly say what you will check after waking."}
-            }),
-            &["duration_ms"],
-        ),
+        sleep_tool(MAX_SLEEP_MS),
         finish,
     ]
+}
+
+pub(super) fn sleep_tool(max: u64) -> Tool {
+    Tool::new(
+        "sleep",
+        "Rest until the next check without polling. New input, worker reports and background results wake you early. Do independent work first.",
+        json!({
+            "duration_ms":{"type":"integer","minimum":1,"maximum":max},
+            "next":{"type":"string","description":"Briefly say what you will check after waking."}
+        }),
+        &["duration_ms"],
+    )
 }
 
 pub(super) fn solo(args: &Value, count: usize) -> Result<String> {
@@ -99,7 +107,33 @@ impl Agent {
     /// A question's deadline belongs to the interface displaying it. There
     /// may be earlier questions or permissions in front of this one.
     pub(super) async fn wait_for_input(&self, run: &Run<'_>) -> &'static str {
+        tokio::select! {
+            biased;
+            reason = self.news(run) => reason,
+            _ = run.board.queued(), if run.lead() => "queued input, wrap up now",
+        }
+    }
+
+    /// Anything the next step would deliver to this agent.
+    async fn news(&self, run: &Run<'_>) -> &'static str {
         let board = run.board;
+        if !run.lead() {
+            let finishing = board.finishing();
+            loop {
+                let wake = board.wake.notified();
+                if run.mode.is_swarm() && !board.read(run.who, run.cursor).1.is_empty() {
+                    return "new posts";
+                }
+                if board.finishing() && !finishing {
+                    return "the lead is waiting for your report";
+                }
+                tokio::select! {
+                    biased;
+                    _ = board.jobs.completion(run.who) => return "background job completed",
+                    _ = wake => (),
+                }
+            }
+        }
         let wake = board.wake.notified();
         if board.pool.has_reports()
             || (run.mode.is_swarm() && !board.read(run.who, run.cursor).1.is_empty())
@@ -109,17 +143,41 @@ impl Agent {
         tokio::select! {
             biased;
             _ = board.steering() => "new user input",
-            _ = board.queued() => "queued input, wrap up now",
             _ = board.decision.wait() => "question answered",
-            _ = board.jobs.completion() => "background job completed",
+            _ = board.jobs.completion(run.who) => "background job completed",
             _ = wake => "team update",
         }
     }
 
+    /// An agent that stops talking while its slow command runs is waiting for
+    /// it. Hold the turn open without inference, and check in now and then in
+    /// case the command is stuck. Returns false if nothing is outstanding.
+    pub(super) async fn await_shell(&self, run: &Run<'_>, history: &mut Vec<Message>) -> bool {
+        if run.board.jobs.awaited(run.who).is_none() {
+            return false;
+        }
+        self.observer.phase(run.who, RunPhase::Resting(AWAIT_SHELL));
+        let news = tokio::time::timeout(AWAIT_SHELL, self.news(run)).await;
+        if news.is_err()
+            && let Some((id, elapsed)) = run.board.jobs.awaited(run.who)
+        {
+            history.push(Message::User(format!(
+                "[rupi] Background shell {id} is still running after {} minutes. Check its output with shell_status. Stop it if it is stuck. Otherwise call sleep to keep waiting.",
+                elapsed.as_secs() / 60
+            )));
+        }
+        true
+    }
+
     pub(super) async fn rest(&self, run: &Run<'_>, millis: u64) -> Result<String> {
+        let max = if run.lead() && run.mode.is_persistent() {
+            MAX_SLEEP_MS
+        } else {
+            MAX_WAIT_MS
+        };
         ensure!(
-            (1..=MAX_SLEEP_MS).contains(&millis),
-            "duration_ms must be between 1 and {MAX_SLEEP_MS}"
+            (1..=max).contains(&millis),
+            "duration_ms must be between 1 and {max}"
         );
         let start = Instant::now();
         let wait = Duration::from_millis(millis);
@@ -385,6 +443,35 @@ impl Work {
         );
         let _ = agent.rest(run, delay_ms).await;
     }
+
+    /// Wait for the server without changing the conversation. New input
+    /// retries at once. These steps count as idle.
+    pub(super) async fn outage(
+        &mut self,
+        agent: &Agent,
+        run: &Run<'_>,
+        error: &anyhow::Error,
+        delay_ms: u64,
+    ) {
+        self.stalls = self.stalls.saturating_add(1);
+        if run.lead()
+            && agent
+                .max_idle_steps
+                .is_some_and(|n| self.idle.saturating_add(self.stalls) >= n)
+        {
+            return;
+        }
+        agent.observer.event(
+            run.who,
+            Event::Next(&format!(
+                "Model server unavailable. Retrying in {}s. {}",
+                delay_ms / 1000,
+                context::excerpt(&error.to_string(), 320)
+            )),
+        );
+        let _ = agent.rest(run, delay_ms).await;
+    }
+
     pub(super) async fn after_step(
         &mut self,
         agent: &Agent,

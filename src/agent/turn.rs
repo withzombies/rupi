@@ -286,7 +286,7 @@ impl TurnState<'_> {
             if remaining == 1 && !run.mode.is_swarm() && run.board.pool.active() {
                 run.board.join_workers(&*agent.observer).await;
             }
-            run.board.append_shell_results(history);
+            run.board.append_shell_results(history, who);
             run.board
                 .append_messages(
                     history,
@@ -302,6 +302,8 @@ impl TurnState<'_> {
                 history.push(Message::User(format!("[Worker reports]\n{reports}")));
                 agent.observer.phase(who, RunPhase::WorkerReports(count));
             }
+        } else {
+            run.board.append_shell_results(history, who);
         }
         let step = agent.step(run, &self.files, self.stage, remaining, &mut self.recovery);
         // Keep fresh instructions and answers last. A swarm-wide
@@ -362,6 +364,17 @@ impl TurnState<'_> {
             }
             hint
         };
+        // A local server can take minutes to restart. Unattended work should
+        // still be there afterwards, with its conversation intact.
+        if let Err(error) = &result
+            && run.mode.is_persistent()
+            && !run.board.has_queued_turn()
+            && run.board.remaining_requests(agent) > 0
+            && let Some(delay_ms) = self.recovery.outage(error, self.stage, remaining)
+        {
+            self.persistence.outage(agent, run, error, delay_ms).await;
+            return Ok(None);
+        }
         let decision = self.recovery.accept(result, self.stage, remaining);
         if let Err(error) = &decision
             && run.lead()
@@ -494,6 +507,13 @@ impl TurnState<'_> {
             if !run.board.has_queued_turn() {
                 return Ok(None);
             }
+        }
+        // A persistent lead has other work to choose from instead.
+        if remaining > 1
+            && !(run.lead() && run.mode.is_persistent())
+            && agent.await_shell(run, history).await
+        {
+            return Ok(None);
         }
         if run.lead() && !run.mode.is_swarm() && run.board.pool.pending() {
             run.board
@@ -704,8 +724,15 @@ impl TurnState<'_> {
             if run.mode.is_persistent() && run.lead() {
                 self.persistence.record(call, &result);
             }
+            if result.name == "bash"
+                && !result.error
+                && !call.is_background_shell()
+                && !result.moved_to_background()
+            {
+                run.board.jobs.resolve_failures(call);
+            }
             if run.mode == Mode::Goal {
-                run.board.checks.record(who, call, &result, &run.board.jobs);
+                run.board.checks.record(who, call, &result);
             }
             if step.allows("edit") {
                 self.progress_check.record(call, &result);

@@ -147,19 +147,21 @@ impl Workspace {
     }
 }
 
+const BY_AGENT: &str = "stopped by agent";
+
 /// Cancellation is terminal. An untimed command still accepts live changes.
 #[derive(Clone, Copy)]
 enum Timer {
     Unlimited,
     Until(Instant),
-    Cancelled,
+    Cancelled(&'static str),
 }
 
 impl Timer {
     async fn stopped(self) -> &'static str {
         match self {
             Self::Unlimited => std::future::pending().await,
-            Self::Cancelled => "stopped by user",
+            Self::Cancelled(reason) => reason,
             Self::Until(until) => {
                 tokio::time::sleep_until(until).await;
                 "timed out"
@@ -245,7 +247,7 @@ impl ShellControl {
         ensure!(self.active(), "Command already stopped");
         self.background
             .as_ref()
-            .context("Only the lead's foreground shell can move to the background")?
+            .context("This command cannot move to the background")?
             .notify_one();
         Ok(())
     }
@@ -261,7 +263,7 @@ impl ShellControl {
         self.output.lock().unwrap().capture = log;
     }
     pub fn active(&self) -> bool {
-        !self.deadline.is_closed() && !matches!(*self.deadline.borrow(), Timer::Cancelled)
+        !self.deadline.is_closed() && !matches!(*self.deadline.borrow(), Timer::Cancelled(_))
     }
     /// Resolve when the command is no longer being supervised, including if
     /// the enclosing turn was dropped. Useful for progress reporters.
@@ -279,7 +281,7 @@ impl ShellControl {
         match *self.deadline.borrow() {
             Timer::Unlimited => None,
             Timer::Until(until) => Some(until.saturating_duration_since(Instant::now())),
-            Timer::Cancelled => Some(Duration::ZERO),
+            Timer::Cancelled(_) => Some(Duration::ZERO),
         }
     }
     /// Sort upcoming deadlines first. Untimed commands return Duration::MAX.
@@ -320,15 +322,21 @@ impl ShellControl {
     }
     /// Stop this command only. The agent receives the partial output.
     pub fn cancel(&self) -> bool {
-        self.change(Timer::Cancelled)
+        self.change(Timer::Cancelled("stopped by user"))
+    }
+    pub(super) fn cancel_from_agent(&self) -> bool {
+        self.change(Timer::Cancelled(BY_AGENT))
+    }
+    pub(super) fn stopped_by_agent(&self) -> bool {
+        matches!(*self.deadline.borrow(), Timer::Cancelled(BY_AGENT))
     }
     pub(super) fn cancelled(&self) -> bool {
-        matches!(*self.deadline.borrow(), Timer::Cancelled)
+        matches!(*self.deadline.borrow(), Timer::Cancelled(_))
     }
     fn change(&self, next: Timer) -> bool {
         !self.deadline.is_closed()
             && self.deadline.send_if_modified(|current| {
-                if matches!(current, Timer::Cancelled) {
+                if matches!(current, Timer::Cancelled(_)) {
                     return false;
                 }
                 *current = next;
@@ -406,7 +414,7 @@ impl Supervision {
             mut changes,
         } = self;
         match *changes.borrow() {
-            Timer::Cancelled => bail!("stopped by user before launch"),
+            Timer::Cancelled(reason) => bail!("{reason} before launch"),
             Timer::Until(until) if until <= Instant::now() => bail!("timed out before launch"),
             _ => (),
         }

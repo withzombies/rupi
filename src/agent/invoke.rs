@@ -133,12 +133,18 @@ impl Agent {
             "shell_status" => {
                 let id = optional_field(a, "id")?.unwrap_or("");
                 let seconds = count(a, "wait", 0)?;
+                let stop = flag(a, "stop")?;
                 if id.is_empty() {
+                    ensure!(!stop, "stop needs the id of one job");
                     return run.board.jobs.status("");
                 }
+                if stop {
+                    run.board.jobs.stop_from_agent(id, run.who)?;
+                    return run.board.jobs.wait(id, 5, run.who).await;
+                }
                 tokio::select! {
-                    result=run.board.jobs.wait(id,seconds)=>result,
-                    _=run.board.steering()=>run.board.jobs.wait(id, 0).await,
+                    result=run.board.jobs.wait(id,seconds,run.who)=>result,
+                    _=run.board.steering(), if run.lead()=>run.board.jobs.wait(id, 0, run.who).await,
                 }
             }
             "board" => Ok(run.check_board(count(a, "wait", 0)?, &*self.observer).await),
@@ -153,9 +159,6 @@ impl Agent {
         files: &mut Workspace,
     ) -> Result<String> {
         let (name, a) = (call.name.as_str(), &call.args);
-        if name == "bash" && flag(a, "background")? {
-            ensure!(run.lead(), "Only the lead can start a background shell");
-        }
         if name == "bash" {
             files.prepare_shell_scratch()?;
         }
@@ -186,21 +189,31 @@ impl Agent {
         let claim = run.claim(files, call)?;
         let mut launched = false;
         let mut log = None;
-        let result = if run.lead() && name == "bash" {
+        let result = if name == "bash" {
             let (command, seconds) = files.bash_request(a, preview.as_ref())?;
             let observer = self.observer.clone();
+            let who = run.who.to_owned();
             match run
                 .board
                 .jobs
-                .foreground(files.clone(), command.into(), seconds, move |c| {
-                    observer.event("lead", Event::Shell(c))
-                })
+                .foreground(
+                    files.clone(),
+                    command.into(),
+                    seconds,
+                    move |c| observer.event(&who, Event::Shell(c)),
+                    run.who,
+                    FOREGROUND_SHELL,
+                )
                 .await?
             {
-                tools::Foreground::Moved(id) => {
-                    return Ok(format!(
+                tools::Foreground::Moved(id, overdue) => {
+                    let mut text = format!(
                         "Moved to background shell {id}. Still running. Use shell_status to verify its exit."
-                    ));
+                    );
+                    if overdue {
+                        text.push_str(" It ran for 1 minute. Its result will arrive automatically. Do independent work, or call sleep to wait. If its output shows it is stuck, set stop to true and fix the cause before running it again.");
+                    }
+                    return Ok(text);
                 }
                 tools::Foreground::Finished {
                     result,
@@ -215,13 +228,7 @@ impl Agent {
         } else if name == "write" && !run.lead() && self.current_access() == Access::Write {
             files.write_with_readback(a, preview).await
         } else {
-            files
-                .execute_checked(name, a, preview, |control| {
-                    launched = true;
-                    log = run.board.jobs.capture(&control);
-                    self.observer.event(run.who, Event::Shell(control))
-                })
-                .await
+            files.execute_checked(name, a, preview, |_| ()).await
         };
         if let Some(progress) = &mut run.progress
             && let Err(error) = &result
@@ -335,6 +342,10 @@ impl Agent {
         }
     }
 }
+
+/// Every agent gets its turn back from a slow command after this long. The
+/// command keeps running with the same deadline.
+const FOREGROUND_SHELL: Duration = Duration::from_secs(60);
 
 // Only the lead with no live workers can skip claim and affinity handling.
 // Never look past another tool, an unresolvable path or a repeated target.

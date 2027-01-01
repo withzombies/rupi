@@ -171,6 +171,15 @@ impl Run<'_> {
         if access == Access::Write {
             ts.retain(|t| t.name != "bash");
         }
+        let has_bash = ts.iter().any(|t| t.name == "bash");
+        if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
+            bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify you when done. Other commands move to the background after 1 minute. Do not use a trailing &."});
+            ts.push(shell_status());
+            // A persistent lead has its own version for long monitoring.
+            if !(self.lead() && self.mode.is_persistent()) {
+                ts.push(persistent::sleep_tool(persistent::MAX_WAIT_MS));
+            }
+        }
         let string = json!({"type":"string"});
         if self.lead() {
             if self.mode.is_persistent() {
@@ -180,12 +189,8 @@ impl Run<'_> {
                         .filter(|tool| tool.name != "sleep" || !self.board.has_queued_turn()),
                 );
             }
-            if let Some(bash) = ts.iter_mut().find(|t| t.name == "bash") {
-                bash.schema["properties"]["background"] = json!({"type":"boolean","description":"Return a job ID immediately and notify the lead when done. Do not use a trailing &."});
-            }
-            if ts.iter().any(|t| t.name == "bash") || !self.board.jobs.is_empty() {
-                ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
-                    json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
+            if !has_bash && !self.board.jobs.is_empty() {
+                ts.push(shell_status());
             }
             let plan = if self.mode == Mode::Goal || self.mode.is_swarm() {
                 "Each requested outcome needs its own item. Write each as a deliverable and a concrete acceptance check with the expected result. Split large items into independently verifiable changes. Order dependencies, identify parallel work and check for missed requirements. Refine the list from evidence. Keep blocked outcomes pending with the reason. Send the full list with at most one step in progress."
@@ -277,4 +282,13 @@ impl Run<'_> {
         }
         ts
     }
+}
+
+fn shell_status() -> Tool {
+    Tool::new(
+        "shell_status",
+        "List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job. Set stop to end a stuck job you started.",
+        json!({"id":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":120},"stop":{"type":"boolean"}}),
+        &[],
+    )
 }

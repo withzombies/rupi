@@ -53,11 +53,15 @@ pub struct JobSnapshot {
 struct Job {
     id: String,
     owner: String,
+    command: String,
     elapsed: Option<std::time::Duration>,
     control: ShellControl,
     result: Option<Result<String, String>>,
     task: JoinHandle<()>,
     shown: bool,
+    // Moved here by Rupi. Its agent asked for the result, so it still counts
+    // as that agent's check and never outlives the turn.
+    overdue: bool,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -65,6 +69,15 @@ impl Drop for Job {
     }
 }
 impl Job {
+    /// The lead also receives results for commands the user started.
+    fn belongs_to(&self, who: &str) -> bool {
+        self.owner == who || (who == "lead" && self.owner == "you")
+    }
+    /// Ending a server on purpose says nothing about the project. Ending a
+    /// check that got stuck leaves it unverified.
+    fn dismissed(&self) -> bool {
+        !self.overdue && self.control.stopped_by_agent()
+    }
     fn report(&self, full: bool) -> String {
         let status = if let Some(result) = &self.result {
             let result = match result {
@@ -149,7 +162,8 @@ pub(crate) enum Foreground {
         log: Option<String>,
         launched: bool,
     },
-    Moved(String),
+    /// The job ID, and whether it moved because it ran for too long.
+    Moved(String, bool),
 }
 
 impl ShellJobs {
@@ -246,14 +260,17 @@ impl ShellJobs {
         Ok(self.register(&mut table, control, run, actor, None, command.to_owned()))
     }
 
-    /// Move the same pinned future on a user request. Until registration
-    /// dropping this future still tears down the foreground process group.
+    /// Move the same pinned future on a user request or after a fixed time.
+    /// Until registration, dropping this future still tears down the
+    /// foreground process group.
     pub(crate) async fn foreground(
         &self,
         workspace: Workspace,
         command: String,
         seconds: usize,
         started: impl FnOnce(ShellControl) + Send + 'static,
+        actor: &str,
+        limit: std::time::Duration,
     ) -> Result<Foreground> {
         let supervision = shell::Supervision::new(seconds, &command)?;
         let control = supervision.control.clone();
@@ -271,17 +288,29 @@ impl ShellJobs {
                 })
                 .await
         });
+        let release = tokio::time::sleep(limit);
+        tokio::pin!(release);
+        let mut overdue = false;
         loop {
+            // Created before checking capacity, so a job that finishes in
+            // between still wakes a move that found the table full.
+            let freed = self.changed.notified();
             tokio::select! {
                 biased;
                 result=&mut run=>return Ok(Foreground::Finished{result,log,launched:rx.try_recv().is_ok()}),
                 _=request.notified()=>{
                     let mut table=self.table.lock().unwrap();
                     if table.running()<MAX_RUNNING {
-                        let id=self.register(&mut table,control,run,"lead",log,text);
-                        return Ok(Foreground::Moved(id));
+                        let id=self.register(&mut table,control,run,actor,log,text);
+                        table.jobs.last_mut().unwrap().overdue=overdue;
+                        return Ok(Foreground::Moved(id,overdue));
                     }
                 }
+                _=&mut release, if !overdue=>{
+                    overdue=true;
+                    request.notify_one();
+                }
+                _=freed, if overdue=>request.notify_one(),
             }
         }
     }
@@ -299,6 +328,7 @@ impl ShellJobs {
             let old = table.jobs.iter().position(|j| j.result.is_some()).unwrap();
             let job = table.jobs.remove(old);
             if matches!(job.result, Some(Err(_)))
+                && !job.dismissed()
                 && let Some(ids) = &mut table.evicted_failures
             {
                 ids.push(job.id.clone());
@@ -309,6 +339,7 @@ impl ShellJobs {
         // A running task must never keep its own job table alive.
         let owner = Arc::downgrade(&self.table);
         let job_id = id.clone();
+        let text = command.clone();
         let wake = self.changed.clone();
         let task = tokio::spawn(async move {
             let result = run.await.map_err(|e| format!("{e:#}"));
@@ -317,7 +348,9 @@ impl ShellJobs {
                 // Only finished jobs can be evicted.
                 let index = table.index(&job_id).expect("running job retained");
                 // The user stopping a server says nothing about the project.
-                let stopped = table.jobs[index].control.cancelled();
+                let job = &table.jobs[index];
+                let stopped =
+                    job.control.cancelled() && !(job.overdue && job.control.stopped_by_agent());
                 if result.is_ok() || !stopped {
                     table.settled(&command, result.is_err());
                 }
@@ -330,11 +363,13 @@ impl ShellJobs {
         table.jobs.push(Job {
             id: id.clone(),
             owner: actor.to_owned(),
+            command: text,
             elapsed: None,
             control,
             result: None,
             task,
             shown: false,
+            overdue: false,
         });
         id
     }
@@ -376,7 +411,14 @@ impl ShellJobs {
         older
             .chain(table.jobs.iter().map(|job| {
                 let status = match &job.result {
+                    _ if job.dismissed() => "stopped",
                     None => "unfinished",
+                    Some(Err(_))
+                        if job.overdue
+                            && !table.failures.iter().any(|(_, c)| *c == job.command) =>
+                    {
+                        "resolved"
+                    }
                     Some(Ok(_)) => "completed",
                     Some(Err(_)) => "failed",
                 };
@@ -411,6 +453,57 @@ impl ShellJobs {
         ensure!(table.job(id)?.control.cancel(), "Command already stopped");
         Ok(())
     }
+    /// Agents can stop their own jobs, never one the user started. A job that
+    /// has already finished keeps its result.
+    pub(crate) fn stop_from_agent(&self, id: &str, who: &str) -> Result<()> {
+        let table = self.table.lock().unwrap();
+        let job = table.job(id)?;
+        ensure!(
+            who == "lead" || job.belongs_to(who),
+            "{id} belongs to {}. Ask the lead",
+            job.owner
+        );
+        ensure!(
+            job.owner != "you",
+            "The user started {id}. Leave it running"
+        );
+        job.control.cancel_from_agent();
+        Ok(())
+    }
+    /// A worker's shells end with its assignment. Nothing will read their
+    /// results, so they must not reach a later assignment of the same name.
+    pub(crate) fn end_assignment(&self, who: &str) -> Vec<String> {
+        let table = self.table.lock().unwrap();
+        let mut stopped = Vec::new();
+        for job in table.jobs.iter().filter(|j| j.owner == who) {
+            if job.result.is_none() && job.control.cancel_from_agent() {
+                stopped.push(job.id.clone());
+            }
+            self.cursor(&table).insert(job.id.clone());
+        }
+        stopped
+    }
+    /// Stop commands that only ran in the background because they were slow,
+    /// and everything workers started. Explicit background jobs stay.
+    pub(crate) fn end_turn(&self) {
+        let table = self.table.lock().unwrap();
+        for job in &table.jobs {
+            if job.result.is_none()
+                && (job.overdue || !matches!(job.owner.as_str(), "lead" | "you"))
+            {
+                job.control.cancel_from_agent();
+            }
+        }
+    }
+    /// A slow command this agent still needs the result of.
+    pub(crate) fn awaited(&self, who: &str) -> Option<(String, std::time::Duration)> {
+        let table = self.table.lock().unwrap();
+        table
+            .jobs
+            .iter()
+            .find(|j| j.overdue && j.owner == who && j.result.is_none())
+            .map(|j| (j.id.clone(), j.control.elapsed()))
+    }
     pub fn control(&self, id: &str) -> Result<ShellControl> {
         let table = self.table.lock().unwrap();
         let control = &table.job(id)?.control;
@@ -432,7 +525,8 @@ impl ShellJobs {
         }
         Ok(table.job(id)?.report(true))
     }
-    pub(crate) async fn wait(&self, id: &str, seconds: u64) -> Result<String> {
+    /// Reading another agent's job does not deliver it to that agent.
+    pub(crate) async fn wait(&self, id: &str, seconds: u64, who: &str) -> Result<String> {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds.min(120));
         loop {
             let wake = self.changed.notified();
@@ -441,7 +535,7 @@ impl ShellJobs {
                 let table = self.table.lock().unwrap();
                 let job = table.job(id)?;
                 // A completed status reply itself delivers the result.
-                if job.result.is_some() {
+                if job.result.is_some() && job.belongs_to(who) {
                     self.cursor(&table).insert(job.id.clone());
                 }
                 return Ok(job.report(true));
@@ -456,18 +550,18 @@ impl ShellJobs {
         }
         delivered
     }
-    pub(crate) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self, who: &str) -> bool {
         let table = self.table.lock().unwrap();
         let delivered = self.delivered.lock().unwrap();
         table
             .jobs
             .iter()
-            .any(|job| job.result.is_some() && !delivered.contains(&job.id))
+            .any(|job| job.result.is_some() && job.belongs_to(who) && !delivered.contains(&job.id))
     }
-    pub(crate) async fn completion(&self) {
+    pub(crate) async fn completion(&self, who: &str) {
         loop {
             let wake = self.changed.notified();
-            if self.pending() {
+            if self.pending(who) {
                 return;
             }
             wake.await;
@@ -481,10 +575,10 @@ impl ShellJobs {
             .reports(|job| !std::mem::replace(&mut job.shown, true))
     }
 
-    pub(crate) fn messages(&self) -> Vec<String> {
+    pub(crate) fn messages(&self, who: &str) -> Vec<String> {
         let mut table = self.table.lock().unwrap();
         let mut delivered = self.cursor(&table);
-        table.reports(|job| !delivered.contains(&job.id) && delivered.insert(job.id.clone()))
+        table.reports(|job| job.belongs_to(who) && delivered.insert(job.id.clone()))
     }
 }
 

@@ -256,7 +256,7 @@ pub(super) async fn run(
             }
         }
         for (id, status, report) in session.jobs.outcomes() {
-            if status != "completed" {
+            if matches!(status, "failed" | "unfinished") {
                 outcomes.lock().unwrap().fail_background(&id);
             }
             println!(

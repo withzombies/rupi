@@ -101,7 +101,7 @@ There's no minimum runtime. A run can continue overnight while useful work remai
 
 In **persistent swarm**, a worker can take another assignment on the same board. When everyone is idle, the lead plans the next round after a progress report or four solo work steps. If only the lead can proceed, it gives a reason and rechecks after a few steps. [How the swarm stays active](swarms.md#how-persistent-swarms-stay-active)
 
-For monitoring, specify what to check, how often and when to stop. The lead can rest for up to 12 hours at a time without making model requests. New input, a question response, a worker report, a board post or a background job result can wake it early. The terminal shows the countdown and the planned check. Rupi must stay open.
+For monitoring, specify what to check, how often and when to stop. The lead can rest for up to 12 hours at a time without making model requests. If the model server fails or restarts, persistent agents keep their conversation and retry after 2 seconds, then at growing intervals of up to a minute. Each retry counts toward `--max-requests` and `--max-idle-steps`. Rejected requests, such as a bad key, still end the run. New input, a question response, a worker report, a board post or a background job result can wake it early. The terminal shows the countdown and the planned check. Rupi must stay open.
 
 When offering choices, a model must mark one **recommended**. Persistent mode requires choices for every question. The lead can ask in the background and continue independent work. A question gets **60 seconds** at the front of the queue. Press **Enter** to send a choice or typed answer, **Esc** to dismiss, or **Ctrl-G** to switch between the question and composer. `/draft` and `/decide` do the same. The clock keeps running while you type. On expiry, Rupi uses the original recommendation, marks the decision automatic and leaves unsent answers out of the model conversation. Other modes wait for you and allow open-ended questions. A timer can never grant a tool permission.
 
@@ -154,7 +154,7 @@ These changes reach active workers and pending approvals. For example, switching
 
 Use `--access read|ask|auto|yolo` at startup. The footer and command approvals show whether Bash runs on the host or in the sandbox. Use `/sandbox on` or `/sandbox off` between turns. `/sandbox` shows the current grants. [Grant dependencies, run local servers and diagnose compiler issues](sandbox.md)
 
-**Bash has no default timeout.** A long build or test suite can finish without a timer. A stalled command can also wait indefinitely. The agent can request a deadline for a command. Use `--bash-timeout 600` or `/timeout 600` to set a ten-minute default and ceiling for future commands. `/timeout default` removes that setting.
+**Bash has no default timeout.** A long build or test suite can finish without a timer. A stalled command can also wait indefinitely. After 1 minute, any agent's command moves to the [background](#background-shells) with the same deadline, so the agent can read messages, inspect it and continue. The agent can request a deadline for a command. Use `--bash-timeout 600` or `/timeout 600` to set a ten-minute default and ceiling for future commands. `/timeout default` removes that setting.
 
 The footer shows the latest output and any active deadline. `/timeout` lists foreground commands. `/timeout lead 300` gives the lead's current command five minutes from now. `/timeout final-review off` removes a running worker’s deadline. `/kill tests` stops only that worker's command. The agent receives partial output and can continue. `/stop` cancels the whole turn and leaves completed edits on disk.
 
@@ -223,7 +223,7 @@ Use `--web -p 'your question'` or `--web -- 'your question'`. The optional argum
 
 While Rupi works, type in the main editor and choose when the lead should act.
 
-- **Enter** steers the current turn. The lead gets the text at its next model step. Pending steering skips unstarted lead writes, edits and Bash calls from the old reply, including calls awaiting approval. Running commands and active workers continue. Use `/kill` or `/stop` when needed. If the lead is already on its final step, your draft stays editable.
+- **Enter** steers the current turn. The lead gets the text at its next model step. Pending steering skips unstarted lead writes, edits and Bash calls from the old reply, including calls awaiting approval. Running commands and active workers continue. A lead command moves to the background after 1 minute, so the lead can then read your message. Use `/kill` or `/stop` when needed. If the lead is already on its final step, your draft stays editable.
 - **Tab** queues a separate turn, including any attached images. Queued turns run in order after the current answer and its workers finish. They normally use the mode selected for regular prompts. After a one-off `/swarm TASK` in chat, for example, a queued follow-up runs in chat.
 - **Alt-Up** retracts the newest queued turn into an empty editor. **Esc** in the main editor stops the run and pauses the queue. Failed runs also pause it. **Alt-Down** resumes. Undelivered Enter corrections return to the front of the paused queue with staged commands intact. Corrections to a plan stay read-only. Other corrections become chat turns. Delivery means the correction has entered the next model step. A newer draft stays in the editor.
 
@@ -267,7 +267,9 @@ Ask Rupi to “run the tests in the background while you review the diff” or t
 | `/timeout #1 300` | Give that job five minutes from now. Use `/timeout #1 off` to remove its deadline. |
 | `/kill #1` | Stop that job and retain partial output. |
 
-The main agent can start `bash` with `background: true` under the usual approval rules. It can call `shell_status` to list jobs, check an ID or wait up to 120 seconds per call. Rupi shows completion in the terminal and shares the result with the agent at its next step. If idle, Rupi waits for your next prompt before calling the model. **Output from /bg is shared.** Use `!!` for private commands.
+The lead and workers can start `bash` with `background: true` under the usual approval rules. They can call `shell_status` to list jobs, check an ID, wait up to 120 seconds per call or stop a job. The lead can stop its own and workers' jobs, and a worker only its own. Neither can stop jobs you started. Agents can also call `sleep`, which ends early on a result, a message or a report. Each worker gets its own results, and its jobs stop when its assignment ends.
+
+A foreground command still running after 1 minute moves here by itself. If its agent answers before the command finishes, Rupi waits for the result and asks the agent to check on it every 10 minutes. `/stop` stops these commands too. Jobs started explicitly by you or the lead keep running. Rupi shows completion in the terminal and shares the result with the agent at its next step. If idle, Rupi waits for your next prompt before calling the model. **Output from /bg is shared.** Use `!!` for private commands.
 
 Jobs use the current host or sandbox settings and any configured Bash deadline. The 120-second limit on a status request only controls how long that request waits. The job keeps running. Run the command directly, without a trailing `&`. Jobs survive Esc and follow-up turns. If a model request fails or you stop a turn, its completion notices remain available to the next turn. Each notice appears only once in the terminal. Clearing or replacing the conversation, exiting Rupi or finishing a one-shot `-p` session stops unfinished jobs. They cannot be resumed from disk. Each conversation supports 16 simultaneous jobs and retains up to 64 entries with bounded output.
 
@@ -319,7 +321,7 @@ Run `rupi --json -p "Check the project"` for JSON Lines on stdout. Records inclu
 
 - `tool_result` includes the agent, tool, result and error flag. Its `effect` distinguishes `file_changed`, `unchanged` and `backgrounded`. Check the live state after an interruption. An unknown effect can include a completed edit.
 - `worker_result` identifies the assignment, status, error and any earlier failures cleared by an identical successful reassignment. A canceled worker has status `interrupted`.
-- `background_result` reports job status at shutdown. A successful launch can still lead to a failed job. Failed IDs survive eviction of job details.
+- `background_result` reports job status at shutdown. `resolved` means a slow check failed and the same command later passed. `stopped` means an agent ended a job it had started in the background on purpose. Neither fails a strict run. A successful launch can still lead to a failed job. Failed IDs survive eviction of job details.
 
 A valid `finish_goal` or `finish_persistent` call reports a `decision` of `"continue"` or a stop such as `{"stop":"blocked"}`. The `final` record includes `turn_id`, `status`, `completion` (the accepted decision or `null`), `answer`, `error`, `requests`, `file_changes`, `unresolved_tools` and `unresolved_workers`. File changes count effective file-tool operations. Shell edits are outside that count.
 

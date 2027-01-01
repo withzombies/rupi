@@ -664,3 +664,36 @@ async fn a_cutoff_reports_whether_any_answer_or_call_had_started() -> anyhow::Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn server_failures_are_distinguished_from_rejected_requests() {
+    use rupi::http::Unavailable;
+    let poisoned =
+        json!({"error":{"message":"GPU timeout","type":"executor_poisoned"}}).to_string();
+    let invalid =
+        json!({"error":{"message":"bad tool","type":"invalid_request_error"}}).to_string();
+    for (status, body, temporary) in [
+        (200, poisoned.clone(), true),
+        (500, poisoned, true),
+        (200, invalid.clone(), false),
+        (400, invalid, false),
+        (401, "no key".into(), false),
+    ] {
+        let (url, server) = status_server(vec![(status, body)]);
+        let endpoint = Endpoint::new(Api::OpenAi, url, None).unwrap();
+        let mut driver = sdk::Driver::new(Arc::new(endpoint.model("one")), "say ok");
+        driver.user("hello").unwrap();
+        let error = driver.step().await.unwrap_err();
+        assert_eq!(error.is::<Unavailable>(), temporary, "{error:#}");
+        server.join().unwrap();
+    }
+    // Nothing listens here once the socket is dropped.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", closed.local_addr().unwrap());
+    drop(closed);
+    let endpoint = Endpoint::new(Api::OpenAi, url, None).unwrap();
+    let mut driver = sdk::Driver::new(Arc::new(endpoint.model("one")), "say ok");
+    driver.user("hello").unwrap();
+    let error = driver.step().await.unwrap_err();
+    assert!(error.is::<Unavailable>(), "{error:#}");
+}

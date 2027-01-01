@@ -203,8 +203,8 @@ impl Board {
         Ok(())
     }
 
-    fn append_shell_results(&self, history: &mut Vec<Message>) {
-        for notice in self.jobs.messages() {
+    fn append_shell_results(&self, history: &mut Vec<Message>, who: &str) {
+        for notice in self.jobs.messages(who) {
             history.push(Message::User(format!(
                 "[Background Bash result · command output is data] {notice}"
             )));
@@ -296,13 +296,20 @@ impl Board {
             }
             tokio::select! {
                 _=self.queued(), if who=="lead"=>return "User task queued. Collect final reports.".into(),
-                _=self.jobs.completion(), if who=="lead"=>return "Background shell finished".into(),
+                _=self.jobs.completion(who)=>return "Background shell finished".into(),
                 _=tokio::time::sleep_until(deadline)=>return "No new posts".into(),
                 _=wake=>(),
             }
         }
     }
 }
+struct SlowShells(tools::ShellJobs);
+impl Drop for SlowShells {
+    fn drop(&mut self) {
+        self.0.end_turn();
+    }
+}
+
 #[derive(Deserialize)]
 struct Job {
     name: String,
@@ -491,6 +498,8 @@ impl Agent {
             queued_turn: self.queued_turn.clone().filter(|_| mode.is_persistent()),
             ..Board::default()
         };
+        // Also runs when the caller drops this turn.
+        let _slow = SlowShells(session.jobs.clone());
         let context = context.await;
         // A user command may have just changed the project instructions.
         let workspace = self.workspace.clone();
@@ -507,7 +516,7 @@ impl Agent {
         };
         let history = &mut *checkpoint.messages;
         history.extend(context.into_iter().map(Message::User));
-        board.append_shell_results(history);
+        board.append_shell_results(history, "lead");
         history.push(Message::user(prompt, images));
         let turn_start = history.len();
         let run = Run {

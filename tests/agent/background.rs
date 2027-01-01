@@ -247,3 +247,225 @@ async fn an_approved_background_command_keeps_the_timer_the_user_saw() -> Result
     tokio::time::timeout(std::time::Duration::from_secs(5), control.finished()).await?;
     Ok(())
 }
+
+/// The clock is paused, so only the timers under test decide when an agent
+/// gets its turn back. The command itself never exits.
+const SERVER_WAIT: &str = "echo serving; sleep 300 & wait";
+
+fn last_results<'a>(r: &'a Request<'_>) -> Option<&'a [ToolResult]> {
+    r.messages.iter().rev().find_map(|m| match m {
+        Message::Results(results) => Some(results.as_slice()),
+        _ => None,
+    })
+}
+fn stop() -> Reply {
+    call("shell_status", json!({"id":"#1","stop":true}))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_command_returns_to_any_agent_after_a_minute() -> Result<()> {
+    for (mode, worker) in [
+        (Mode::Persistent, false),
+        (Mode::Chat, false),
+        (Mode::Chat, true),
+        (Mode::Swarm, true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut a = agent(&dir);
+        a.access = Access::All;
+        a.max_steps = 6;
+        a.model = respond(move |r| {
+            if worker && r.agent == "lead" {
+                if r.messages.len() == 1 {
+                    return Ok(call(
+                        "subagent",
+                        json!({"tasks":[{"name":"bench","task":"benchmark"}]}),
+                    ));
+                }
+                return Ok(say("done"));
+            }
+            if r.tools.is_empty() {
+                return Ok(say("recovered"));
+            }
+            assert!(r.tools.iter().any(|t| t.name == "sleep"));
+            let Some(results) = last_results(&r) else {
+                return Ok(call("bash", json!({"command":SERVER_WAIT})));
+            };
+            if results[0].name == "bash" {
+                assert!(results[0].moved_to_background(), "{results:?}");
+                assert!(results[0].content.contains("1 minute"), "{results:?}");
+                return Ok(stop());
+            }
+            assert!(!results[0].error, "{results:?}");
+            Ok(say("recovered"))
+        });
+        let mut session = Session::default();
+        let start = tokio::time::Instant::now();
+        a.run(&mut session, "benchmark the server", mode).await?;
+        assert!(start.elapsed().as_secs() >= 60, "{mode:?}");
+        assert!(session.jobs.control("#1").is_err(), "the job was stopped");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn user_input_reaches_the_lead_while_its_command_keeps_running() -> Result<()> {
+    #[derive(Default)]
+    struct Impatient(std::sync::Mutex<Option<LeadInput>>);
+    impl Observer for Impatient {
+        fn lead_input(&self, input: LeadInput) {
+            *self.0.lock().unwrap() = Some(input);
+        }
+        fn event(&self, _: &str, event: Event<'_>) {
+            if matches!(event, Event::Shell(_)) {
+                let input = self.0.lock().unwrap();
+                input.as_ref().unwrap().send("i think its stuck").unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.observer = Arc::new(Impatient::default());
+    a.model = respond(|r| {
+        let Some(results) = last_results(&r) else {
+            return Ok(call("bash", json!({"command":SERVER_WAIT})));
+        };
+        if results[0].name == "bash" {
+            assert!(results[0].moved_to_background());
+            assert!(
+                matches!(r.messages.last(), Some(Message::User(s)) if s == "i think its stuck")
+            );
+            return Ok(stop());
+        }
+        Ok(say("stopped it"))
+    });
+    let mut session = Session::default();
+    assert_eq!(
+        a.run(&mut session, "run it", Mode::Chat).await?,
+        "stopped it"
+    );
+    Ok(())
+}
+
+/// A one-shot run exits after the answer, which would kill a slow build.
+#[tokio::test(start_paused = true)]
+async fn an_early_answer_waits_for_the_slow_command_and_checks_in() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.model = respond(|r| {
+        let Some(results) = last_results(&r) else {
+            return Ok(call("bash", json!({"command":SERVER_WAIT})));
+        };
+        if results[0].name != "bash" {
+            return Ok(say("finished"));
+        }
+        if matches!(r.messages.last(), Some(Message::User(s)) if s.contains("still running after 11 minutes"))
+        {
+            return Ok(stop());
+        }
+        Ok(say("The build is running"))
+    });
+    let mut session = Session::default();
+    assert_eq!(a.run(&mut session, "build", Mode::Chat).await?, "finished");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_the_turn_stops_its_slow_command() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.model = respond(|r| {
+        Ok(if last_results(&r).is_none() {
+            call("bash", json!({"command":SERVER_WAIT}))
+        } else {
+            call("sleep", json!({"duration_ms":3_600_000}))
+        })
+    });
+    let mut session = Session::default();
+    let jobs = session.jobs.clone();
+    let turn = a.run(&mut session, "build", Mode::Chat);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(90), turn)
+            .await
+            .is_err()
+    );
+    assert_eq!(jobs.snapshots().len(), 1);
+    assert!(jobs.control("#1").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worker_sleeps_until_its_own_result_arrives_and_leaves_nothing_running() -> Result<()> {
+    for mode in [Mode::Chat, Mode::Swarm] {
+        let dir = tempfile::tempdir()?;
+        let release = dir.path().join("release");
+        let mut a = agent(&dir);
+        a.access = Access::All;
+        a.model = respond(move |r| {
+            let all = format!("{:?}", r.messages);
+            if r.agent == "lead" {
+                assert!(!all.contains("[Background Bash result"), "{all}");
+                if r.messages.len() == 1 {
+                    return Ok(call(
+                        "subagent",
+                        json!({"tasks":[{"name":"tests","task":"run the tests"}]}),
+                    ));
+                }
+                if all.contains("suite passed") {
+                    assert!(all.contains("Stopped with the assignment: background shell #2"));
+                }
+                return Ok(say("done"));
+            }
+            let Some(results) = last_results(&r) else {
+                return Ok(calls([
+                    (
+                        "bash",
+                        json!({"command":"while [ ! -f release ]; do sleep 0.02; done; echo all-green","background":true}),
+                    ),
+                    ("bash", json!({"command":"sleep 30","background":true})),
+                ]));
+            };
+            if results[0].name == "bash" {
+                std::fs::write(&release, "")?;
+                return Ok(call("sleep", json!({"duration_ms":20_000})));
+            }
+            assert!(
+                results[0].content.contains("background job completed"),
+                "{results:?}"
+            );
+            assert!(all.contains("[Background Bash result") && all.contains("all-green"));
+            Ok(say("suite passed"))
+        });
+        let mut session = Session::default();
+        let run = a.run(&mut session, "check", mode);
+        tokio::time::timeout(std::time::Duration::from_secs(10), run).await??;
+        assert!(session.jobs.control("#2").is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_cannot_stop_a_job_the_user_started() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    let mut session = Session::default();
+    session.jobs.start(a.workspace.clone(), "sleep 20", 25)?;
+    a.model = respond(|r| {
+        let Some(Message::Results(results)) = r.messages.last() else {
+            return Ok(calls([
+                ("shell_status", json!({"id":"#1","stop":true})),
+                ("shell_status", json!({"stop":true})),
+            ]));
+        };
+        assert!(results[0].error && results[0].content.contains("user started"));
+        assert!(results[1].error && results[1].content.contains("needs the id"));
+        Ok(say("left alone"))
+    });
+    a.run(&mut session, "check", Mode::Chat).await?;
+    assert!(session.jobs.control("#1")?.active());
+    session.jobs.stop("#1")?;
+    Ok(())
+}

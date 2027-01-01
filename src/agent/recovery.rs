@@ -8,6 +8,7 @@ pub(super) struct Recovery {
     invalid: bool,
     direct: bool,
     stalls: u32,
+    outages: u32,
 }
 
 pub(super) enum Decision {
@@ -89,6 +90,17 @@ impl Recovery {
             delay_ms,
             prompt: cutoff_prompt(stage),
         })
+    }
+
+    /// How long persistent work waits before repeating a request the server
+    /// failed to answer. Nothing from that reply ran.
+    pub fn outage(&mut self, error: &anyhow::Error, stage: Stage, remaining: usize) -> Option<u64> {
+        if !error.is::<http::Unavailable>() || !can_retry(stage, remaining) {
+            return None;
+        }
+        let delay_ms = (2_000 << self.outages.min(5)).min(60_000);
+        self.outages = self.outages.saturating_add(1);
+        Some(delay_ms)
     }
 
     pub fn accept(

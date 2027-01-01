@@ -336,9 +336,6 @@ impl Agent {
                 ));
             }
         }
-        if run.lead() && has("bash") {
-            lines.push("Long commands support background=true.".into());
-        }
         if has("bash") {
             if !run.lead() && run.mode.is_swarm() {
                 lines.push("Run focused checks. Only run the full suite if assigned.".into());

@@ -1232,3 +1232,58 @@ async fn a_reasoning_loop_over_a_long_context_restarts_before_it_can_repeat() ->
     }
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn persistent_work_outlives_a_model_server_outage() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for mode in [Mode::Persistent, Mode::Chat] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.max_steps = 20;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        a.model = respond(move |r| {
+            if r.messages.len() == 1 {
+                return Ok(call("ls", json!({"path":"."})));
+            }
+            if seen.fetch_add(1, SeqCst) < 10 {
+                return Err(http::Unavailable("provider: executor_poisoned".into()).into());
+            }
+            assert_eq!(r.messages.len(), 3, "a retry repeats the same conversation");
+            Ok(call(
+                "finish_persistent",
+                json!({"status":"user_limit","limit":"stop after one check","summary":"Checked","evidence":"Listed"}),
+            ))
+        });
+        let start = tokio::time::Instant::now();
+        let result = a
+            .run(
+                &mut Session::default(),
+                "look around and stop after one check",
+                mode,
+            )
+            .await;
+        if mode == Mode::Chat {
+            assert!(result.unwrap_err().to_string().contains("poisoned"));
+            assert_eq!(attempts.load(SeqCst), 1);
+            continue;
+        }
+        assert!(result?.contains("Checked"));
+        assert!(start.elapsed() >= Duration::from_secs(60 * 5));
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_still_respects_the_idle_limit() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.max_idle_steps = Some(4);
+    a.model = respond(|_| Err(http::Unavailable("connection refused".into()).into()));
+    let error = a
+        .run(&mut Session::default(), "work", Mode::Persistent)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("4 steps"), "{error:#}");
+    Ok(())
+}

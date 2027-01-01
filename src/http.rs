@@ -451,6 +451,42 @@ impl std::fmt::Display for InputOverflow {
     }
 }
 impl std::error::Error for InputOverflow {}
+/// The server failed or went away. The same request can succeed later.
+#[derive(Debug)]
+pub struct Unavailable(pub String);
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unavailable {}
+fn disconnected(error: reqwest::Error) -> anyhow::Error {
+    if error.is_builder() {
+        return error.into();
+    }
+    Unavailable(format!("{:#}", anyhow::Error::from(error))).into()
+}
+/// A provider can also report a rejected request inside a stream.
+fn permanent(error: &Value) -> bool {
+    let code = &error["code"];
+    if let Some(status) = code.as_u64() {
+        return (400..500).contains(&status) && !matches!(status, 408 | 425 | 429);
+    }
+    [&error["type"], code].iter().any(|kind| {
+        let kind = string(kind);
+        [
+            "invalid",
+            "authentication",
+            "permission",
+            "not_found",
+            "billing",
+            "quota",
+            "unsupported",
+        ]
+        .iter()
+        .any(|s| kind.contains(s))
+    })
+}
 fn rejection(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     let detail = format!(
         "HTTP {status}: {}",
@@ -459,6 +495,8 @@ fn rejection(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     // A proxy can reject an oversized body without mentioning tokens.
     if status.as_u16() == 413 || matches!(status.as_u16(), 400 | 422) && overflowed(body) {
         InputOverflow(detail).into()
+    } else if status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429) {
+        Unavailable(detail).into()
     } else {
         anyhow::anyhow!(detail)
     }
@@ -526,7 +564,8 @@ impl HttpModel {
                 .auth(request)
                 .send()
                 .await
-                .inspect_err(|_| trace.exchange.state = "failed")?;
+                .inspect_err(|_| trace.exchange.state = "failed")
+                .map_err(disconnected)?;
             trace.exchange.status = Some(res.status().as_u16());
             trace.exchange.stream = res
                 .headers()
@@ -862,7 +901,8 @@ impl Output {
             if overflowed(&detail) {
                 return Err(InputOverflow(detail).into());
             }
-            bail!(detail)
+            ensure!(!permanent(&v["error"]), detail);
+            return Err(Unavailable(detail).into());
         }
         let usage = &v["usage"];
         if let Some(n) = usage["completion_tokens_details"]["reasoning_tokens"]
@@ -1204,7 +1244,9 @@ impl HttpModel {
                 })
                 .eventsource();
             while let Some(event) = stream.next().await {
-                let data = event?.data;
+                let data = event
+                    .map_err(|e| Unavailable(format!("provider stream failed: {e}")))?
+                    .data;
                 if data.trim() == "[DONE]" {
                     output.finished = true;
                     break;
@@ -1222,9 +1264,11 @@ impl HttpModel {
                     break;
                 }
             }
-            ensure!(output.finished, "incomplete provider stream")
+            if !output.finished {
+                return Err(Unavailable("incomplete provider stream".into()).into());
+            }
         } else {
-            let data = res.bytes().await?;
+            let data = res.bytes().await.map_err(disconnected)?;
             record(&data);
             output.push(ep.api, &serde_json::from_slice(&data)?, r, metrics)?
         }

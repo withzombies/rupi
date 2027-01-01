@@ -60,7 +60,7 @@ Each assignment has a private shell `TMPDIR` for compiler intermediates and othe
 | `/kill` or `/kill tests` | Stop one command. Include the name if several are running. |
 | `/stop` | Cancel the agent turn, including workers and foreground agent commands. Use `/kill you` for your own foreground command. |
 | `/bg COMMAND` | Start a [background shell](guide.md#background-shells) under the current settings. A later change to sandbox settings does not affect that process. |
-| `/jobs #1`, `/timeout #1 300`, `/kill #1` | Inspect, adjust or stop a background shell. These jobs survive `/stop` until their deadline or the end of the conversation. |
+| `/jobs #1`, `/timeout #1 300`, `/kill #1` | Inspect, adjust or stop a background shell. Jobs that you or the lead start in the background survive `/stop` until their deadline or the end of the conversation. Slow commands that moved there by themselves and workers' jobs do not. |
 
 With no deadline a command can wait indefinitely. Set a limit for unattended runs and give fuzzers a finite work budget. User-set deadlines accept 1–86,400 seconds. A command approved with a displayed deadline starts with that deadline. The footer shows the command closest to expiry. Open `/agents` for the others. In print mode `-v` reports progress on stderr every ten seconds during a long command.
 

@@ -377,7 +377,7 @@ impl Board {
             Some("New user message")
         } else if self.decision.ready() {
             Some("Question answered")
-        } else if !pending.closed && self.jobs.pending() {
+        } else if !pending.closed && self.jobs.pending("lead") {
             Some("Background shell finished")
         } else {
             None
@@ -1023,7 +1023,7 @@ impl Pool {
             tokio::select! {
                 _ = wake => (),
                 _ = board.steering() => return,
-                _ = board.jobs.completion() => return,
+                _ = board.jobs.completion("lead") => return,
             }
         }
     }
@@ -1249,6 +1249,7 @@ impl Pool {
             prefill.release(&name);
         }
         board.inbox.cancellations.lock().unwrap().remove(&name);
+        let stopped = board.jobs.end_assignment(&name);
         let succeeded = matches!(result, Some(Ok(_)));
         let mut report = match result {
             Some(Ok(text)) if mode.is_swarm() => format!("Report: {text}"),
@@ -1266,6 +1267,12 @@ impl Pool {
             }
         };
         progress.annotate(&mut report);
+        if !stopped.is_empty() {
+            report.push_str(&format!(
+                "\n[Stopped with the assignment: background shell {}]",
+                stopped.join(", ")
+            ));
+        }
         if let Some(path) = location {
             report =
                 format!("[Worker checkout {path} · review and integrate explicitly]\n{report}");

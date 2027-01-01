@@ -487,7 +487,8 @@ async fn worker_finishing_during_steering_reaches_the_very_next_request() -> Res
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+// Real time. A paused clock would outrun the commands.
+#[tokio::test]
 async fn a_worker_report_preserves_a_shell_timeout_even_after_a_later_check_succeeds() -> Result<()>
 {
     for mode in [Mode::Chat, Mode::Swarm] {
