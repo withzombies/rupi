@@ -195,9 +195,11 @@ impl Model for CheckPrompt {
     async fn complete(&self, r: Request<'_>) -> Result<Reply> {
         let sys = r.system;
         assert!(sys.contains("rupi") && sys.contains("TEST INSTRUCTIONS"));
+        // Budget for the longer Linux sandbox description even on macOS.
+        let longest = sys.replace("(offline)", "(private loopback within one command)");
         assert!(
-            sys.split_whitespace().count() <= 125,
-            "prompt too long: {sys}"
+            longest.split_whitespace().count() <= 125,
+            "prompt too long: {longest}"
         );
         let has = |name: &str| r.tools.iter().any(|t| t.name == name);
         for name in [

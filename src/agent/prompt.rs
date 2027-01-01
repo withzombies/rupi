@@ -304,7 +304,7 @@ impl Agent {
             } else {
                 "For self-contained new files with path and requirements, call write first. Skip listings."
             };
-            lines.push(format!("Use edit after reading existing targets and nearby tests. {create} For bugs, add a failing test first in the active project test suite. Verify."));
+            lines.push(format!("Read existing targets and nearby tests before edit. {create} Fixes require a failing test first in the active project test suite."));
             if run.lead() {
                 lines.push(
                     "For moved or renamed code, check build files, tests, AGENTS.md and README.md."
@@ -341,12 +341,10 @@ impl Agent {
         }
         if has("bash") {
             if !run.lead() && run.mode.is_swarm() {
-                lines.push(
-                    "Run focused checks. Leave the full suite to the lead unless assigned.".into(),
-                );
+                lines.push("Run focused checks. Only run the full suite if assigned.".into());
             }
             lines.push(format!(
-                "Run bash checks here ({}).",
+                "Verify with bash ({}).",
                 self.workspace.network_scope()
             ));
             if !self.workspace.shell_sandbox() {
