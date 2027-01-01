@@ -8,8 +8,8 @@ const SHORTCUTS: &[Entry] = &[
         "On Implement, use ←/→ for Chat, Swarm or Persistent Swarm. Enter starts work. Type to revise.",
     ),
     (
-        "F2",
-        "Switch between a plan or question and your draft. Esc dismisses a plan.",
+        "Ctrl-G",
+        "Switch between a plan or question and your draft, like /decide and /draft. Esc dismisses a plan.",
     ),
     (
         "Enter during work",
@@ -94,6 +94,14 @@ const ALWAYS: &[Entry] = &[
     ("/agents", "Browse workers · c selects output to copy"),
     ("/board", "Browse swarm posts · m to message"),
     ("/post [@name] text", "Message the running swarm"),
+    (
+        "/decide",
+        "Return to the waiting plan, question or approval",
+    ),
+    (
+        "/draft",
+        "Leave a plan or question open and edit your message",
+    ),
     ("/stop", "Cancel this turn and keep completed edits"),
     (
         "/timeout [name] N|off",

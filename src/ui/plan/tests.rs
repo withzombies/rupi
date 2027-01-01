@@ -62,7 +62,7 @@ async fn approved_plans_can_launch_workers_in_either_swarm_mode() -> Result<()> 
             "verify ".repeat(150)
         );
         model.complete(&mut ui, &proposal).await;
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
         if mode == Mode::Swarm {
             ui.submit("/restart");
         } else {
@@ -71,10 +71,10 @@ async fn approved_plans_can_launch_workers_in_either_swarm_mode() -> Result<()> 
             assert!(ui.context.tokens() < before);
         }
         ui.paste_text("draft for later");
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
         key(&mut ui, arrow, Mod::NONE);
-        key(&mut ui, K::F(2), Mod::NONE);
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
 
         // With two steps the lead assigns a worker and collects its report.
         ui.settings.max_steps = 2;
@@ -231,10 +231,10 @@ async fn a_plan_does_not_take_over_a_draft_or_borrow_its_attachments() -> Result
     model.finish(&mut ui, "Test the parser first").await;
     let frame = render(&mut ui, 80, 6);
     assert!(
-        frame.contains("F2 review") && frame.contains("different task"),
+        frame.contains("^G") && frame.contains("different task"),
         "{frame}"
     );
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     assert!(render(&mut ui, 80, 6).contains("Implement now"));
     key(&mut ui, K::Enter, Mod::NONE);
     let request = model.next(&mut ui).await;
@@ -307,8 +307,8 @@ async fn a_held_enter_and_empty_feedback_cannot_approve_a_plan() -> Result<()> {
     ui.paste_text("  ");
     key(&mut ui, K::Enter, Mod::NONE);
     assert!(!ui.busy());
-    key(&mut ui, K::F(2), Mod::NONE);
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     key(&mut ui, K::Enter, Mod::NONE);
     assert!(!ui.busy());
     Ok(())
@@ -349,7 +349,7 @@ async fn read_only_keeps_the_plan_available_without_granting_write_access() -> R
     model.complete(&mut ui, "save the report").await;
     for (width, height) in [(32, 2), (36, 6), (72, 6)] {
         let frame = render(&mut ui, width, height);
-        assert!(frame.contains("F2") && frame.contains("/ask"), "{frame}");
+        assert!(frame.contains("/ask"), "{frame}");
         assert!(
             !frame.contains("Enter implement") && !frame.contains("Enter run"),
             "{frame}"
@@ -365,9 +365,9 @@ async fn read_only_keeps_the_plan_available_without_granting_write_access() -> R
         );
         key(&mut ui, K::Right, Mod::NONE);
     }
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     ui.submit("/ask");
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     key(&mut ui, K::Enter, Mod::NONE);
     assert!(ui.busy() && ui.settings.access == Access::Ask);
     model.complete(&mut ui, "done").await;
@@ -381,8 +381,8 @@ async fn revision_focus_survives_a_trip_to_the_composer_and_preserves_literal_te
     ui.submit("/plan inspect");
     model.complete(&mut ui, "first").await;
     key(&mut ui, K::Tab, Mod::NONE);
-    key(&mut ui, K::F(2), Mod::NONE);
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     key(&mut ui, K::Enter, Mod::NONE);
     assert!(!ui.busy());
     ui.paste_text("/yolo");
@@ -562,11 +562,11 @@ async fn reviewing_a_compacted_conversation_still_operates_on_the_complete_plan(
         );
         ui.submit(&format!("/plan {}", "old history ".repeat(1000)));
         model.complete(&mut ui, &plan).await;
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
         let used = ui.context.tokens();
         ui.submit("/compact");
         assert!(ui.context.tokens() < used);
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
         if !feedback.is_empty() {
             ui.paste_text(feedback);
         }
@@ -635,7 +635,8 @@ async fn a_clarification_during_planning_waits_for_input_before_offering_impleme
 }
 
 #[tokio::test]
-async fn resuming_a_completed_proposal_offers_f2_without_taking_over_the_composer() -> Result<()> {
+async fn resuming_a_completed_proposal_offers_review_without_taking_over_the_composer() -> Result<()>
+{
     let (_root, mut ui, mut model) = project()?;
     ui.submit("/plan write a test");
     model.complete(&mut ui, "first draft").await;
@@ -644,14 +645,14 @@ async fn resuming_a_completed_proposal_offers_f2_without_taking_over_the_compose
     model
         .complete(&mut ui, "verified proposal with rollback")
         .await;
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     ui.submit("/clear");
     ui.submit("/resume latest");
     assert_eq!(ui.last_answer, "verified proposal with rollback");
-    assert!(render(&mut ui, 80, 6).contains("Plan ready · F2 review"));
+    assert!(render(&mut ui, 80, 6).contains("Plan ready · /decide"));
     assert!(!ui.plan.focused() && !ui.busy());
     ui.paste_text("draft for later");
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     assert!(render(&mut ui, 80, 6).contains("Implement now"));
     key(&mut ui, K::Enter, Mod::NONE);
     let run = model.next(&mut ui).await;
@@ -676,7 +677,7 @@ async fn resuming_an_ordinary_answer_or_a_diff_review_never_offers_execution() -
         ui.submit(command);
         model.complete(&mut ui, "Plan ready · looks fine").await;
         ui.submit("/restart");
-        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::Char('g'), Mod::CONTROL);
         assert!(!ui.plan.focused() && !ui.busy());
         assert!(!render(&mut ui, 80, 6).contains("Plan ready"));
         assert_eq!(ui.last_answer, "Plan ready · looks fine");
@@ -702,7 +703,7 @@ async fn an_approved_revision_keeps_every_instruction_from_planning() -> Result<
         model.complete(&mut ui, "second draft").await;
         if restart {
             ui.submit("/restart");
-            key(&mut ui, K::F(2), Mod::NONE);
+            key(&mut ui, K::Char('g'), Mod::CONTROL);
         }
         key(&mut ui, K::Left, Mod::NONE);
         key(&mut ui, K::Enter, Mod::NONE);

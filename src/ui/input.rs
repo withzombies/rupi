@@ -7,6 +7,12 @@ pub(super) fn released(event: &super::event::Event) -> bool {
     matches!(event, super::event::Event::Key(k) if k.kind == super::event::KeyEventKind::Release)
 }
 
+/// Switch between a decision and the draft. Phone keyboards have no function
+/// keys, so this only adds to the typed /decide and /draft.
+pub(super) fn switch(key: KeyEvent) -> bool {
+    key.code == K::Char('g') && key.modifiers == Mod::CONTROL
+}
+
 /// Recognize newline chords before any picker or approval can handle Enter.
 pub(super) fn newline(key: KeyEvent) -> bool {
     match key.code {

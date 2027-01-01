@@ -68,7 +68,7 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
         ),
         Panel::Question => (
             "Waiting for you",
-            "↑ ↓ choose   Enter send   F2 message lead   PgUp PgDn scroll",
+            "↑ ↓ choose   Enter send   ^G message lead   PgUp PgDn scroll",
         ),
         Panel::None | Panel::Agents | Panel::Jobs | Panel::Board | Panel::Select => return,
     };
@@ -94,7 +94,7 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
             Panel::History => " ↑↓ choose · Enter · Esc",
             Panel::Models => " Enter share history · r retry · Esc",
             Panel::Import => " Enter accept · Esc cancel",
-            Panel::Question if ui.approving() => " Esc deny · F2 message · Enter select",
+            Panel::Question if ui.approving() => " Esc deny · ^G message · Enter select",
             Panel::Question => " Esc dismiss · ↑↓ choose · Enter",
             _ => " j/k scroll · a/b/t views · q",
         };
@@ -115,9 +115,9 @@ pub(in crate::ui) fn panel(f: &mut Frame, ui: &mut Ui) {
         f.render_widget(
             Paragraph::new(if ui.panel == Panel::Question {
                 if ui.approving() {
-                    " Esc deny · Tab / Shift-Tab choose · Enter confirm · F2 message".to_owned()
+                    " Esc deny · Tab / Shift-Tab choose · Enter confirm · ^G message".to_owned()
                 } else {
-                    " Esc dismiss · Tab / Shift-Tab choose · Enter send · F2 message".to_owned()
+                    " Esc dismiss · Tab / Shift-Tab choose · Enter send · ^G message".to_owned()
                 }
             } else {
                 format!(" {help}   Esc back")

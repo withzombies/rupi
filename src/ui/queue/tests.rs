@@ -371,8 +371,8 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
     assert_eq!(ui.settings.access, Access::Ask);
     assert!(reply.try_recv().is_err());
     assert!(ui.queue.items.is_empty());
-    key(&mut ui, K::F(2), Mod::NONE);
-    assert!(testing::render(&mut ui, 80, 6).contains("F2 question"));
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
+    assert!(testing::render(&mut ui, 80, 6).contains("/decide question"));
     ui.edit = editor("after approval");
     key(&mut ui, K::Tab, Mod::NONE);
     assert!(ui.panel == Panel::Question);

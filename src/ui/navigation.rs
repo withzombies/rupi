@@ -238,7 +238,6 @@ impl Ui {
             return true;
         }
         let toggle = match key.code {
-            K::F(1) => Some(Panel::Help),
             K::Char('a') if alt => Some(Panel::Agents),
             K::Char('b') if alt => Some(Panel::Board),
             K::Char('t') if alt => Some(Panel::Todos),

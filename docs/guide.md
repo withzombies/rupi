@@ -59,11 +59,11 @@ When **Plan ready** appears beneath the answer, press **Enter** to implement in 
 
 The selection applies to this implementation only. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and offers the new proposal with Chat selected. **Esc** dismisses the prompt without starting a turn.
 
-**F2** switches between the decision and your draft. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.
+Type **`/draft`** to leave the decision open and write something else, and **`/decide`** to return to it. **Ctrl-G** switches either way, including while a draft is open. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.
 
-Resume a saved interactive proposal with **`rupi -c`** or **`/resume`**. The composer stays active. **Plan ready · F2 review** lets you reopen the decision without starting work. This shortcut requires a proposal saved by a version that records proposal status, so older sessions open as regular conversations.
+Resume a saved interactive proposal with **`rupi -c`** or **`/resume`**. The composer stays active. **Plan ready · /decide** lets you reopen the decision without starting work. This shortcut requires a proposal saved by a version that records proposal status, so older sessions open as regular conversations.
 
-Implementation keeps your tool permissions. Ask confirms each edit and command, Auto allows edits only, and Yolo allows both. If you chose Read, use **F2**, send `/ask`, then return with **F2** to approve. Print mode stays noninteractive.
+Implementation keeps your tool permissions. Ask confirms each edit and command, Auto allows edits only, and Yolo allows both. If you chose Read, type `/ask` in the plan prompt, then approve. Print mode stays noninteractive.
 
 At a repository root with a local `.git` directory, even read-only and plan agents can use `git_status` and `git_diff`. The latter compares tracked files against the index, or the index against HEAD with `staged: true`. A worker can pass a literal repository-relative `path` to `git_diff` to inspect its file before the output limit applies. Omitting `path` shows changes across the repository. Both tools use libgit2, skip submodules and cap the returned text at 50 KiB. These readers also work in a Rupi-managed worktree and under explicit repository scope.
 
@@ -103,7 +103,7 @@ In **persistent swarm**, a worker can take another assignment on the same board.
 
 For monitoring, specify what to check, how often and when to stop. The lead can rest for up to 12 hours at a time without making model requests. New input, a question response, a worker report, a board post or a background job result can wake it early. The terminal shows the countdown and the planned check. Rupi must stay open.
 
-When offering choices, a model must mark one **recommended**. Persistent mode requires choices for every question. The lead can ask in the background and continue independent work. A question gets **60 seconds** at the front of the queue. Press **Enter** to send a choice or typed answer, **Esc** to dismiss, or **F2** to switch between the question and composer. The clock keeps running while you type. On expiry, Rupi uses the original recommendation, marks the decision automatic and leaves unsent answers out of the model conversation. Other modes wait for you and allow open-ended questions. A timer can never grant a tool permission.
+When offering choices, a model must mark one **recommended**. Persistent mode requires choices for every question. The lead can ask in the background and continue independent work. A question gets **60 seconds** at the front of the queue. Press **Enter** to send a choice or typed answer, **Esc** to dismiss, or **Ctrl-G** to switch between the question and composer. `/draft` and `/decide` do the same. The clock keeps running while you type. On expiry, Rupi uses the original recommendation, marks the decision automatic and leaves unsent answers out of the model conversation. Other modes wait for you and allow open-ended questions. A timer can never grant a tool permission.
 
 An explicit `--max-steps` applies per agent, per turn. Plan, goal, swarm, reviewed and persistent modes reserve a final step for reporting. If a later model request fails in persistent mode, Rupi keeps the completed tool history and shows a partial summary with changed paths, the latest Bash result and open tasks when available.
 
@@ -135,7 +135,7 @@ Use `/changes` after a completed, non-plan interactive turn. The diff compares w
 
 ### Drive the swarm
 
-Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and **F1** for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps. An idle worker reads its messages if reassigned during the same turn.
+Press **Ctrl-O** for Activity. Choose **1** for Agents, **2** for Jobs or **3** for the Board. Press **Ctrl-O** again to return to your draft. **Alt-A** and **Alt-B** still open Agents and Board directly. Use **Alt-T** for tasks and `/help` for help. Use `/post @tests Cover the empty case` to steer a worker or `/post Keep the public API stable` to reach the team. The lead sees every post. Workers receive broadcasts and messages addressed to them between model steps. An idle worker reads its messages if reassigned during the same turn.
 
 Split work by independent deliverable and give each file one owner. Workers share the lead’s permissions. The default limit is eight workers. On Superalloy, Rupi uses the concurrency advertised for NemoChonk or Qwen4-35B-A3B to set the limit automatically. With 32 streams, the lead can start up to 31 workers. Use `--models` to see the discovered limit or `--workers N` to override it. [How workers, limits and the board interact](swarms.md)
 
@@ -239,7 +239,7 @@ If you typed `/goal check the build`, Up restores that command even after a rest
 
 In **persistent mode**, Enter wakes a resting lead and adds your correction to the same task. Tab queues ordinary chat. Rupi finishes the current action, gathers worker reports and gives the lead a final reporting step before running the queue. In **reviewed mode**, either input can interrupt the reviewer. A correction goes straight to the lead, while a queued prompt takes priority over more review. Queued chat leaves the default mode for your next manual prompt unchanged.
 
-Press **F2** to switch between a pending question and your message. Slash commands and panel controls keep their own Tab behavior.
+Type `/draft` to leave a pending question for your message and `/decide` to return. **Ctrl-G** switches without clearing a draft. Nothing needs a function key. Slash commands and panel controls keep their own Tab behavior.
 
 ### Run your own commands
 

@@ -16,7 +16,7 @@ async fn steering_dismisses_a_real_approval_and_preserves_a_later_draft() -> Res
     let note = logged.turns[0].details().last().unwrap();
     assert!(note.ends_with("lead · waiting for approval"), "{note}");
     assert!(logged.turns[0].actions.is_empty());
-    ui.key(KeyEvent::new(K::F(2), Mod::NONE));
+    ui.key(KeyEvent::new(K::Char('g'), Mod::CONTROL));
     ui.paste_text("hold off");
     ui.key(KeyEvent::new(K::Enter, Mod::NONE));
     ui.edit = editor("draft after correction");

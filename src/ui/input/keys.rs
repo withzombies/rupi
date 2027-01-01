@@ -53,17 +53,15 @@ impl Ui {
         if self.command_key(k) {
             return None;
         }
-        if code == K::F(2)
+        if input::switch(k)
             && !self.inputs.is_empty()
             && matches!(self.panel, Panel::Question | Panel::None)
         {
-            // Switching on purpose is not typing on by accident.
-            self.composed = None;
-            self.panel = if self.panel == Panel::Question {
-                Panel::None
+            if self.panel == Panel::Question {
+                self.panel = Panel::None;
             } else {
-                Panel::Question
-            };
+                self.review_input();
+            }
             return None;
         }
         if self.panel == Panel::Question {

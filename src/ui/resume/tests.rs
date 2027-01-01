@@ -145,7 +145,7 @@ async fn replay_shows_delivered_steering_once_even_when_it_looks_like_an_interna
 }
 
 #[tokio::test]
-async fn a_saved_plan_selected_from_the_session_picker_waits_for_f2_and_uses_the_original_model()
+async fn a_saved_plan_selected_from_the_session_picker_waits_for_review_and_uses_the_original_model()
 -> Result<()> {
     use testing::{key, render};
     let (_root, mut ui, mut model) = testing::project()?;
@@ -189,8 +189,8 @@ async fn a_saved_plan_selected_from_the_session_picker_waits_for_f2_and_uses_the
     assert_eq!(ui.choice.as_ref().unwrap().id, "test");
     assert_eq!(ui.last_answer, "Write hello.txt");
     assert_eq!(ui.journal.as_ref().unwrap().id(), Some(plan.as_str()));
-    assert!(render(&mut ui, 78, 7).contains("F2 review"));
-    key(&mut ui, K::F(2), Mod::NONE);
+    assert!(render(&mut ui, 78, 7).contains("/decide"));
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     key(&mut ui, K::Enter, Mod::NONE);
     let run = model.next(&mut ui).await;
     assert_eq!(run.answers, ["Write hello.txt"]);

@@ -493,14 +493,14 @@ async fn a_saved_proposal_can_be_reviewed_and_approved_after_relaunching_rupi() 
     )?;
     first.expect("Use the existing parser")?;
     first.expect("Plan ready")?;
-    first.send("\x1bOQ")?;
-    first.expect("F2 review")?;
+    first.send("\x07")?;
+    first.expect("/decide")?;
     first.exit().await?;
 
     let mut second = Terminal::launch(&root, &base, &["--session-dir", "../logs", "-c"])?;
     second.expect("Use the existing parser")?;
-    second.expect("F2 review")?;
-    second.send("\x1bOQ")?;
+    second.expect("/decide")?;
+    second.send("/decide\r")?;
     second.expect("Implement now")?;
     second.send("\r")?;
     second.expect("Parser updated")?;

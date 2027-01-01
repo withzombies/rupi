@@ -164,6 +164,17 @@ impl Ui {
                 }
             }
             _ if !arg.is_empty() => return false,
+            "/decide" if !self.inputs.is_empty() => self.review_input(),
+            "/decide" => {
+                if !self.review_plan() {
+                    self.control_error("No plan or question is waiting");
+                }
+            }
+            "/draft" => {
+                if self.panel == Panel::Question {
+                    self.panel = Panel::None;
+                }
+            }
             "/stop" if self.busy() => self.cancel(),
             _ if !self.inputs.is_empty() => self.hint = "Answer the question first".into(),
             "/answer" => self.read_answer(),

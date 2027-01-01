@@ -53,7 +53,7 @@ async fn queuing_the_next_task_withdraws_an_unanswered_background_question() -> 
     model.next(&mut ui).await.call("ask_user_async", decision());
     let action = model.next(&mut ui).await;
     model.prompt(&mut ui).await;
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     ui.edit = editor("next task");
     key(&mut ui, K::Tab, Mod::NONE);
     action.call("ls", json!({"path":"."}));
@@ -170,7 +170,7 @@ async fn ordinary_questions_and_persistent_permissions_never_auto_answer() -> Re
 }
 
 #[tokio::test(start_paused = true)]
-async fn each_queued_question_gets_a_full_minute_and_f2_does_not_reset_it() {
+async fn each_queued_question_gets_a_full_minute_and_switching_does_not_reset_it() {
     let mut ui = ui();
     let timed = || {
         Prompt::question(
@@ -194,11 +194,11 @@ async fn each_queued_question_gets_a_full_minute_and_f2_does_not_reset_it() {
     key(&mut ui, K::Char('n'), Mod::NONE);
     assert!(!allowed.try_recv().unwrap());
     advance(Duration::from_secs(20)).await;
-    key(&mut ui, K::F(2), Mod::NONE);
+    key(&mut ui, K::Char('g'), Mod::CONTROL);
     ui.edit = editor("my new draft");
     let frame = render(&mut ui, 56, 15);
     assert!(
-        frame.contains("Auto #1 in 40s") && frame.contains("F2"),
+        frame.contains("Auto #1 in 40s") && frame.contains("^G"),
         "{frame}"
     );
     advance(Duration::from_secs(40)).await;
@@ -276,4 +276,45 @@ async fn typing_on_after_sending_a_draft_cannot_decide_a_revealed_approval() {
         key(&mut ui, K::Char(decision), Mod::NONE);
         assert_eq!(reply.try_recv().unwrap(), decision == 'y');
     }
+}
+
+#[tokio::test]
+async fn every_decision_is_reachable_by_typing_without_function_keys() {
+    let send = |ui: &mut Ui, text: &str| {
+        for c in text.chars() {
+            key(ui, K::Char(c), Mod::NONE);
+        }
+        key(ui, K::Enter, Mod::NONE);
+    };
+    // An approval and an open question during a run.
+    let mut ui = ui();
+    let _run = testing::mark_busy(&mut ui, Mode::Chat);
+    let mut reply = testing::approval(&mut ui, "lead", "Write?");
+    send(&mut ui, "/draft");
+    assert!(ui.panel == Panel::None && reply.try_recv().is_err());
+    assert!(render(&mut ui, 80, 6).contains("/decide question"));
+    send(&mut ui, "/decide");
+    assert!(ui.approving());
+    key(&mut ui, K::Char('y'), Mod::NONE);
+    assert!(reply.try_recv().unwrap());
+    let (prompt, mut answer) = Prompt::question("Where?".into(), vec![], None);
+    ui.request_input(prompt);
+    send(&mut ui, "/draft");
+    assert!(ui.panel == Panel::None && answer.try_recv().is_err());
+    send(&mut ui, "/decide");
+    send(&mut ui, "here");
+    assert_eq!(answer.try_recv().unwrap().as_deref(), Some("here"));
+
+    // A plan offered while the user is read-only.
+    let mut ui = testing::ui();
+    ui.submit("/read");
+    ui.offer_plan();
+    assert!(render(&mut ui, 80, 6).contains("Type /ask"));
+    send(&mut ui, "/draft");
+    assert!(!ui.plan.focused());
+    assert!(render(&mut ui, 80, 6).contains("Plan ready · /decide"));
+    ui.submit("/decide");
+    assert!(ui.plan.focused());
+    send(&mut ui, "/ask");
+    assert!(ui.plan.focused() && ui.settings.access == Access::Ask && !ui.busy());
 }

@@ -214,12 +214,17 @@ fn draw_activity(f: &mut Frame, ui: &Ui, area: Rect, activity: &Activity<'_>) {
     }
 }
 fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
+    // A slash only starts a command in an empty editor.
+    let switch = if ui.edit.is_empty() { "/decide" } else { "^G" };
     if !ui.hint.is_empty() {
         Line::from(ui.hint.clone()).fg(GOLD)
     } else if let Some(timer) = ui.inputs.front().and_then(Prompt::countdown) {
-        Line::from(format!(" F2 question · {timer} · Enter steer · Tab queue")).fg(GOLD)
+        Line::from(format!(
+            " {switch} question · {timer} · Enter steer · Tab queue"
+        ))
+        .fg(GOLD)
     } else if matches!(ui.plan, plan::PlanPrompt::Deferred(_)) && ui.shell_draft().is_none() {
-        Line::from(" Plan ready · F2 review").fg(GOLD)
+        Line::from(format!(" Plan ready · {switch}")).fg(GOLD)
     } else if let Some(sharing) = ui.shell_draft() {
         let scope = ui.shell_scope();
         let share = sharing.label();
@@ -245,7 +250,10 @@ fn hints(ui: &Ui, narrow: bool, activity: &Activity<'_>) -> Line<'static> {
         ))
         .fg(GOLD)
     } else if !ui.inputs.is_empty() {
-        Line::from(" F2 question · Esc stop · Enter steer · Tab queue").fg(GOLD)
+        Line::from(format!(
+            " {switch} question · Esc stop · Enter steer · Tab queue"
+        ))
+        .fg(GOLD)
     } else if ui.queue.paused && !ui.busy() {
         Line::from(" /queue · ⌥↓ resume · Esc clear draft").fg(GOLD)
     } else if ui.busy() && !ui.edit.is_empty() {

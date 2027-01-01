@@ -453,7 +453,7 @@ async fn typing_through_an_approval_cannot_accept_it() {
     u.key(KeyEvent::new(K::Char('y'), Mod::NONE));
     assert_eq!(u.edit.lines(), ["only"]);
     assert!(wait.try_recv().is_err());
-    u.key(KeyEvent::new(K::F(2), Mod::NONE));
+    u.key(KeyEvent::new(K::Char('g'), Mod::CONTROL));
     assert!(u.panel == Panel::Question);
     u.key(KeyEvent::new(K::Char('n'), Mod::NONE));
     assert!(!wait.try_recv().unwrap());
@@ -512,7 +512,9 @@ fn help_explains_every_idle_command_and_the_plan_decision() {
         "picker entries absent from help: {missing:?}"
     );
     for label in [
-        "F2",
+        "Ctrl-G",
+        "/decide",
+        "/draft",
         "Implement",
         "Esc",
         "/queue",

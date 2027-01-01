@@ -124,6 +124,13 @@ impl Ui {
         self.panel == Panel::Question && self.inputs.front().is_some_and(Prompt::permission)
     }
 
+    /// Return to the waiting prompt. Going there on purpose is not typing on
+    /// by accident, so the next key may decide.
+    pub(super) fn review_input(&mut self) {
+        self.composed = None;
+        self.panel = Panel::Question;
+    }
+
     pub(super) fn request_input(&mut self, prompt: Prompt) {
         self.inputs.push_back(prompt);
         if self.inputs.len() == 1 {
@@ -217,6 +224,10 @@ impl Ui {
                 self.answer(false);
             }
             K::Char('n') if permission && key.modifiers.is_empty() => self.answer(true),
+            K::Enter if !permission && self.answer.lines().join("\n").trim() == "/draft" => {
+                self.answer = editor("");
+                self.panel = Panel::None;
+            }
             K::Enter => self.answer(false),
             K::Char('j') if permission => self.scroll.by(4),
             K::Char('k') if permission => self.scroll.by(-4),

@@ -100,7 +100,7 @@ impl Ui {
         if let Deferred(choice) = self.plan
             && self.panel == Panel::None
             && self.commands.live().is_empty()
-            && key.code == K::F(2)
+            && input::switch(key)
         {
             self.plan = Focused(choice);
             return true;
@@ -109,9 +109,9 @@ impl Ui {
             return false;
         };
         match key.code {
+            _ if input::switch(key) => self.plan = Deferred(choice),
             K::Esc => self.dismiss_plan(),
             K::Char('c') if key.modifiers.contains(Mod::CONTROL) => self.dismiss_plan(),
-            K::F(2) => self.plan = Deferred(choice),
             K::Left | K::Right if !choice.revising && key.modifiers.is_empty() => {
                 let count = IMPLEMENTATIONS.len();
                 let step = if key.code == K::Right { 1 } else { count - 1 };
@@ -138,7 +138,32 @@ impl Ui {
         self.hint = "Plan kept · implementation skipped".into();
     }
 
-    fn submit_decision(&mut self, choice: Decision) {
+    /// Reopen the offer from the composer. Returns false if there is none.
+    pub(super) fn review_plan(&mut self) -> bool {
+        if let PlanPrompt::Deferred(choice) = self.plan {
+            self.plan = PlanPrompt::Focused(choice);
+        }
+        self.plan.focused()
+    }
+
+    fn submit_decision(&mut self, mut choice: Decision) {
+        // The revision box is the only editor here, so accept the commands
+        // that lead out of it. Any other text is feedback.
+        let typed = self.answer.lines().join("\n");
+        let typed = typed.trim();
+        if choice.revising
+            && (typed == "/draft" || typed == "/ask" && self.settings.access == Access::Read)
+        {
+            self.answer = editor("");
+            choice.revising = false;
+            self.plan = if typed == "/draft" {
+                PlanPrompt::Deferred(choice)
+            } else {
+                self.set_access(Access::Ask);
+                PlanPrompt::Focused(choice)
+            };
+            return;
+        }
         let (mode, text) = if choice.revising {
             let revision = self.answer.lines().join("\n");
             if revision.trim().is_empty() {
@@ -148,7 +173,7 @@ impl Ui {
             (Mode::Plan, format!("{REVISE}{revision}"))
         } else {
             if self.settings.access == Access::Read {
-                self.hint = "Read only · F2 then /ask to enable edits".into();
+                self.hint = "Read only · type /ask to enable edits".into();
                 return;
             }
             let mode = IMPLEMENTATIONS[choice.implementation].0;
@@ -192,7 +217,7 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
     let narrow = area.width < 52;
     let action = match (selected, read_only) {
         (false, _) => "Enter revise",
-        (true, true) => "F2 then /ask",
+        (true, true) => "Type /ask",
         (true, false) if narrow => "Enter run",
         (true, false) => "Enter implement",
     };
@@ -205,7 +230,7 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
         }
         let [title, body] = Layout::vertical([Length(1), Min(0)]).areas(area);
         if selected {
-            let key = if read_only { "F2 /ask" } else { "Enter" };
+            let key = if read_only { "/ask" } else { "Enter" };
             let mut label = format!(" Plan ready ←{name}→ {key}");
             if label.chars().count() > usize::from(area.width) {
                 label = format!(" ←{name}→ {key}");
@@ -279,9 +304,9 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
     } else if narrow || read_only {
         format!(" {action} · ←/→ Mode · Esc")
     } else if area.width < 70 {
-        format!(" {action} · ←/→ Mode · Esc · F2 draft")
+        format!(" {action} · ←/→ Mode · Esc · ^G draft")
     } else {
-        format!(" ←/→ Mode · {action} · Type to revise · Esc dismiss · F2 draft")
+        format!(" ←/→ Mode · {action} · Type to revise · Esc dismiss · ^G draft")
     };
     f.render_widget(hint.fg(GOLD), keys);
 }

@@ -13,11 +13,11 @@ fn reading_the_previous_answer_keeps_a_pending_approval_and_its_return_position(
     assert!(render(&mut u, 40, 9).contains("Evidence"));
     let mut approval = testing::approval(&mut u, "lead", "Run checks?");
     assert!(u.approving());
-    key(&mut u, K::F(2), Mod::NONE);
+    key(&mut u, K::Char('g'), Mod::CONTROL);
     key(&mut u, K::Char('r'), Mod::ALT);
     assert!(u.panel == Panel::None && u.hint.contains("question"));
     assert!(approval.try_recv().is_err());
-    key(&mut u, K::F(2), Mod::NONE);
+    key(&mut u, K::Char('g'), Mod::CONTROL);
     key(&mut u, K::Esc, Mod::NONE);
     assert!(!approval.try_recv().unwrap());
     assert!(render(&mut u, 40, 9).contains("Evidence"));
