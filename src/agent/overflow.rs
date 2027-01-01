@@ -3,6 +3,9 @@ use super::*;
 
 use crate::context::{self, ENTRY_BYTES, Notice};
 
+/// About 64k tokens.
+const LARGE_BYTES: usize = 256 * 1024;
+
 fn excerpt(text: &str) -> String {
     context::excerpt(text, ENTRY_BYTES)
 }
@@ -130,12 +133,32 @@ impl TurnInput {
         {
             return false;
         }
+        self.restart(history);
+        true
+    }
+
+    /// Whether the next request carries a large conversation. This is a local
+    /// estimate at four bytes a token, since a failed reply may omit usage.
+    pub fn is_large(&mut self, history: &[Message]) -> bool {
+        let bytes = self.messages(history).iter().map(|m| match m {
+            Message::User(text) | Message::UserImages { text, .. } => text.len(),
+            Message::Assistant(r) => {
+                let calls = r.calls.iter().map(|c| c.args.to_string().len());
+                r.text.len() + r.reasoning.len() + calls.sum::<usize>()
+            }
+            Message::Results(results) => results.iter().map(|r| r.content.len()).sum(),
+        });
+        bytes.sum::<usize>() > LARGE_BYTES
+    }
+
+    /// Restart inference from local excerpts after unusable replies.
+    /// Later history is appended as usual. The full transcript is unchanged.
+    pub fn restart(&mut self, history: &[Message]) {
         self.reduced = Some(Reduced {
             messages: self.reduce(history),
             copied: history.len(),
             overflow_at: Some(history.len()),
         });
-        true
     }
 
     pub fn swarm_posts(&mut self, history: &mut Vec<Message>, status: &str, posts: &str) {

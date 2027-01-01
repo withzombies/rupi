@@ -641,13 +641,16 @@ impl HttpModel {
             && r.tools.len() == 1
             && r.options.max_tokens.is_some_and(|n| n <= 2048);
         // Qwen can spend the entire launch reasoning about the previous
-        // inspection tools. Only the forced assignment needs a direct call.
+        // inspection tools, so the forced assignment needs a direct call.
+        // Elsewhere it keeps reasoning until an attempt yields nothing. It can
+        // repeat the same loop on the retry unless reasoning is off.
         let direct = (ep.uses_template(Template::Nemo)
-            && (short_named_call || r.options.prefer_direct))
+            && (short_named_call || r.options.prefer_direct || r.options.direct_retry))
             || (ep.uses_template(Template::Qwen)
-                && r.options.prefer_direct
-                && r.options.require_tool
-                && matches!(r.tools, [tool] if tool.name == "subagent"));
+                && (r.options.direct_retry
+                    || (r.options.prefer_direct
+                        && r.options.require_tool
+                        && matches!(r.tools, [tool] if tool.name == "subagent"))));
         let effort = if ep.effort.is_none() && direct {
             Some(Effort::None)
         } else {
@@ -736,6 +739,17 @@ impl std::fmt::Display for OutputLimit {
 }
 impl std::error::Error for OutputLimit {}
 
+/// The cause of an `OutputLimit` when no answer or tool call had started.
+/// A long edit that was cut off is not one of these.
+#[derive(Debug)]
+pub struct ReasoningOnly;
+impl std::fmt::Display for ReasoningOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the model produced only reasoning")
+    }
+}
+impl std::error::Error for ReasoningOnly {}
+
 /// Anthropic signs its thinking and expects the blocks back in order with the
 /// tool results that follow. Kept in memory only, for the model that wrote it.
 #[derive(Clone, Default, Debug)]
@@ -814,6 +828,17 @@ impl Output {
         if !s.is_empty() {
             self.reply.text.push_str(s);
             (r.delta)(s)
+        }
+    }
+    fn cutoff(&self) -> anyhow::Error {
+        let limit = OutputLimit(self.max_tokens);
+        if !self.reply.reasoning.trim().is_empty()
+            && self.reply.text.trim().is_empty()
+            && self.calls.is_empty()
+        {
+            anyhow::Error::from(ReasoningOnly).context(limit)
+        } else {
+            limit.into()
         }
     }
     fn has_output(&self) -> bool {
@@ -941,7 +966,7 @@ impl Output {
                     }
                 }
                 if limited {
-                    return Err(OutputLimit(self.max_tokens).into());
+                    return Err(self.cutoff());
                 }
                 self.finished |= stopped;
             }
@@ -984,7 +1009,7 @@ impl Output {
                     .as_str()
                     .unwrap_or_else(|| string(&v["delta"]["stop_reason"]));
                 match stop {
-                    "max_tokens" => return Err(OutputLimit(self.max_tokens).into()),
+                    "max_tokens" => return Err(self.cutoff()),
                     // A full window needs less input, not a shorter answer.
                     "model_context_window_exceeded" => {
                         return Err(InputOverflow(format!("provider stopped: {stop}")).into());
@@ -1117,7 +1142,7 @@ impl Model for HttpModel {
         // Downgrade each optional hint at most once, and only on an explicit
         // pre-generation rejection. Never change a user's effort setting.
         while matches!(response.status().as_u16(), 400 | 422)
-            && (r.options.require_tool || r.options.prefer_direct)
+            && (r.options.require_tool || r.options.prefer_direct || r.options.direct_retry)
         {
             let status = response.status();
             let msg = response.text().await?;

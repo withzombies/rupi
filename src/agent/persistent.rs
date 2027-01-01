@@ -162,6 +162,7 @@ pub(super) struct Work {
     reports: usize,
     solo_steps: u8,
     idle: u32,
+    stalls: u32,
     recent: Recent,
     progressed: bool,
     checked: bool,
@@ -327,12 +328,62 @@ impl Work {
     }
 
     pub(super) fn check_idle(&self, agent: &Agent) -> Result<()> {
+        let idle = self.idle.saturating_add(self.stalls);
         ensure!(
-            agent.max_idle_steps.is_none_or(|n| self.idle < n),
-            "Persistent lead stopped after {} steps with no new evidence",
-            self.idle
+            agent.max_idle_steps.is_none_or(|n| idle < n),
+            "Persistent lead stopped after {idle} steps with no new evidence"
         );
         Ok(())
+    }
+
+    /// Continue from a short context, since a long one can hold the pattern
+    /// the model keeps repeating. Workers, the board and the checklist stay.
+    pub(super) fn restart(
+        run: &Run<'_>,
+        history: &mut Vec<Message>,
+        input: &mut overflow::TurnInput,
+        mut hint: String,
+    ) {
+        input.restart(history);
+        hint.push_str(" Earlier context was shortened. Check current files before relying on it.");
+        let open = open_items(&run.board.todos.lock().unwrap());
+        if open.as_array().is_some_and(|items| !items.is_empty()) {
+            hint.push_str(&format!(" Remaining checklist: {open}."));
+        }
+        if run.mode.is_swarm() {
+            hint.push_str(&format!(" {}", run.board.pool.status(run.who)));
+        }
+        history.push(Message::User(hint));
+    }
+
+    /// Keep the run alive when the model repeatedly spends its whole output
+    /// budget. These steps count as idle.
+    pub(super) async fn recover(
+        &mut self,
+        agent: &Agent,
+        run: &Run<'_>,
+        history: &mut Vec<Message>,
+        input: &mut overflow::TurnInput,
+        delay_ms: u64,
+        hint: String,
+    ) {
+        self.stalls = self.stalls.saturating_add(1);
+        Self::restart(run, history, input, hint);
+        if agent
+            .max_idle_steps
+            .is_some_and(|n| self.idle.saturating_add(self.stalls) >= n)
+            || run.board.has_queued_turn()
+        {
+            return;
+        }
+        agent.observer.event(
+            run.who,
+            Event::Next(&format!(
+                "Output limit reached again. Resting {}s, then continuing from a shorter context. Full transcript retained.",
+                delay_ms / 1000
+            )),
+        );
+        let _ = agent.rest(run, delay_ms).await;
     }
     pub(super) async fn after_step(
         &mut self,
@@ -342,6 +393,7 @@ impl Work {
     ) {
         if std::mem::take(&mut self.progressed) || run.board.has_messages() {
             self.idle = 0;
+            self.stalls = 0;
             return;
         }
         self.idle = self.idle.saturating_add(1);

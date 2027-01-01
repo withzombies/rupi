@@ -192,11 +192,13 @@ async fn qwen_swarm_assignments_keep_the_endpoint_budget_even_after_a_cutoff() -
         config.providers.insert("local".into(), endpoint);
         let catalog = config.discover().await;
         let choice = &catalog.models[0];
-        let agent = Agent::new(
+        let mut agent = Agent::new(
             Arc::new(choice.endpoint.model(&choice.id)),
             tools::Workspace::new(dir.path())?,
         );
         assert_eq!(agent.workers, workers);
+        // Without a request cap, a persistent lead keeps trying to launch.
+        agent.max_requests = Some(3);
         let mut session = Session::default();
         let error = agent
             .run(&mut session, "implement it", Mode::PersistentSwarm)
@@ -222,6 +224,56 @@ async fn qwen_swarm_assignments_keep_the_endpoint_budget_even_after_a_cutoff() -
                 (effort == Some(Effort::High)).then_some("high")
             );
             assert!(!body["messages"].to_string().contains("unfinished"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn qwen_turns_reasoning_off_only_for_the_retry_after_a_cutoff() -> anyhow::Result<()> {
+    for (effort, label) in [
+        (None, None),
+        (Some(Effort::Default), None),
+        (Some(Effort::High), Some("high")),
+    ] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("SPEC.md"), "Build a parser")?;
+        let (base, handle) = server(vec![
+            qwen_catalog(2),
+            sse(vec![
+                json!({"choices":[{"delta":{"reasoning_content":"OK, calling read now."}}]}),
+                json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+            ]),
+            reply(json!({"tool_calls":[{"id":"read","function":{
+                "name":"read","arguments":{"path":"SPEC.md"}
+            }}]})),
+            reply(json!({"content":"done"})),
+        ]);
+        let mut config = discovery::Config::default();
+        let mut endpoint = Endpoint::new(Api::OpenAi, base, None)?;
+        endpoint.effort = effort;
+        config.providers.insert("local".into(), endpoint);
+        let catalog = config.discover().await;
+        let choice = &catalog.models[0];
+        let agent = Agent::new(
+            Arc::new(choice.endpoint.model(&choice.id)),
+            tools::Workspace::new(dir.path())?,
+        );
+        let answer = agent
+            .run(&mut Session::default(), "read the spec", Mode::Chat)
+            .await?;
+        assert_eq!(answer, "done");
+        let requests = handle.join().unwrap();
+        // The retry has the full tool set, unlike a forced assignment.
+        assert!(requests[2].1["tools"].as_array().unwrap().len() > 1);
+        let thinking = requests[1..]
+            .iter()
+            .map(|(_, body)| body["enable_thinking"].as_bool())
+            .collect::<Vec<_>>();
+        let retry = effort.is_none().then_some(false);
+        assert_eq!(thinking, [None, retry, None], "{effort:?}");
+        for (_, body) in &requests[1..] {
+            assert_eq!(body["reasoning_effort"].as_str(), label);
         }
     }
     Ok(())
@@ -558,5 +610,57 @@ async fn nemo_swarm_can_have_31_workers_and_a_lead_in_flight() -> anyhow::Result
         tokio::try_join!(client, provider)
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cutoff_reports_whether_any_answer_or_call_had_started() -> anyhow::Result<()> {
+    let thought = json!({"reasoning_content":"OK, calling board now."});
+    let call = json!({"tool_calls":[{"index":0,"id":"w","function":{"name":"write","arguments":"{\"pa"}}]});
+    let open = |deltas: Vec<Value>| {
+        let mut events = deltas
+            .into_iter()
+            .map(|d| json!({"choices":[{"delta":d}]}))
+            .collect::<Vec<_>>();
+        events.push(json!({"choices":[{"delta":{},"finish_reason":"length"}]}));
+        sse(events)
+    };
+    let anthropic = |last: Option<Value>| {
+        let mut events = vec![
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"hm"}}),
+        ];
+        events.extend(last);
+        events.push(json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}));
+        sse(events)
+    };
+    let tool = json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"w","name":"write","input":{}}});
+    for (api, body, only) in [
+        (Api::OpenAi, open(vec![thought.clone()]), true),
+        (Api::OpenAi, open(vec![thought.clone(), call]), false),
+        (
+            Api::OpenAi,
+            open(vec![thought, json!({"content":"Done"})]),
+            false,
+        ),
+        (Api::OpenAi, open(vec![]), false),
+        (Api::Anthropic, anthropic(None), true),
+        (Api::Anthropic, anthropic(Some(tool)), false),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let (base, handle) = server(vec![body]);
+        let mut agent = Agent::new(
+            Arc::new(Endpoint::new(api, base, None)?.model("m")),
+            tools::Workspace::new(dir.path())?,
+        );
+        agent.max_steps = 1;
+        let error = agent
+            .run(&mut Session::default(), "hello", Mode::Chat)
+            .await
+            .unwrap_err();
+        handle.join().unwrap();
+        assert!(error.is::<OutputLimit>(), "{error:#}");
+        assert_eq!(error.is::<ReasoningOnly>(), only, "{error:#}");
+        assert!(error.to_string().contains("request limit"));
+    }
     Ok(())
 }

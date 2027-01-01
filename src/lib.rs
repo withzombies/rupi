@@ -143,6 +143,10 @@ pub struct StepOptions {
     /// Prefer a direct response for this step on a compatible automatic
     /// profile. Never overrides a user's explicit effort setting.
     pub prefer_direct: bool,
+    /// The previous attempt produced no usable reply, for example by spending
+    /// its output budget on reasoning. Compatible automatic profiles disable
+    /// reasoning for this step. Never overrides an explicit effort setting.
+    pub direct_retry: bool,
 }
 
 /// Progress on arguments still being generated. Partial arguments are never

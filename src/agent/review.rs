@@ -267,6 +267,7 @@ impl<'a> Reviewer<'a> {
                     require_tool: true,
                     max_tokens: Some(if attempt == 0 { 2048 } else { 4096 }),
                     prefer_direct: attempt > 0,
+                    direct_retry: attempt > 0,
                 },
             );
             let queued = async {

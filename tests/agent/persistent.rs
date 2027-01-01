@@ -1022,3 +1022,213 @@ async fn a_user_limit_first_warns_about_workers_that_are_still_active() -> Resul
     assert!(warned[0].contains("dev"), "{warned:?}");
     Ok(())
 }
+
+type Attempts = Arc<std::sync::Mutex<Vec<(usize, bool)>>>;
+
+/// Cut off every attempt after the first tool result until `failures` is
+/// spent, then stop at the user's limit. Returns the sizes and direct flags.
+fn cut_off(failures: usize) -> (Arc<dyn Model>, Attempts) {
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = seen.clone();
+    let model = respond(move |r| {
+        let mut seen = log.lock().unwrap();
+        let history = format!("{:?}", r.messages);
+        seen.push((history.len(), r.options.direct_retry));
+        if seen.len() == 1 {
+            return Ok(call("read", json!({"path":"notes.txt"})));
+        }
+        // The task and its stopping condition survive every restart.
+        assert!(history.contains("stop after verification"));
+        if seen.len() <= failures + 1 {
+            return Err(http::OutputLimit(32768).into());
+        }
+        Ok(call(
+            "finish_persistent",
+            json!({"status":"user_limit","limit":"stop after verification","summary":"Checked","evidence":"Verified"}),
+        ))
+    });
+    (model, seen)
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_cutoffs_restart_from_a_short_context_without_ending_the_run() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    std::fs::write(d.path().join("notes.txt"), "detail\n".repeat(2000))?;
+    let mut a = agent(&d);
+    let (model, seen) = cut_off(5);
+    a.model = model;
+    let start = tokio::time::Instant::now();
+    let mut session = Session::default();
+    let answer = a
+        .run(
+            &mut session,
+            "check the notes and stop after verification",
+            Mode::Persistent,
+        )
+        .await?;
+    assert!(answer.contains("User limit reached"), "{answer}");
+    // Four pauses follow the ordinary retry.
+    assert!(start.elapsed() >= Duration::from_secs(2 + 4 + 8 + 16));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    let direct = seen.iter().map(|(_, direct)| *direct).collect::<Vec<_>>();
+    assert_eq!(direct, [false, false, true, true, true, true, true]);
+    // The first retry keeps the context. Later ones use excerpts and do not
+    // grow with each failure.
+    assert!(seen[2].0 > 10_000, "{seen:?}");
+    for (size, _) in &seen[3..] {
+        assert!(*size < 4_000, "{seen:?}");
+    }
+    // The saved transcript still has the complete result.
+    let saved = format!("{:?}", session.messages);
+    assert!(saved.len() > 10_000 && !saved.contains("interrupted"));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_cutoffs_respect_idle_and_request_limits_and_bounded_modes() -> Result<()> {
+    for (mode, idle, requests, expected, attempts) in [
+        (Mode::Persistent, Some(2), None, "no new evidence", 4),
+        (
+            Mode::Persistent,
+            None,
+            Some(5),
+            "32768-token request limit",
+            5,
+        ),
+        (Mode::Chat, None, None, "32768-token request limit", 3),
+    ] {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("notes.txt"), "detail")?;
+        let mut a = agent(&d);
+        a.max_idle_steps = idle;
+        a.max_requests = requests;
+        let (model, seen) = cut_off(usize::MAX - 1);
+        a.model = model;
+        let error = a
+            .run(
+                &mut Session::default(),
+                "check the notes and stop after verification",
+                mode,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains(expected),
+            "{mode:?} {error:#}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), attempts, "{mode:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_persistent_swarm_keeps_trying_to_launch_after_repeated_cutoffs() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    let lead = AtomicUsize::new(0);
+    a.model = respond(move |r| {
+        if r.agent != "lead" {
+            return Ok(say("worker finished"));
+        }
+        let n = lead.fetch_add(1, Ordering::SeqCst);
+        if n < 4 {
+            assert_eq!(r.tools[0].name, "subagent");
+            if n > 1 {
+                let Some(Message::User(hint)) = r.messages.last() else {
+                    panic!("missing retry instruction")
+                };
+                assert!(
+                    hint.contains("tasks array") && hint.contains("Worker slots"),
+                    "{hint}"
+                );
+            }
+            return Err(http::OutputLimit(32768).into());
+        }
+        if !format!("{:?}", r.messages).contains("Started ") {
+            return Ok(call(
+                "subagent",
+                json!({"tasks":[{"name":"api","task":"check the api"}]}),
+            ));
+        }
+        if !format!("{:?}", r.messages).contains("worker finished") {
+            return Ok(call("board", json!({"wait":30})));
+        }
+        Ok(call(
+            "finish_persistent",
+            json!({"status":"user_limit","limit":"stop after verification","summary":"Checked","evidence":"Verified"}),
+        ))
+    });
+    let mut session = Session::default();
+    let answer = a
+        .run(
+            &mut session,
+            "check the api and stop after verification",
+            Mode::PersistentSwarm,
+        )
+        .await?;
+    assert!(answer.contains("User limit reached"), "{answer}");
+    assert!(!session.posts.is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reasoning_loop_over_a_long_context_restarts_before_it_can_repeat() -> Result<()> {
+    let limit = || anyhow::Error::from(http::OutputLimit(32768));
+    let looped = || anyhow::Error::from(http::ReasoningOnly).context(http::OutputLimit(32768));
+    // Only a lead stuck in reasoning over a long conversation loses context.
+    for (mode, reasoning, bytes, restarts) in [
+        (Mode::Persistent, true, 300_000, true),
+        (Mode::Persistent, false, 300_000, false),
+        (Mode::Persistent, true, 100_000, false),
+        (Mode::Chat, true, 300_000, false),
+    ] {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("notes.txt"), "detail")?;
+        let mut a = agent(&d);
+        let seen = Attempts::default();
+        let log = seen.clone();
+        a.model = respond(move |r| {
+            let mut seen = log.lock().unwrap();
+            let history = format!("{:?}", r.messages);
+            assert!(history.contains("stop after verification"));
+            seen.push((history.len(), r.options.direct_retry));
+            // Loop, recover for one step, loop again, then recover and stop.
+            match seen.len() {
+                1 | 3 => Err(if reasoning { looped() } else { limit() }),
+                2 => Ok(call("read", json!({"path":"notes.txt"}))),
+                _ if mode == Mode::Chat => Ok(say("Checked")),
+                _ => Ok(call(
+                    "finish_persistent",
+                    json!({"status":"user_limit","limit":"stop after verification","summary":"Checked","evidence":"Verified"}),
+                )),
+            }
+        });
+        let mut session = Session {
+            messages: vec![
+                Message::User("x".repeat(bytes)),
+                Message::Assistant(say("noted")),
+            ],
+            ..Default::default()
+        };
+        let start = tokio::time::Instant::now();
+        a.run(
+            &mut session,
+            "check the notes and stop after verification",
+            mode,
+        )
+        .await?;
+        let seen = seen.lock().unwrap();
+        // Reasoning is off for each retry and back on after a usable reply.
+        let direct = seen.iter().map(|(_, direct)| *direct).collect::<Vec<_>>();
+        assert_eq!(direct, [false, true, false, true], "{mode:?}");
+        assert!(seen[0].0 > bytes);
+        for (size, _) in &seen[1..] {
+            assert_eq!(*size < 4_000, restarts, "{mode:?} {reasoning} {seen:?}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(format!("{:?}", session.messages).len() > bytes);
+    }
+    Ok(())
+}

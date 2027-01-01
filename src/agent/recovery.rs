@@ -7,6 +7,7 @@ pub(super) struct Recovery {
     truncated: bool,
     invalid: bool,
     direct: bool,
+    stalls: u32,
 }
 
 pub(super) enum Decision {
@@ -16,6 +17,34 @@ pub(super) enum Decision {
         notice: String,
         prompt: &'static str,
     },
+}
+
+/// The pause and instruction before another attempt by a persistent lead.
+pub(super) struct Stall {
+    pub delay_ms: u64,
+    pub prompt: &'static str,
+}
+
+/// A launch retry still needs a step to collect worker reports.
+fn can_retry(stage: Stage, remaining: usize) -> bool {
+    remaining > 1 && (stage != Stage::Assign || remaining > 2)
+}
+
+fn cutoff_prompt(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Inspect => {
+            "[rupi] Inspection reached the output limit. Nothing ran. Make one brief inspection call for the most useful missing fact."
+        }
+        Stage::Assign => {
+            "[rupi] The assignment was cut off. Nothing ran. Call subagent once with a tasks array. Start independent work now. Omit inputs and after on this retry. Use one sentence per task and put common constraints in shared. Investigate only the blocked part. For review-only work or questions ask for findings only."
+        }
+        Stage::Regroup => {
+            "[rupi] Regrouping was cut off. Nothing ran. Call subagent for independent work or continue_solo for a serial check. Respect stops and limits."
+        }
+        _ => {
+            "[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits."
+        }
+    }
 }
 
 impl Recovery {
@@ -28,15 +57,38 @@ impl Recovery {
             Stage::Assign | Stage::Regroup => (true, None),
             _ => (false, None),
         };
+        let direct_retry = std::mem::take(&mut self.direct);
         StepOptions {
             require_tool,
             max_tokens: cap.map(|n| if self.truncated { n * 2 } else { n }),
             // Inspection chooses files. Let the lead plan assignments once
             // it has their contents, without an earlier speculative plan.
-            prefer_direct: std::mem::take(&mut self.direct)
+            prefer_direct: direct_retry
                 || stage.launching()
                 || (mode == Mode::Plan && !self.invalid),
+            direct_retry,
         }
+    }
+
+    /// A persistent lead outlives repeated cutoffs. Each one earns a longer
+    /// pause, and the next attempt stays direct. Other failures still end
+    /// the turn. Call this only after `accept` has returned the error.
+    pub fn stall(
+        &mut self,
+        error: &anyhow::Error,
+        stage: Stage,
+        remaining: usize,
+    ) -> Option<Stall> {
+        if !error.is::<http::OutputLimit>() || !can_retry(stage, remaining) {
+            return None;
+        }
+        self.direct = true;
+        let delay_ms = (2_000 << self.stalls.min(5)).min(60_000);
+        self.stalls = self.stalls.saturating_add(1);
+        Some(Stall {
+            delay_ms,
+            prompt: cutoff_prompt(stage),
+        })
     }
 
     pub fn accept(
@@ -45,8 +97,7 @@ impl Recovery {
         stage: Stage,
         remaining: usize,
     ) -> Result<Decision> {
-        // A launch retry still needs a step to collect worker reports.
-        let can_retry = remaining > 1 && (stage != Stage::Assign || remaining > 2);
+        let can_retry = can_retry(stage, remaining);
         match result {
             Err(e) if e.is::<sdk::InvalidCall>() && !self.invalid && can_retry => {
                 self.invalid = true;
@@ -70,12 +121,7 @@ impl Recovery {
                     notice: "Output limit reached. Discarding incomplete calls and retrying once with a smaller step.".into(),
                     // The launch stages cannot edit files. Ask only for an
                     // action the retry can actually execute.
-                    prompt: match stage {
-                        Stage::Inspect => "[rupi] Inspection reached the output limit. Nothing ran. Make one brief inspection call for the most useful missing fact.",
-                        Stage::Assign => "[rupi] The assignment was cut off. Nothing ran. Call subagent once with a tasks array. Start independent work now. Omit inputs and after on this retry. Use one sentence per task and put common constraints in shared. Investigate only the blocked part. For review-only work or questions ask for findings only.",
-                        Stage::Regroup => "[rupi] Regrouping was cut off. Nothing ran. Call subagent for independent work or continue_solo for a serial check. Respect stops and limits.",
-                        _ => "[rupi] Your last response hit the output limit. No tool from it ran. Use minimal reasoning and a single small, complete tool call or a concise answer. Split large files across focused edits.",
-                    },
+                    prompt: cutoff_prompt(stage),
                 })
             }
             Err(e) => Err(e),

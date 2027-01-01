@@ -90,7 +90,7 @@ impl Agent {
                 } else {
                     result
                 };
-                let Some(reply) = turn.accept(self, &run, history, result, remaining)? else {
+                let Some(reply) = turn.accept(self, &run, history, result, remaining).await? else {
                     continue;
                 };
                 history.push(Message::Assistant(reply.clone()));
@@ -340,7 +340,7 @@ impl TurnState<'_> {
         };
         (step, reminder)
     }
-    fn accept(
+    async fn accept(
         &mut self,
         agent: &Agent,
         run: &Run<'_>,
@@ -349,7 +349,40 @@ impl TurnState<'_> {
         remaining: usize,
     ) -> Result<Option<Reply>> {
         let who = run.who;
-        let mut reply = match self.recovery.accept(result, self.stage, remaining) {
+        // Inspection has a tiny budget, so a cutoff there is not a loop.
+        let looped = self.stage != Stage::Inspect
+            && result
+                .as_ref()
+                .is_err_and(|e| e.is::<http::ReasoningOnly>());
+        let hint = |prompt: &str| {
+            let mut hint = prompt.to_owned();
+            if self.stage == Stage::Assign {
+                hint.push(' ');
+                hint.push_str(agent.assignment_example());
+            }
+            hint
+        };
+        let decision = self.recovery.accept(result, self.stage, remaining);
+        if let Err(error) = &decision
+            && run.lead()
+            && run.mode.is_persistent()
+            && run.board.remaining_requests(agent) > 0
+            && let Some(stall) = self.recovery.stall(error, self.stage, remaining)
+        {
+            let hint = hint(stall.prompt);
+            self.persistence
+                .recover(
+                    agent,
+                    run,
+                    history,
+                    &mut self.turn_input,
+                    stall.delay_ms,
+                    hint,
+                )
+                .await;
+            return Ok(None);
+        }
+        let mut reply = match decision {
             Err(error)
                 if run.lead()
                     && run.mode.is_persistent()
@@ -375,12 +408,22 @@ impl TurnState<'_> {
             Ok(recovery::Decision::Ready(reply)) => reply,
             Ok(recovery::Decision::Retry { notice, prompt }) => {
                 agent.observer.event(who, Event::Next(&notice));
-                let mut hint = prompt.to_owned();
-                if self.stage == Stage::Assign {
-                    hint.push(' ');
-                    hint.push_str(agent.assignment_example());
+                let hint = hint(prompt);
+                // Reasoning returns after one usable reply. Over the same long
+                // context it can loop again, so shorten that context now.
+                if looped
+                    && run.lead()
+                    && run.mode.is_persistent()
+                    && self.turn_input.is_large(history)
+                {
+                    agent.observer.event(
+                        who,
+                        Event::Next("The model got stuck reasoning over a long context. Continuing from a shorter one. Full transcript retained."),
+                    );
+                    persistent::Work::restart(run, history, &mut self.turn_input, hint);
+                } else {
+                    history.push(Message::User(hint));
                 }
-                history.push(Message::User(hint));
                 return Ok(None);
             }
             Ok(recovery::Decision::Delegate) => {

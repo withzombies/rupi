@@ -113,3 +113,44 @@ fn a_cutoff_during_regroup_keeps_solo_available_but_regular_work_can_still_edit(
         assert_eq!(prompt.contains("focused edits"), stage == Stage::Work);
     }
 }
+
+#[test]
+fn repeated_cutoffs_stay_direct_and_back_off_until_a_usable_reply() {
+    let cutoff = || anyhow::Error::from(http::OutputLimit(32768));
+    let mut policy = Recovery::default();
+    assert!(!policy.options(Mode::Persistent, Stage::Work).direct_retry);
+    assert!(matches!(
+        policy.accept(Err(cutoff()), Stage::Work, 100),
+        Ok(Decision::Retry { .. })
+    ));
+    let mut delays = vec![];
+    for _ in 0..8 {
+        assert!(policy.options(Mode::Persistent, Stage::Work).direct_retry);
+        let Err(error) = policy.accept(Err(cutoff()), Stage::Work, 100) else {
+            panic!("only the persistent lead may continue")
+        };
+        delays.push(policy.stall(&error, Stage::Work, 100).unwrap().delay_ms);
+    }
+    assert_eq!(
+        delays,
+        [2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]
+    );
+    // No pause without a step left to use afterwards.
+    assert!(policy.stall(&cutoff(), Stage::Work, 1).is_none());
+    assert!(policy.stall(&cutoff(), Stage::Assign, 2).is_none());
+    assert!(
+        policy
+            .stall(&anyhow::anyhow!("connection closed"), Stage::Work, 100)
+            .is_none()
+    );
+    let reply = Reply {
+        text: "done".into(),
+        ..Default::default()
+    };
+    assert!(policy.accept(Ok(reply), Stage::Work, 100).is_ok());
+    assert!(!policy.options(Mode::Persistent, Stage::Work).direct_retry);
+    assert_eq!(
+        policy.stall(&cutoff(), Stage::Work, 100).unwrap().delay_ms,
+        2000
+    );
+}
