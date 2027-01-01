@@ -51,7 +51,7 @@ Use `rupi --workflow` for a swarm that can queue a test writer until an interfac
 | Reviewed | A separate reviewer can suggest one follow-up after each answer. The lead carries it out. Repeated advice ends the loop. |
 | Swarm | Named workers and the lead coordinate through a shared message board. The lead integrates and checks the results. |
 
-Use `/plan` or `--plan` to turn a request into ordered tasks. For a broad change, Rupi looks for relevant code and tests, names the files or symbols each task touches, and explains dependencies, parallel work and how to verify each result. It calls out assumptions and recommends defaults for open decisions.
+Use `/plan` or `--plan` to turn a request into ordered tasks. For a broad change, Rupi looks for what already works and what is missing for each requested outcome. It should split large steps into independently testable changes, name the files or symbols each touches, and explain which tasks can run in parallel. Where one task depends on another, the plan should say what passes between them. For a blocked feature, look for the decision needed, the work that can proceed now and how to verify the feature once delivered.
 
 When a step and a model request remain, the lead checks its draft once against your request and the evidence it collected. This extra call has no tools. Only the resulting proposal is offered for approval. If the check fails, you get the draft marked **unreviewed**. At the step or request limit, Rupi returns the available plan without an extra call. The local request log can still contain the draft. `/review` remains a read-only diff review.
 
@@ -69,7 +69,7 @@ Rupi instructs agents to stage or commit only when asked for the current task or
 
 The lead can use `update_plan` in any mode to keep a progress checklist. Open it with **Alt-T** or `/todo`. Updating the checklist leaves the mode and permissions unchanged.
 
-For a goal with several deliverables, Rupi asks the lead to put a short checklist in the same batch as its first useful action. The lead should order tasks by dependency, give each outcome an acceptance check and look once for gaps or duplicate work. Simple goals can go straight to work. This guidance adds no separate planning request or approval step.
+For a goal with several deliverables, Rupi asks the lead to put a short checklist in the same batch as its first useful action. Each requested outcome gets its own item and an observable acceptance check. For example, if you ask for import and export, the checklist should cover both loading a valid file and saving one that another client can open. Blocked items stay visible while independent work continues. Simple goals can go straight to work. This guidance adds no separate planning request or approval step.
 
 Goal and persistent checklists belong to their objective. A same-mode `continue` or `/objective resume` restores its list, even after a separate chat. Starting another objective, revising it or clearing it retires its old list.
 

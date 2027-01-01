@@ -18,7 +18,9 @@ pub(super) async fn plan(
     }));
     messages.push(Message::User(
         "[rupi plan self-review] Check the preceding draft against the user's request, latest feedback and observed evidence. \
-         Correct missing requirements, unsupported file names, unsafe ordering, overlapping ownership and weak acceptance tests. \
+         For each requested outcome, find the changes and end-to-end check that deliver it. Correct missing requirements and unsupported file names. \
+         Split oversized steps at testable boundaries. Fix unsafe ordering and overlapping ownership. Name the producer, consumer and handoff for real dependencies. \
+         For a blocked outcome, show its next decision, what can proceed independently and the work and final acceptance test after unblocking. \
          Keep the original scope. Return only the complete, ready-to-approve plan, even if unchanged. Do not describe the review or execute anything.".into()
     ));
     let system = agent.prompt(run, &[], Stage::Report, Access::Read) + &files.nested_context();

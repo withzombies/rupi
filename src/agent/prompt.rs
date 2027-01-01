@@ -127,12 +127,13 @@ impl Agent {
     pub(super) fn launch_hint(&self) -> String {
         let access = self.current_access();
         let shared = "Workers do not see your conversation. Put exact requested signatures, constraints and checks once in shared.";
+        let coverage = "Cover each requested outcome. For changes choose the smallest complete behavior you can deliver now. Assign its code path, failure cases and runnable tests to named owners. Additional outcomes can follow in later batches. Isolate only the specific decision blocking each remaining outcome.";
         if self.file_workflow(access) {
             return format!(
-                "[rupi] Inspection is over. Call subagent now with up to {n} workers. Use as many as possible within the user's scope and limit. For a broad change, aim for {n} concrete deliverables. \
+                "[rupi] Inspection is over. Call subagent now with up to {n} workers. {coverage} Use as many as possible within the user's scope and limit. \
                  For changes, start unblocked implementation and runnable tests now. Authors inspect and edit their own files. Keep uncertain parts in separate tasks alongside them. Give each file one author. List exact project-relative files to change in outputs. Schedule dependent tasks in this call too. \
                  For tests of a new interface, put its path from outputs in inputs to start on the first change. For final integration, put prerequisite names in after. Omit dependencies for independent work. \
-                 For a review or question, request findings only. Keep tasks brief, one sentence each. {shared} Use short names by component. The names lead, review, you and all are reserved.",
+                 For a review or question, request findings only. Keep tasks brief. {shared} Use short names by component. The names lead, review, you and all are reserved.",
                 n = self.workers
             );
         }
@@ -147,16 +148,20 @@ impl Agent {
         hint.push_str(" Keep tasks brief and use project-relative paths.");
         if self.workers > 1 {
             hint.push_str(&format!(
-                " You have {n} workers. Use as many as possible on independent work. For a broad request, aim for {n} useful deliverables. Respect any smaller user limit.",
+                " You have {n} workers. Use as many as possible on independent work. Respect any smaller user limit.",
                 n = self.workers
             ));
         }
+        if access != Access::Read {
+            hint.push(' ');
+            hint.push_str(coverage);
+        }
         hint.push_str(if access == Access::Read {
-            " Cover independent questions by component. Request findings and evidence only."
+            " Cover each requested question. Split independent investigations by component. Request findings and evidence only."
         } else if self.workers == 1 {
             " For requests to build, fix or improve, have it implement one concrete behavior now. Own the regression test yourself. For review-only requests or questions, ask for findings only."
         } else {
-            " To build, fix or improve, assign most workers to code and tests now. Start unblocked implementation and regression tests in parallel. Authors inspect and edit their own files. Give each file one writer. Investigate uncertain parts alongside them. Use one sentence per task. For review-only requests or questions, ask for findings only."
+            " To build, fix or improve, assign most workers to code and tests now. Start unblocked implementation and regression tests in parallel. Authors inspect and edit their own files. Give each file one writer. Investigate uncertain parts alongside them. For review-only requests or questions, ask for findings only."
         });
         hint
     }
@@ -174,12 +179,12 @@ impl Agent {
         } else if self.workers == 1 {
             "For changes, assign the unblocked implementation now with exact interfaces and acceptance criteria. Own the regression tests yourself. Trust existing code over stale docs. For review-only work, request findings without edits."
         } else {
-            "For changes, put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a fix and its failing test. Keep tasks under 20 words. Put exact interfaces and acceptance criteria in shared. For review-only requests or questions, findings only."
+            "For changes, split independently testable outcomes. Put most workers on code and tests. Start unblocked implementation and regression tests while others investigate. Trust existing code. For example, split a fix and its failing test. Put exact interfaces and acceptance criteria in shared. For review-only requests or questions, findings only."
         };
         let parallel = if self.file_workflow(access) {
             " Use as many as possible within the user's scope and limits. Avoid duplicate work."
         } else if self.workers > 1 {
-            " Use as many as possible on independent work. For broad tasks aim for one useful assignment per worker in one batch. Fewer for narrow tasks. Respect user limits and avoid duplicate work."
+            " Use as many as possible for independent work. Launch broad tasks in one batch. Scale down for narrow work. Respect user limits and avoid duplicate work."
         } else {
             ""
         };
@@ -216,7 +221,7 @@ impl Agent {
                 )
             };
             format!(
-                "You are rupi, the swarm lead. Identify the requested outcomes, constraints and acceptance checks. {plan} Use one batch of up to four targeted reads to locate the relevant code and nearest test. The subagent tool becomes available after inspection."
+                "You are rupi, the swarm lead. Identify existing behavior, gaps, constraints and acceptance checks for each requested outcome. {plan} Use one batch of up to four targeted reads to trace callers, relevant code and nearby tests. The subagent tool becomes available after inspection."
             )
         } else if matches!(stage, Stage::Assign | Stage::Regroup) {
             self.assignment_prompt(stage, access)
@@ -263,7 +268,7 @@ impl Agent {
                 "Inspect relevant code and report evidence briefly."
             };
             format!(
-                "You are rupi. For multi-part goals start with update_plan and targeted reads together. {action}"
+                "You are rupi. For multi-part goals, start update_plan and targeted reads together. Give each requested feature its own checklist item and observable success test, even if blocked. {action}"
             )
         } else if !has("write") {
             "You are rupi, a coding agent. Inspect relevant code. Ground your answer in the files and report briefly.".into()
@@ -360,10 +365,13 @@ impl Agent {
                 "Use update_plan for complex work. Use subagent for independent investigations or on request ({}).",
                 self.worker_limit_hint()
             ));
-        } else if has("update_plan") {
-            if run.mode != Mode::Goal {
-                lines.push("Track complex work with update_plan.".into());
-            }
+        } else if run.mode == Mode::Goal && has("subagent") {
+            lines.push(format!(
+                "Delegate independent tasks via subagent ({}).",
+                self.worker_limit_hint()
+            ));
+        } else if has("update_plan") && run.mode != Mode::Goal {
+            lines.push("Track complex work with update_plan.".into());
             if !run.mode.is_swarm() && has("subagent") {
                 lines.push(format!(
                     "Use subagent for independent files ({}). Keep working.",
@@ -373,6 +381,8 @@ impl Agent {
         }
         if has("wait_for_workers") && run.mode == Mode::Plan {
             lines.push("Use wait_for_workers for pending findings.".into());
+        } else if has("wait_for_workers") && run.mode == Mode::Goal {
+            lines.push("Call wait_for_workers before integration.".into());
         } else if has("wait_for_workers") {
             lines.push("Call wait_for_workers before running checks that depend on their files. Verify integration.".into());
         }
@@ -402,15 +412,15 @@ impl Agent {
         }
         match run.mode {
             Mode::Plan if run.proposes_plan(self) => lines.push(
-                "Plan only. State the outcome, constraints and current behavior. Number concrete tasks in execution order. \
-                 Give each task affected files or symbols, dependencies and a testable acceptance check. Identify parallel work and integration points. \
-                 For fixes start with a failing regression test. Include verification and relevant rollback steps. Label assumptions and recommend defaults for open decisions. \
-                 Incorporate feedback. Keep small plans short.".into()
+                "Plan only. Trace each requested outcome through existing behavior, constraints and gaps. \
+                 Number independently testable changes in execution order. For each, name files or symbols, dependencies and an acceptance check. \
+                 Identify parallel work and integration points. For fixes start with a failing test. Include verification and relevant rollback. \
+                 Label assumptions, recommend defaults and incorporate feedback. Keep small plans short.".into()
             ),
             Mode::Plan => lines.push("Plan only. Report findings without implementing changes.".into()),
             Mode::Reviewed if run.lead() && !stage.report() => lines.push("A reviewer can request an automatic follow-up after each answer. Honor requested stopping points.".into()),
-            Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with observed evidence, answered for conversation-only questions or blocked for unfinished work.".into()),
-            Mode::Goal if run.lead() => lines.push("Verify before finish_goal. Reserve answered for conversation-only questions.".into()),
+            Mode::Goal if stage == Stage::FinishGoal => lines.push("Call finish_goal now. Use complete with evidence for each requested outcome, answered for conversation-only questions or blocked for unfinished work.".into()),
+            Mode::Goal if run.lead() => lines.push("Call finish_goal. Use answered for conversation-only questions.".into()),
             m if m.is_swarm() && stage.report() => (),
             m if m.is_swarm() && !run.lead() => lines.push("Post blockers, decisions, failed approaches and handoffs promptly to affected peers. The lead sees every post. Skip routine updates.".into()),
             _ => (),

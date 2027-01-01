@@ -34,7 +34,15 @@ async fn only_the_once_reviewed_plan_is_shown_and_available_for_approval() -> Re
         );
         match n.fetch_add(1, Ordering::SeqCst) {
             0 => {
-                for part in ["dependencies", "parallel", "acceptance", "assumptions"] {
+                for part in [
+                    "dependencies",
+                    "parallel",
+                    "acceptance",
+                    "assumptions",
+                    "each requested outcome",
+                    "gaps",
+                    "independently testable",
+                ] {
                     assert!(r.system.contains(part), "missing {part}: {}", r.system);
                 }
                 Ok(call("read", json!({"path":"contract"})))
@@ -52,8 +60,20 @@ async fn only_the_once_reviewed_plan_is_shown_and_available_for_approval() -> Re
                     assert!(text.contains(part));
                 }
                 assert!(!text.contains("private notes"));
-                assert!(matches!(r.messages.last(), Some(Message::User(s)) if
-                    s.contains("self-review") && s.contains("complete") && s.contains("missing")));
+                let Some(Message::User(review)) = r.messages.last() else {
+                    panic!("expected review instructions");
+                };
+                for part in [
+                    "self-review",
+                    "complete",
+                    "missing",
+                    "end-to-end",
+                    "handoff",
+                    "blocked",
+                    "after unblocking",
+                ] {
+                    assert!(review.contains(part), "missing {part}: {review}");
+                }
                 (r.delta)("1. Add the empty key regression. 2. Update the parser.");
                 Ok(say(
                     "1. Add the empty key regression. 2. Update the parser.",

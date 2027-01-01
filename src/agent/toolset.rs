@@ -89,6 +89,8 @@ impl Run<'_> {
         }
         let task_hint = if access == Access::Read {
             "Give the question, project-relative paths, user constraints and evidence to check. Request findings only."
+        } else if self.mode.is_swarm() || self.mode == Mode::Goal {
+            "Give one outcome, owned project-relative files, user constraints, a concrete check and any handoff to a consumer. Include the observed failure if known. For an investigation name the decision it unblocks."
         } else {
             "Name the owned project-relative files, required behavior, user constraints and a check. Give the observed failure when known."
         };
@@ -185,8 +187,8 @@ impl Run<'_> {
                 ts.push(Tool::new("shell_status","List background jobs or inspect one by ID, including recent output. Optionally wait up to 120 seconds for that job.",
                     json!({"id":string,"wait":{"type":"integer","minimum":0,"maximum":120}}),&[]));
             }
-            let plan = if self.mode == Mode::Goal {
-                "For complex goals, order tasks by dependencies. Include an acceptance check for each outcome. Check once for missed requirements and duplicate work. Start useful work in the same batch. Send the full list with at most one step in progress."
+            let plan = if self.mode == Mode::Goal || self.mode.is_swarm() {
+                "Each requested outcome needs its own item. Write each as a deliverable and a concrete acceptance check with the expected result. Split large items into independently verifiable changes. Order dependencies, identify parallel work and check for missed requirements. Refine the list from evidence. Keep blocked outcomes pending with the reason. Send the full list with at most one step in progress."
             } else {
                 "Track multi-step work. Send the full ordered list with at most one step in progress."
             };
@@ -200,7 +202,7 @@ impl Run<'_> {
             if self.mode == Mode::Goal {
                 ts.push(Tool::new(
                     "finish_goal",
-                    "Call alone with evidence. Use complete for work verified by your tools or a worker's tools this turn, answered only for a question solved entirely from the conversation. Both require a finished checklist and no outstanding shell checks. Use blocked if a required check cannot run.",
+                    "Call alone. For conversation-only questions give the answer here with status answered. Use complete only with evidence for each requested outcome from your tools or worker tools this turn. Both require a finished checklist and no outstanding shell checks. Use blocked for unfinished work after all independent work is done.",
                     json!({
                         "status":{"type":"string","enum":["complete","answered","blocked"]},
                         "summary":string,"evidence":string

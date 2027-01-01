@@ -362,13 +362,28 @@ async fn swarm_checks_the_split_in_the_launch_call_even_without_inspection() -> 
                 return Ok(say("verified"));
             }
             if r.tools.iter().any(|t| t.name == "read") {
-                assert!(inspect && r.system.contains("acceptance"), "{}", r.system);
+                assert!(
+                    inspect && r.system.contains("acceptance") && r.system.contains("gaps"),
+                    "{}",
+                    r.system
+                );
                 return Ok(call("read", json!({"path":"contract"})));
             }
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
             for part in ["Check the split", "requirements", "dependencies", "owners"] {
                 assert!(r.system.contains(part), "{}", r.system);
+            }
+            let task = &r.tools[0].schema["properties"]["tasks"]["items"]["properties"]["task"]["description"];
+            if access == Access::Read {
+                assert!(task.as_str().unwrap().contains("evidence"));
+            } else {
+                for part in ["outcome", "handoff", "check"] {
+                    assert!(
+                        task.as_str().unwrap().contains(part),
+                        "missing {part}: {task}"
+                    );
+                }
             }
             if access != Access::Read {
                 assert!(r.system.contains("acceptance criteria") && r.system.contains("shared"));
@@ -421,7 +436,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                 assert!(
                     r.system.contains("one batch")
                         && r.system.contains("as many as possible")
-                        && r.system.contains("one useful assignment per worker")
+                        && r.system.contains("independent")
                         && r.system.contains("avoid duplicate")
                         && r.system.contains(&expected)
                         && r.system.contains("broad")
@@ -438,6 +453,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                         && hint.contains("smaller user limit")
                         && hint.contains("one call")
                         && hint.contains(&expected)
+                        && !hint.contains(&format!("aim for {limit}"))
                         && !hint.contains("8 workers")
                         && !hint.contains("at least two"),
                     "{hint}"
@@ -446,7 +462,8 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                     assert!(hint.contains("findings") && !hint.contains("implementation"));
                     assert!(!hint.contains("writing code") && !r.system.contains("writing code"));
                 } else {
-                    assert!(hint.contains("review-only") && hint.contains("deliverable"));
+                    assert!(hint.contains("review-only") && hint.contains("complete behavior"));
+                    assert!(hint.contains("failure cases") && hint.contains("runnable tests"));
                     assert!(
                         hint.contains("unblocked") && hint.contains("own files"),
                         "{hint}"
@@ -459,7 +476,7 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
                         hint.contains("most workers")
                             && hint.contains("code and tests")
                             && hint.contains("alongside")
-                            && hint.contains(&format!("aim for {limit}")),
+                            && hint.contains("each requested outcome"),
                         "{hint}"
                     );
                 }
@@ -470,6 +487,9 @@ async fn swarms_batch_independent_work_without_forcing_redundant_assignments() -
             }
             if r.tools.iter().any(|t| t.name == "board") {
                 let history = batch_reports(r.messages);
+                let checklist = r.tools.iter().find(|t| t.name == "update_plan").unwrap();
+                assert!(checklist.description.contains("Each requested outcome"));
+                assert!(checklist.description.contains("blocked"));
                 assert!(history.contains("before waiting"));
                 assert!(history.contains("repeat reviews") && history.contains("new evidence"));
                 assert!(history.contains("as many as possible"));
@@ -516,7 +536,8 @@ async fn a_fresh_swarm_delegates_code_and_tests_even_without_an_inspection_hint(
                 && r.system.contains("shared")
                 && r.system.contains("once")
                 && r.system.contains("while others investigate")
-                && r.system.contains("under 20 words"),
+                && r.system.contains("independently testable")
+                && !r.system.contains("under 20 words"),
             "{}",
             r.system
         );

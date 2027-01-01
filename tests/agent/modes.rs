@@ -48,6 +48,7 @@ async fn goal_prepares_a_checklist_alongside_work_without_a_planning_turn() -> R
         if results == 2 {
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "finish_goal");
+            assert!(r.system.contains("each requested outcome"), "{}", r.system);
             assert!(!r.system.contains("update_plan"));
             return Ok(call(
                 "finish_goal",
@@ -58,6 +59,14 @@ async fn goal_prepares_a_checklist_alongside_work_without_a_planning_turn() -> R
         }
         assert_eq!(opening.get_or_init(|| r.system.to_owned()), r.system);
         let plan = r.tools.iter().find(|t| t.name == "update_plan").unwrap();
+        let finish = r.tools.iter().find(|t| t.name == "finish_goal").unwrap();
+        assert!(
+            finish
+                .description
+                .contains("evidence for each requested outcome")
+        );
+        assert!(r.system.contains("Call finish_goal"));
+        assert!(r.system.contains("independent tasks via subagent"));
         let role = r.system.lines().next().unwrap();
         assert!(
             role.contains("multi-part goals")
@@ -65,9 +74,21 @@ async fn goal_prepares_a_checklist_alongside_work_without_a_planning_turn() -> R
                 && role.contains("targeted reads together"),
             "{role}"
         );
-        for part in ["acceptance", "dependencies", "requirements"] {
+        for part in [
+            "acceptance",
+            "dependencies",
+            "requirements",
+            "Each requested outcome",
+            "expected result",
+            "blocked",
+            "evidence",
+        ] {
             assert!(plan.description.contains(part), "{}", plan.description);
         }
+        assert!(
+            role.contains("own checklist item") && role.contains("observable"),
+            "{role}"
+        );
         assert!(r.tools.iter().any(|t| t.name == "edit"));
         if results == 0 {
             return Ok(calls([
