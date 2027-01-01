@@ -31,6 +31,9 @@ pub struct Reply {
     pub calls: Vec<Call>,
     #[serde(skip)]
     pub reasoning: String,
+    /// Signed provider content that must return unchanged with tool results.
+    #[serde(skip)]
+    pub thinking: http::Thinking,
     /// Input tokens reported by the provider, including cache reads and writes.
     #[serde(skip)]
     pub input_tokens: Option<u64>,

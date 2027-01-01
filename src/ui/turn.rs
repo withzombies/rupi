@@ -145,6 +145,7 @@ impl Ui {
         self.recount();
         let next = self.queue.finished(result.is_ok());
         let answer = turn_answer(&result);
+        self.check_loaded |= answer.is_some();
         let kind = purpose.answer_kind(&next, answer);
         self.log_finish(answer, kind);
         if result.is_ok() && self.context.auto && self.budget().is_some_and(|b| b.warn()) {

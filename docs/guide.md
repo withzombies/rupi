@@ -172,7 +172,7 @@ Model IDs and capabilities come from **HTTP responses only**. Rupi doesn't inspe
 | --- | --- | --- |
 | `superalloy` | `http://127.0.0.1:8080/v1` | `/v1/models` |
 | `local`, `ds4`, `mtplx` | `http://127.0.0.1:8000/v1` | `/v1/models` |
-| `ollama` | `http://127.0.0.1:11434/v1` | `/v1/models` or `/api/tags`, plus `/api/ps` and `/api/show` for metadata |
+| `ollama` | `http://127.0.0.1:11434/v1` | `/v1/models` or `/api/tags`, plus `/api/ps` and `/api/show` for metadata. Until Ollama loads a model, its size is marked `max`. Rupi reads the real window after the first reply. |
 | `openai`, `anthropic` | Provider HTTPS endpoint | Authenticated model list |
 
 ```sh

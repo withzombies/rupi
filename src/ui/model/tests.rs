@@ -128,3 +128,36 @@ fn a_reused_label_on_a_different_server_is_a_different_choice() -> Result<()> {
     assert_eq!(u.list.models[1].endpoint.max_tokens, 2345);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_first_ollama_reply_replaces_the_maximum_window_with_the_loaded_one() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_root, mut ui, mut model) = testing::project()?;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", socket.local_addr()?);
+    let server = tokio::spawn(async move {
+        let (mut conn, _) = socket.accept().await.unwrap();
+        let mut request = [0; 2048];
+        let n = conn.read(&mut request).await.unwrap();
+        let body = r#"{"models":[{"name":"test","context_length":4096}]}"#;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        conn.write_all((head + body).as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&request[..n]).into_owned()
+    });
+    let choice = ui.choice.as_mut().unwrap();
+    choice.provider = "ollama".into();
+    choice.loaded = false;
+    choice.context = Some(262_144);
+    choice.endpoint = Endpoint::new(Api::OpenAi, base, None)?;
+    ui.submit("hello");
+    model.complete(&mut ui, "hi").await;
+    ui.tick().await;
+    let choice = ui.choice.as_ref().unwrap();
+    assert_eq!(choice.context, Some(4096));
+    assert_eq!(choice.endpoint.max_tokens, 2048);
+    assert!(server.await?.starts_with("GET /api/ps "));
+    Ok(())
+}

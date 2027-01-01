@@ -67,6 +67,7 @@ fn observable(history: &[Message]) -> Vec<Message> {
     for message in &mut messages {
         if let Message::Assistant(reply) = message {
             reply.reasoning = String::new();
+            reply.thinking = Default::default();
         }
     }
     messages

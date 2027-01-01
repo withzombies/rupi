@@ -74,6 +74,8 @@ struct Ui {
     selection: Option<selection::Selection>,
     scrollback: selection::Scrollback,
     check_model: bool,
+    /// A reply means the server has loaded the model.
+    check_loaded: bool,
     settings: Settings,
     default_mode: Mode,
     choice: Option<Choice>,
@@ -137,6 +139,7 @@ impl Ui {
             selection: None,
             scrollback: Default::default(),
             check_model: false,
+            check_loaded: false,
             settings,
             default_mode: mode,
             choice,

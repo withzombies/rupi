@@ -85,6 +85,7 @@ impl Progress {
             match message {
                 Message::Assistant(reply) => {
                     saved += std::mem::take(&mut reply.reasoning).len();
+                    reply.thinking = Default::default();
                 }
                 Message::Results(results) => {
                     for r in results {

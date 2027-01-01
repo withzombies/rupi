@@ -191,3 +191,47 @@ async fn reasoning_without_an_answer_retries_directly_once_on_automatic_nemo_onl
         );
     }
 }
+
+#[tokio::test]
+async fn anthropic_thinking_returns_unchanged_with_tool_results() -> anyhow::Result<()> {
+    let content = json!([
+        {"type":"thinking","thinking":"look first","signature":"sig-1"},
+        {"type":"redacted_thinking","data":"opaque"},
+        {"type":"text","text":"Checking."},
+        {"type":"thinking","thinking":"then list","signature":"sig-2"},
+        {"type":"tool_use","id":"t","name":"ls","input":{"path":"."}}
+    ]);
+    let stream = sse(vec![
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"look "}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Checking."}}),
+        json!({"type":"content_block_start","index":3,"content_block":{"type":"thinking","thinking":"then list","signature":""}}),
+        json!({"type":"content_block_delta","index":3,"delta":{"type":"signature_delta","signature":"sig-2"}}),
+        json!({"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"t","name":"ls","input":{}}}),
+        json!({"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\".\"}"}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        json!({"type":"message_stop"}),
+    ]);
+    let done = json!({"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"});
+    for first in [stream, json!({"content":content}).to_string()] {
+        let dir = tempfile::tempdir()?;
+        let (base, server) = server(vec![first, done.to_string(), done.to_string()]);
+        let endpoint = Endpoint::new(Api::Anthropic, base, None)?;
+        let workspace = tools::Workspace::new(dir.path())?;
+        let mut session = Session::default();
+        let mut agent = Agent::new(Arc::new(endpoint.model("m")), workspace);
+        agent.run(&mut session, "list", Mode::Chat).await?;
+        // A signature belongs to the model that wrote it.
+        agent.model = Arc::new(endpoint.model("other"));
+        agent.run(&mut session, "again", Mode::Chat).await?;
+        let requests = server.join().unwrap();
+        assert_eq!(requests[1].1["messages"][1]["content"], content);
+        let switched = &requests[2].1["messages"][1]["content"];
+        assert_eq!(*switched, json!([content[2], content[4]]));
+    }
+    Ok(())
+}

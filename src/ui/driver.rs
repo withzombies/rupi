@@ -14,6 +14,14 @@ impl Ui {
             c.check_vision().await;
             model::remember(&mut self.list, c);
         }
+        if std::mem::take(&mut self.check_loaded)
+            && let Some(c) = &mut self.choice
+            && c.check_loaded().await
+        {
+            model::remember(&mut self.list, c);
+            let limits = c.limits();
+            self.note(format!("  Model loaded · {limits}"), MUTED);
+        }
         self.poll_command().await;
         let watching_jobs = self.session.jobs.running() > 0;
         for notice in self.session.jobs.notifications() {

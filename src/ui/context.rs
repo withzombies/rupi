@@ -23,6 +23,8 @@ impl HistorySize {
             }
             if sends_reasoning && let Message::Assistant(reply) = message {
                 count.0 += reply.reasoning.len();
+            } else if let Message::Assistant(reply) = message {
+                count.0 += reply.thinking.bytes();
             }
             if matches!(message, Message::Results(_)) {
                 tools += count.0 - start;

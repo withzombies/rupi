@@ -32,6 +32,22 @@ impl Choice {
         }
         self.vision
     }
+    /// Ollama picks the real window when it loads a model, often far below the
+    /// architecture's maximum, then silently drops older messages. Returns
+    /// true if the known window changed.
+    pub async fn check_loaded(&mut self) -> bool {
+        if self.loaded || self.provider != "ollama" {
+            return false;
+        }
+        let Ok(Some(context)) = self.endpoint.ollama_loaded(&self.id).await else {
+            return false;
+        };
+        self.loaded = true;
+        let changed = context.is_some() && context != self.context;
+        self.context = context.or(self.context);
+        self.cap_output();
+        changed
+    }
     /// A context window and a generation limit describe different things.
     /// Leave room for input in a shared window. Never infer an output
     /// ceiling from a limit that applies only to input tokens.
@@ -48,7 +64,8 @@ impl Choice {
     pub fn limits(&self) -> String {
         let mut limits = vec![];
         if let Some(n) = self.context {
-            limits.push(format!("{n} ctx"));
+            let maximum = self.provider == "ollama" && !self.loaded;
+            limits.push(format!("{n} ctx{}", if maximum { " max" } else { "" }));
         }
         if let Some(n) = self.input_limit {
             limits.push(format!("{n} input"));

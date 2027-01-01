@@ -409,6 +409,17 @@ impl Endpoint {
         }
         Ok(entries)
     }
+    /// The window Ollama allocated, once the model is in memory. The size in
+    /// `/api/show` is only what the architecture could support.
+    pub(crate) async fn ollama_loaded(&self, id: &str) -> Result<Option<Option<u64>>> {
+        let base = self.base.trim_end_matches("/v1");
+        let ps = self.get(&format!("{base}/api/ps")).await?;
+        let models = ps["models"].as_array().into_iter().flatten();
+        Ok(models
+            .into_iter()
+            .find(|m| m["name"] == id || m["model"] == id)
+            .map(|m| positive(&m["context_length"])))
+    }
     pub(crate) async fn ollama_details(&self, id: &str) -> Result<(Option<bool>, Option<u64>)> {
         let url = format!("{}/api/show", self.base.trim_end_matches("/v1"));
         let response = self
@@ -536,8 +547,13 @@ impl HttpModel {
         }
         unreachable!()
     }
+    fn source(&self) -> String {
+        format!("{} {}", self.endpoint.base, self.id)
+    }
     fn body(&self, r: &Request<'_>, max_tokens: u32) -> Value {
         let ep = &self.endpoint;
+        let source = self.source();
+        let thinking = ep.reasoning_effort() != Some(Effort::None);
         let open = ep.api == Api::OpenAi;
         let mut messages = Vec::new();
         if open {
@@ -578,13 +594,14 @@ impl HttpModel {
                     messages.push(v)
                 }
                 Message::Assistant(reply) => {
-                    let mut content = vec![];
-                    if !reply.text.is_empty() {
-                        content.push(json!({"type":"text","text":reply.text}))
-                    }
-                    content.extend(reply.calls.iter().map(
-                        |c| json!({"type":"tool_use","id":c.id,"name":c.name,"input":c.args}),
-                    ));
+                    let original = thinking.then(|| reply.thinking.replay(&source, reply));
+                    let content = original.flatten().unwrap_or_else(|| {
+                        let text = (!reply.text.is_empty())
+                            .then(|| json!({"type":"text","text":reply.text}));
+                        text.into_iter()
+                            .chain(reply.calls.iter().map(tool_use))
+                            .collect()
+                    });
                     messages.push(json!({"role":"assistant","content":content}))
                 }
                 Message::Results(results) if open => messages.extend(
@@ -719,9 +736,71 @@ impl std::fmt::Display for OutputLimit {
 }
 impl std::error::Error for OutputLimit {}
 
+/// Anthropic signs its thinking and expects the blocks back in order with the
+/// tool results that follow. Kept in memory only, for the model that wrote it.
+#[derive(Clone, Default, Debug)]
+pub struct Thinking {
+    source: String,
+    blocks: Vec<Value>,
+}
+impl Thinking {
+    fn new(source: String, blocks: BTreeMap<u64, Value>) -> Self {
+        let blocks: Vec<_> = blocks
+            .into_values()
+            .filter(|b| match string(&b["type"]) {
+                // Compatible servers may not sign. Those blocks are display only.
+                "thinking" => !string(&b["signature"]).is_empty(),
+                "text" => !string(&b["text"]).is_empty(),
+                _ => true,
+            })
+            .collect();
+        if !blocks.iter().any(thought) {
+            return Self::default();
+        }
+        Self { source, blocks }
+    }
+
+    /// Estimated request bytes beyond the visible text and calls.
+    pub fn bytes(&self) -> usize {
+        let thoughts = self.blocks.iter().filter(|b| thought(b));
+        thoughts.map(|b| b.to_string().len()).sum()
+    }
+
+    /// The original content, or None if this reply was edited or came from
+    /// another model. A signature is only valid with its own content.
+    fn replay(&self, source: &str, reply: &Reply) -> Option<Vec<Value>> {
+        if self.blocks.is_empty() || self.source != source {
+            return None;
+        }
+        let text: String = self.blocks.iter().map(|b| string(&b["text"])).collect();
+        let mut calls = reply.calls.iter();
+        let mut content = self.blocks.clone();
+        for block in &mut content {
+            if block["type"] == "tool_use" {
+                let call = calls.next().filter(|c| block["id"] == c.id)?;
+                *block = tool_use(call);
+            }
+        }
+        (text == reply.text && calls.next().is_none()).then_some(content)
+    }
+}
+fn thought(block: &Value) -> bool {
+    matches!(string(&block["type"]), "thinking" | "redacted_thinking")
+}
+fn tool_use(call: &Call) -> Value {
+    json!({"type":"tool_use","id":call.id,"name":call.name,"input":call.args})
+}
+fn append(value: Option<&mut Value>, part: &str) {
+    if let Some(Value::String(s)) = value {
+        s.push_str(part);
+    }
+}
+
 #[derive(Default)]
 struct Output {
     max_tokens: u32,
+    source: String,
+    blocks: BTreeMap<u64, Value>,
     preview: Option<preview::Listener>,
     reply: Reply,
     calls: BTreeMap<u64, PartialCall>,
@@ -873,6 +952,15 @@ impl Output {
                     "content_block_delta" => {
                         let d = &v["delta"];
                         self.text(string(&d["text"]), r);
+                        if let Some(block) = self.blocks.get_mut(&index) {
+                            for (field, part) in [
+                                ("text", &d["text"]),
+                                ("thinking", &d["thinking"]),
+                                ("signature", &d["signature"]),
+                            ] {
+                                append(block.get_mut(field), string(part));
+                            }
+                        }
                         if let Some(thought) = d["thinking"].as_str() {
                             (r.thinking)(thought);
                             self.reply.reasoning.push_str(thought)
@@ -909,6 +997,18 @@ impl Output {
         Ok(())
     }
     fn block(&mut self, i: u64, b: &Value, r: &Request<'_>) {
+        // Deltas extend these strings, so start with every field present.
+        let kept = match string(&b["type"]) {
+            "thinking" => Some(json!({"type":"thinking","thinking":string(&b["thinking"]),
+                "signature":string(&b["signature"])})),
+            "redacted_thinking" => Some(b.clone()),
+            "text" => Some(json!({"type":"text","text":string(&b["text"])})),
+            "tool_use" => Some(json!({"type":"tool_use"})),
+            _ => None,
+        };
+        if let Some(kept) = kept {
+            self.blocks.insert(i, kept);
+        }
         if b["type"] == "thinking" {
             let thought = string(&b["thinking"]);
             (r.thinking)(thought);
@@ -957,16 +1057,21 @@ impl Output {
                 args.is_object(),
                 sdk::InvalidCall("tool arguments must be an object".into())
             );
+            let id = if c.id.is_empty() {
+                format!("call_{step}_{index}")
+            } else {
+                c.id
+            };
+            if let Some(block) = self.blocks.get_mut(&index) {
+                block["id"] = json!(id);
+            }
             self.reply.calls.push(Call {
-                id: if c.id.is_empty() {
-                    format!("call_{step}_{index}")
-                } else {
-                    c.id
-                },
+                id,
                 name: c.name,
                 args,
             })
         }
+        self.reply.thinking = Thinking::new(self.source, self.blocks);
         Ok(self.reply)
     }
 }
@@ -1057,6 +1162,7 @@ impl HttpModel {
         let ep = &self.endpoint;
         let mut output = Output {
             max_tokens,
+            source: self.source(),
             preview: self.preview.clone(),
             ..Default::default()
         };
