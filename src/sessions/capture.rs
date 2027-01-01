@@ -26,8 +26,11 @@ impl Trace for Capture {
         let seq = {
             let log = weak.upgrade().context("Session closed")?;
             let mut progress = log.lock().unwrap();
-            ensure!(!progress.closed, "Session closed");
-            progress.writer.start_request(agent, origin, path, body)?
+            progress
+                .writer
+                .as_mut()
+                .context("Session closed")?
+                .start_request(agent, origin, path, body)?
         };
         Ok((
             seq,
@@ -48,8 +51,7 @@ fn save(log: &Mutex<Progress>, seq: u64, exchange: Exchange) -> Result<()> {
     out.write_all(&exchange.bytes)?;
     let compressed = out.finish()?;
     let mut progress = log.lock().unwrap();
-    if !progress.closed {
-        let writer = &mut progress.writer;
+    if let Some(writer) = &mut progress.writer {
         let tx = writer.db.transaction()?;
         tx.execute(
             "UPDATE requests SET state=?,status=?,stream=?,elapsed_us=?,truncated=?,response_zlib=?

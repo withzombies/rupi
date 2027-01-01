@@ -107,8 +107,8 @@ impl Recorder {
     pub fn inferred(&self, who: &str, reply: &rupi::Reply) -> Result<()> {
         if let Some(log) = self.log.upgrade() {
             let log = log.lock().unwrap();
-            if !log.closed {
-                log.writer.inference(who, reply)?;
+            if let Some(writer) = &log.writer {
+                writer.inference(who, reply)?;
             }
         }
         Ok(())

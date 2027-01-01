@@ -302,19 +302,20 @@ impl Cursor {
     }
 }
 struct Progress {
-    writer: database::Writer,
+    // A callback can retain the log past the end of a turn. Take the writer
+    // when the turn closes so its lock never waits on that callback.
+    writer: Option<database::Writer>,
     timing: Timing,
     recent: Vec<String>,
     written: u64,
-    closed: bool,
 }
 impl Progress {
     fn checkpoint(&mut self, record: &Record) -> Result<()> {
-        ensure!(!self.closed, "session closed");
-        match self.writer.append(record) {
+        let writer = self.writer.as_mut().context("session closed")?;
+        match writer.append(record) {
             Ok(len) => self.written = len,
             Err(err) => {
-                self.closed = true;
+                self.writer = None;
                 return Err(err);
             }
         }
@@ -640,11 +641,10 @@ impl Journal {
         self.cursor = Some(Cursor::committed(writer.id(), len));
         self.pending = Some(Pending {
             log: Arc::new(Mutex::new(Progress {
-                writer,
+                writer: Some(writer),
                 timing: Timing::default(),
                 recent: Vec::new(),
                 written: len,
-                closed: false,
             })),
             start: state.messages.len(),
             swarm: mode.is_swarm(),
@@ -672,7 +672,7 @@ impl Journal {
             && let Some(cursor) = &mut self.cursor
         {
             let mut progress = pending.log.lock().unwrap();
-            progress.closed = true;
+            progress.writer = None;
             cursor.advance(progress.written);
             return std::mem::take(&mut progress.recent);
         }
@@ -689,12 +689,11 @@ impl Journal {
             return Ok(());
         };
         let mut progress = pending.log.lock().unwrap();
-        ensure!(
-            !progress.closed,
-            "session checkpoint failed · /restart to recover"
-        );
-        progress.closed = true;
-        let len = progress.writer.append(&Record::Complete {
+        let mut writer = progress
+            .writer
+            .take()
+            .context("session checkpoint failed · /restart to recover")?;
+        let len = writer.append(&Record::Complete {
             completion: state.completion,
             steering: Some(steering),
             kind,

@@ -54,7 +54,7 @@ pub(super) struct Timing {
 
 impl Progress {
     pub(super) fn record(&mut self, kind: Checkpoint, summary: String) -> Result<()> {
-        if self.closed {
+        if self.writer.is_none() {
             return Ok(());
         }
         let at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
@@ -77,7 +77,7 @@ impl Progress {
     pub(super) fn observe(&mut self, who: &str, event: &rupi::Event<'_>) -> Result<()> {
         use rupi::Event;
         let worker = match event {
-            Event::Plan(todos) if who == "lead" && !self.closed => {
+            Event::Plan(todos) if who == "lead" && self.writer.is_some() => {
                 return self.checkpoint(&Record::Plan {
                     todos: todos.to_vec(),
                 });

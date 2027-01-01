@@ -381,6 +381,35 @@ fn queue_and_prompt_writers_agree_about_torn_tails_and_competing_writers() -> Re
 }
 
 #[test]
+fn closing_a_turn_releases_its_lock_while_a_callback_still_holds_the_log() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut journal = store(root.path());
+    let state = Session::default();
+    for interrupted in [false, true] {
+        journal.begin(&target(), "work", Mode::Chat, 0, &state)?;
+        // A capture callback may still be compressing a response outside the mutex.
+        let callback = journal.pending.as_ref().unwrap().log.clone();
+        assert!(journal.fork(root.path().into(), "busy").is_err());
+        if interrupted {
+            journal.interrupt();
+        } else {
+            journal.finish(&state, "done", AnswerKind::Reply, vec![])?;
+        }
+        journal.fork(root.path().into(), "copy")?;
+        assert!(
+            callback
+                .lock()
+                .unwrap()
+                .checkpoint(&Record::Correction {
+                    text: "late".into(),
+                })
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn interruption_and_competing_writer_are_recoverable() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut a = store(temp.path());

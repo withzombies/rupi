@@ -91,7 +91,15 @@ fn connect(dir: &std::path::Path, write: bool) -> Result<Connection> {
 pub(super) struct Writer {
     pub(super) db: Connection,
     pub(super) id: String,
-    _guard: File,
+    guard: File,
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // A concurrently spawning subprocess can briefly hold a duplicate
+        // descriptor until exec. Closing ours alone may leave the lock held.
+        let _ = self.guard.unlock();
+    }
 }
 
 fn insert(db: &Connection, id: &str, header: &Header) -> Result<()> {
@@ -246,11 +254,7 @@ impl Journal {
                 tx.commit()?;
             }
         }
-        Ok(Writer {
-            db,
-            id,
-            _guard: guard,
-        })
+        Ok(Writer { db, id, guard })
     }
 
     pub(super) fn list_database(&self) -> Result<Vec<Entry>> {
@@ -391,4 +395,30 @@ impl Writer {
         tx.commit()?;
         Ok(Cursor::committed(id, revision))
     }
+}
+
+#[test]
+fn a_duplicated_descriptor_does_not_keep_a_finished_writer_busy() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().to_owned();
+    let journal = Journal::new(workspace.join("logs"), workspace.clone());
+    let writer = journal.writer(Some(&Header {
+        version: 1,
+        workspace,
+        target: Target {
+            label: "local".into(),
+            origin: "http://localhost".into(),
+        },
+        title: "work".into(),
+    }))?;
+    let inherited = writer.guard.try_clone()?;
+    let next = journal.guard(&writer.id)?;
+    assert!(matches!(
+        next.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(writer);
+    next.try_lock()?;
+    drop(inherited);
+    Ok(())
 }
