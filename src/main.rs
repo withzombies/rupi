@@ -6,6 +6,7 @@ use rupi::{
     tools::Workspace,
     *,
 };
+use std::io::Write as _;
 use std::{
     env,
     io::{self, IsTerminal, Read},
@@ -20,6 +21,7 @@ mod outcomes;
 mod print;
 use outcomes::Outcomes;
 mod sessions;
+mod shutdown;
 mod ui;
 mod workspace;
 #[derive(Parser)]
@@ -385,7 +387,8 @@ async fn main() -> std::process::ExitCode {
             })
         );
     } else if let Err(e) = result {
-        eprintln!("Error: {e:#}");
+        // The terminal may be gone after a hangup.
+        let _ = writeln!(std::io::stderr(), "Error: {e:#}");
     }
     std::process::ExitCode::from(code)
 }

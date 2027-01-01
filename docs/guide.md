@@ -328,7 +328,7 @@ A valid `finish_goal` or `finish_persistent` call reports a `decision` of `"cont
 | completed | 0 | The run returned an answer without outstanding failures in JSON mode. |
 | failed | 1 | A runtime error occurred, or JSON mode detected unresolved tool failures, worker failures or unfinished jobs. |
 | blocked | 2 | A goal, persistent lead or reviewer reported a blocker. This also applies in plain print mode. |
-| interrupted | 130 | Ctrl-C interrupted the running agent. |
+| interrupted | 130 | Ctrl-C, SIGTERM or SIGHUP interrupted the running agent. Its commands are stopped. Under `nohup`, SIGHUP is ignored. |
 
 Each JSON tool result has a run-local `check_id`. A successful retry by the same agent with the same tool and arguments lists cleared failure IDs in `resolves`. Bash timeout changes are ignored when matching retries. If a different command replaces a failed check, the agent can set the Bash argument `supersedes` to the earlier command's exact text. Only a successful foreground result by the same agent clears that failure. Rupi does not infer equivalence from command syntax. A background launch does not count as a successful exit. An unrelated `pwd` leaves a failed build unresolved. Final `unresolved_tools` lists agent and check ID pairs, or background job IDs. Different commands count as separate checks. In plain print mode, ordinary chat reports the answer. Goal mode still checks its checklist and shell results.
 

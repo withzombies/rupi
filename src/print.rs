@@ -238,6 +238,10 @@ pub(super) async fn run(
             outcomes.lock().unwrap().interrupted=true;
             Err(anyhow::anyhow!("cancelled"))
         }
+        _ = shutdown::requested()=>{
+            outcomes.lock().unwrap().interrupted=true;
+            Err(anyhow::anyhow!("terminated"))
+        }
     };
     let (unfinished, saved) = recorder.close();
     if let Err(error) = saved {
@@ -263,18 +267,26 @@ pub(super) async fn run(
     }
     let running = session.jobs.running();
     if running > 0 {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "Stopping {running} unfinished background shell(s) as this one-shot session ends."
         );
     }
     if let Some(answer) = turn_answer(&result) {
-        if let Some(log) = &mut journal {
-            log.finish(&session, answer, sessions::AnswerKind::Reply, vec![])?;
-        }
+        // The work is done. Report the answer even if saving it failed.
+        let saved = match &mut journal {
+            Some(log) => log.finish(&session, answer, sessions::AnswerKind::Reply, vec![]),
+            None => Ok(()),
+        };
         if options.json {
             outcomes.lock().unwrap().answer = Some(answer.into());
         } else {
             println!("{}", clean(answer));
+        }
+        if result.is_ok() {
+            saved.context("Answer not saved to the session")?;
+        } else if let Err(error) = saved {
+            eprintln!("Session write failed: {error:#}");
         }
     }
     result.map(|_| ())

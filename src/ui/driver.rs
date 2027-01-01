@@ -1,6 +1,8 @@
 //! Terminal I/O stays here. Scripts and the terminal advance the same UI state
 //! between input events, including queue checkpoints and prompt cancellation.
 use super::*;
+use crate::shutdown;
+use std::io::Write as _;
 
 impl Ui {
     /// Drain ready events and report how long the terminal may wait for input.
@@ -99,6 +101,13 @@ pub(crate) async fn run(
     }: Startup,
     suggest: bool,
 ) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stop = stopping.clone();
+    tokio::spawn(async move {
+        shutdown::requested().await;
+        stop.store(true, Ordering::Relaxed);
+    });
     let mut screen = Screen::new()?;
     let mut ui = Ui::new(
         settings,
@@ -125,6 +134,12 @@ pub(crate) async fn run(
     let mut input_changed = true;
     let mut pending = VecDeque::new();
     'terminal: loop {
+        if stopping.load(Ordering::Relaxed) {
+            // Record the interruption like Esc. Dropping the UI then stops
+            // every command it owns.
+            ui.cancel();
+            break;
+        }
         while let Some(s) = submitted
             .take()
             .or_else(|| ui.buffered_submission(&mut pending))
@@ -156,9 +171,13 @@ pub(crate) async fn run(
         if ui.panel != Panel::Select || input_changed {
             screen.draw(&mut ui)?;
         }
-        if let Some(delay) = refresh
-            && !event::poll(delay)?
-        {
+        // Wake while idle only to notice a termination signal. Never redraw.
+        let wait = refresh.unwrap_or(Duration::from_millis(250));
+        let mut ready = event::poll(wait)?;
+        while !ready && refresh.is_none() && !stopping.load(Ordering::Relaxed) {
+            ready = event::poll(wait)?;
+        }
+        if !ready {
             input_changed = false;
             continue;
         }
@@ -167,8 +186,12 @@ pub(crate) async fn run(
     }
     drop(screen);
     if let Some(id) = ui.journal.as_ref().and_then(sessions::Journal::id) {
-        eprintln!("Saved {id} · rupi --resume {id} with the same endpoint and session flags");
+        let _ = writeln!(
+            std::io::stderr(),
+            "Saved {id} · rupi --resume {id} with the same endpoint and session flags"
+        );
     }
+    ensure!(!stopping.load(Ordering::Relaxed), "terminated");
     Ok(())
 }
 

@@ -570,3 +570,149 @@ async fn activity_tabs_return_to_the_same_composer() -> Result<()> {
     t.expect("Draft cleared")?;
     t.exit().await
 }
+
+/// Ask for a long host command and wait until it is running.
+fn long_command() -> Vec<String> {
+    let command = "echo $$ > pid.tmp && mv pid.tmp pid && sleep 300; echo late > late";
+    vec![
+        json!({"data":[{"id":"mock"}]}).to_string(),
+        reply(json!({"tool_calls":[{"id":"b","function":{"name":"bash",
+            "arguments":{"command":command}}}]})),
+    ]
+}
+
+async fn running(root: &Path) -> Result<nix::unistd::Pid> {
+    for _ in 0..400 {
+        if let Ok(text) = std::fs::read_to_string(root.join("pid")) {
+            return Ok(nix::unistd::Pid::from_raw(text.trim().parse()?));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("command did not start")
+}
+
+async fn assert_gone(pid: nix::unistd::Pid) -> Result<()> {
+    for _ in 0..250 {
+        if nix::sys::signal::kill(pid, None).is_err() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = nix::sys::signal::killpg(pid, nix::sys::signal::SIGKILL);
+    anyhow::bail!("command {pid} outlived rupi")
+}
+
+fn signal(child: &Child, signal: nix::sys::signal::Signal) -> Result<()> {
+    let id = nix::unistd::Pid::from_raw(child.id().context("already exited")? as i32);
+    Ok(nix::sys::signal::kill(id, signal)?)
+}
+
+#[tokio::test]
+async fn termination_signals_stop_commands_and_restore_the_terminal() -> Result<()> {
+    use nix::sys::signal::{SIGHUP, SIGTERM};
+    for sig in [SIGTERM, SIGHUP] {
+        let root = tempfile::tempdir()?;
+        let (base, provider) = server(long_command());
+        let args = ["--no-log", "--access", "yolo", "run it"];
+        let mut terminal = Terminal::launch(root.path(), &base, &args)?;
+        let pid = running(root.path()).await?;
+        signal(&terminal.child, sig)?;
+        terminal.expect("\x1b[?2004l")?;
+        let status = tokio::time::timeout(Duration::from_secs(5), terminal.child.wait()).await??;
+        assert_eq!(status.code(), Some(1), "{sig}");
+        assert_gone(pid).await?;
+        provider.join().unwrap();
+    }
+    // An idle terminal must notice as well.
+    let root = tempfile::tempdir()?;
+    let (base, _provider) = server(vec![json!({"data":[{"id":"mock"}]}).to_string()]);
+    let mut terminal = Terminal::launch(root.path(), &base, &["--no-log"])?;
+    terminal.expect("! shell")?;
+    signal(&terminal.child, SIGTERM)?;
+    terminal.expect("\x1b[?2004l")?;
+    tokio::time::timeout(Duration::from_secs(5), terminal.child.wait()).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_shot_runs_stop_their_commands_on_signals_but_respect_nohup() -> Result<()> {
+    use nix::sys::signal::{SIGHUP, SIGTERM};
+    for (sig, nohup) in [(SIGTERM, false), (SIGHUP, false), (SIGHUP, true)] {
+        let root = tempfile::tempdir()?;
+        let (base, provider) = server(long_command());
+        let trap = if nohup { "trap '' HUP; " } else { "" };
+        let mut child = Command::new("sh")
+            .args(["-c", &format!("{trap}exec \"$@\""), "sh"])
+            .arg(env!("CARGO_BIN_EXE_rupi"))
+            .args(["--base-url", &base, "--no-stream", "--no-log"])
+            .args(["--access", "yolo", "-p", "run it"])
+            .current_dir(root.path())
+            .env("HOME", root.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let pid = running(root.path()).await?;
+        signal(&child, sig)?;
+        if nohup {
+            let early = tokio::time::timeout(Duration::from_millis(400), child.wait()).await;
+            assert!(early.is_err(), "nohup must survive a hangup");
+            signal(&child, SIGTERM)?;
+        }
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+        let gone = assert_gone(pid).await;
+        assert_eq!(status.code(), Some(130), "{sig}");
+        gone?;
+        provider.join().unwrap();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_session_save_still_reports_the_answer() -> Result<()> {
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+    for json_mode in [false, true] {
+        let root = tempfile::tempdir()?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/v1", server.local_addr()?);
+        let child = Command::new(env!("CARGO_BIN_EXE_rupi"))
+            .args(["--base-url", &base, "--no-stream", "--session-dir", "logs"])
+            .args(json_mode.then_some("--json"))
+            .args(["--log", "-p", "explain"])
+            .current_dir(root.path())
+            .env("HOME", root.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        for body in [
+            json!({"data":[{"id":"mock"}]}).to_string(),
+            reply(json!({"content":"the finished answer"})),
+        ] {
+            let (mut conn, _) =
+                tokio::time::timeout(Duration::from_secs(8), server.accept()).await??;
+            fixture::read_request(&mut conn).await;
+            if body.contains("finished") {
+                // The prompt is saved. Every later write fails.
+                let db = rusqlite::Connection::open(root.path().join("logs/sessions.sqlite3"))?;
+                db.execute_batch(
+                    "CREATE TRIGGER full BEFORE INSERT ON events
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                )?;
+            }
+            fixture::send_headers(&mut conn, 200, &body).await;
+            conn.write_all(body.as_bytes()).await?;
+        }
+        let output =
+            tokio::time::timeout(Duration::from_secs(8), child.wait_with_output()).await??;
+        let stdout = String::from_utf8(output.stdout)?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+        assert!(stdout.contains("the finished answer"), "{stdout}\n{stderr}");
+        assert!(
+            format!("{stdout}{stderr}").contains("disk full"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
