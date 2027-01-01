@@ -210,3 +210,42 @@ async fn padded_read_keys_work_without_changing_literals_or_mutation_arguments()
         json!({"path":" sample ","offset":2,"limit":1})
     );
 }
+
+#[tokio::test]
+async fn only_known_finish_reasons_complete_a_reply() -> anyhow::Result<()> {
+    let write = json!({"tool_calls":[{"index":0,"id":"w","function":{"name":"write","arguments":"{\"path\":\"made\",\"content\":\"x\"}"}}]});
+    for reason in [
+        "insufficient_system_resource",
+        "aborted",
+        "abort",
+        "repetition",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let stream = sse(vec![
+            json!({"choices":[{"delta":write,"finish_reason":reason}]}),
+        ]) + "data: [DONE]\n\n";
+        let (base, server) = server(vec![stream]);
+        let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+        let mut agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+        agent.access = Access::All;
+        let result = agent
+            .run(&mut Session::default(), "make it", Mode::Chat)
+            .await;
+        assert!(!dir.path().join("made").exists(), "{reason}");
+        assert!(format!("{:#}", result.unwrap_err()).contains(reason));
+        drop(server);
+    }
+    // An empty reason is not a finish. The stream ended early.
+    let dir = tempfile::tempdir()?;
+    let (base, server) = server(vec![sse(vec![
+        json!({"choices":[{"delta":{"content":"half"},"finish_reason":""}]}),
+    ])]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    let result = agent
+        .run(&mut Session::default(), "explain", Mode::Chat)
+        .await;
+    assert!(format!("{:#}", result.unwrap_err()).contains("incomplete"));
+    server.join().unwrap();
+    Ok(())
+}

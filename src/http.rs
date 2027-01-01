@@ -445,9 +445,19 @@ fn rejection(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
         "HTTP {status}: {}",
         body.chars().take(1024).collect::<String>()
     );
-    let lower = body.to_ascii_lowercase();
-    if matches!(status.as_u16(), 400 | 413 | 422)
-        && [
+    // A proxy can reject an oversized body without mentioning tokens.
+    if status.as_u16() == 413 || matches!(status.as_u16(), 400 | 422) && overflowed(body) {
+        InputOverflow(detail).into()
+    } else {
+        anyhow::anyhow!(detail)
+    }
+}
+/// Each server words this differently, in an error status or mid-stream.
+fn overflowed(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let any = |phrases: &[&str]| phrases.iter().any(|s| lower.contains(s));
+    !any(&["rate limit", "rate_limit", "too many requests"])
+        && any(&[
             "context_length_exceeded",
             "maximum context length",
             "context window exceeded",
@@ -455,14 +465,18 @@ fn rejection(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
             "prompt is too long",
             "input is too long",
             "too many input tokens",
-        ]
-        .iter()
-        .any(|s| lower.contains(s))
-    {
-        InputOverflow(detail).into()
-    } else {
-        anyhow::anyhow!(detail)
-    }
+            // llama.cpp
+            "exceeds the available context",
+            "exceed_context_size",
+            // DS4
+            "the configured context size is",
+            // LM Studio
+            "greater than the context length",
+            // Ollama
+            "prompt too long",
+            // Anthropic
+            "request_too_large",
+        ])
 }
 async fn checked(r: Response) -> Result<Response> {
     let status = r.status();
@@ -740,7 +754,11 @@ impl Output {
         metrics: &mut RequestMetrics,
     ) -> Result<()> {
         if !v["error"].is_null() {
-            bail!("provider: {}", v["error"])
+            let detail = format!("provider: {}", v["error"]);
+            if overflowed(&detail) {
+                return Err(InputOverflow(detail).into());
+            }
+            bail!(detail)
         }
         let usage = &v["usage"];
         if let Some(n) = usage["completion_tokens_details"]["reasoning_tokens"]
@@ -796,8 +814,15 @@ impl Output {
 
                 // A transport sentinel can follow an unsuccessful generation.
                 // Never expose its accumulated calls to the dispatcher.
-                if let Some(reason @ ("error_finish" | "error")) = choice["finish_reason"].as_str()
-                {
+                // Accept only reasons that mean the model chose to stop. The
+                // last two are Text Generation Inference's names for that.
+                let reason = string(&choice["finish_reason"]);
+                let limited = matches!(reason, "length" | "max_tokens");
+                let stopped = matches!(
+                    reason,
+                    "stop" | "end" | "tool_calls" | "function_call" | "eos_token" | "stop_sequence"
+                );
+                if !reason.is_empty() && !limited && !stopped {
                     let message = m["content"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -836,13 +861,10 @@ impl Output {
                         }
                     }
                 }
-                if let Some(reason) = choice["finish_reason"].as_str() {
-                    if matches!(reason, "length" | "max_tokens") {
-                        return Err(OutputLimit(self.max_tokens).into());
-                    }
-                    ensure!(reason != "content_filter", "generation stopped: {reason}");
-                    self.finished = true;
+                if limited {
+                    return Err(OutputLimit(self.max_tokens).into());
                 }
+                self.finished |= stopped;
             }
             Api::Anthropic => {
                 let index = v["index"].as_u64().unwrap_or(0);
@@ -870,8 +892,17 @@ impl Output {
                         }
                     }
                 }
-                if v["stop_reason"] == "max_tokens" || v["delta"]["stop_reason"] == "max_tokens" {
-                    return Err(OutputLimit(self.max_tokens).into());
+                let stop = v["stop_reason"]
+                    .as_str()
+                    .unwrap_or_else(|| string(&v["delta"]["stop_reason"]));
+                match stop {
+                    "max_tokens" => return Err(OutputLimit(self.max_tokens).into()),
+                    // A full window needs less input, not a shorter answer.
+                    "model_context_window_exceeded" => {
+                        return Err(InputOverflow(format!("provider stopped: {stop}")).into());
+                    }
+                    "refusal" => bail!("provider stopped: refusal"),
+                    _ => (),
                 }
             }
         }

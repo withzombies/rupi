@@ -500,3 +500,106 @@ async fn a_second_context_rejection_ends_the_turn_without_reissuing_the_task() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn local_servers_report_overflow_in_their_own_words() -> anyhow::Result<()> {
+    for (status, body) in [
+        (
+            400,
+            json!({"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error"}}),
+        ),
+        (
+            400,
+            json!({"error":{"message":"Prompt has 9000 tokens, but the configured context size is 4096 tokens"}}),
+        ),
+        (
+            400,
+            json!({"error":"The number of tokens to keep from the initial prompt is greater than the context length"}),
+        ),
+        (
+            400,
+            json!({"error":{"message":"prompt too long; exceeded max context length by 12 tokens"}}),
+        ),
+        (
+            413,
+            json!({"error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}),
+        ),
+        // Some servers only discover the problem after the response starts.
+        (
+            200,
+            json!({"error":{"message":"request (9000 tokens) exceeds the available context size (4096 tokens)"}}),
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let (base, server) = status_server(vec![
+            (status, body.to_string()),
+            (200, reply(json!({"content":"recovered"}))),
+        ]);
+        let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+        let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+        let answer = agent
+            .run(&mut Session::default(), "explain", Mode::Chat)
+            .await;
+        assert_eq!(answer.ok().as_deref(), Some("recovered"), "{status} {body}");
+        let requests = server.join().unwrap();
+        assert!(
+            requests[1].1["messages"]
+                .to_string()
+                .contains("Reduced context")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_not_an_overflow() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = json!({"error":{"message":"Rate limit: too many input tokens per minute"}});
+    let (base, server) = status_server(vec![(400, body.to_string())]);
+    let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+    let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+    let error = agent
+        .run(&mut Session::default(), "explain", Mode::Chat)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Rate limit"), "{error:#}");
+    assert!(!error.is::<InputOverflow>());
+    server.join().unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_stops_that_are_not_answers() -> anyhow::Result<()> {
+    for streaming in [false, true] {
+        let stopped = |text: &str, reason: &str| {
+            if streaming {
+                sse(vec![
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+                    json!({"type":"message_delta","delta":{"stop_reason":reason}}),
+                    json!({"type":"message_stop"}),
+                ])
+            } else {
+                json!({"content":[{"type":"text","text":text}],"stop_reason":reason}).to_string()
+            }
+        };
+        let run = async |responses| -> anyhow::Result<(anyhow::Result<String>, usize)> {
+            let dir = tempfile::tempdir()?;
+            let (base, server) = server(responses);
+            let model = Endpoint::new(Api::Anthropic, base, None)?.model("test");
+            let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+            let answer = agent
+                .run(&mut Session::default(), "explain", Mode::Chat)
+                .await;
+            Ok((answer, server.join().unwrap().len()))
+        };
+        let (answer, requests) = run(vec![
+            stopped("cut", "model_context_window_exceeded"),
+            stopped("whole", "end_turn"),
+        ])
+        .await?;
+        assert_eq!((answer?.as_str(), requests), ("whole", 2));
+        let (answer, _) = run(vec![stopped("partial", "refusal")]).await?;
+        assert!(format!("{:#}", answer.unwrap_err()).contains("refusal"));
+    }
+    Ok(())
+}
