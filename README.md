@@ -28,7 +28,7 @@ The [installer](install.sh) detects your CPU, verifies the archive against the r
 To choose a version and destination, run
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/withzombies/rupi/v1.0.0/install.sh | RUPI_VERSION=v1.0.0 RUPI_INSTALL_DIR="$HOME/bin" bash
+curl -fsSL https://raw.githubusercontent.com/withzombies/rupi/v1.1.0/install.sh | RUPI_VERSION=v1.1.0 RUPI_INSTALL_DIR="$HOME/bin" bash
 ```
 
 [Download a release](https://github.com/withzombies/rupi/releases/latest) for Linux or macOS. Choose `arm64` for Apple silicon or ARM Linux, and `x86_64` for Intel Macs or 64-bit Intel and AMD Linux systems. Compare the archive’s SHA-256 digest with `SHA256SUMS`, extract it and put `rupi` on your PATH. The macOS builds are not notarized.

@@ -4,11 +4,11 @@
 
 1. Set the package version in Cargo.toml and update Cargo.lock. Commit on main.
 2. Push main and check that both CI jobs passed for the commit you intend to tag.
-3. Create an annotated tag matching the package version and push that tag. For example, to release 1.0.0, run
+3. Create an annotated tag matching the package version and push that tag. For example, to release 1.1.0, run
 
    ```sh
-   git tag -a v1.0.0 -m "Rupi 1.0.0"
-   git push origin refs/tags/v1.0.0
+   git tag -a v1.1.0 -m "Rupi 1.1.0"
+   git push origin refs/tags/v1.1.0
    ```
 
 Four native jobs build Linux and macOS archives for ARM64 and x86-64. Each runs [scripts/package](../scripts/package), which checks the binary version, packages the executable with the README and license, then extracts it and runs its help command. Linux builds target glibc. The macOS builds are not notarized.
@@ -18,8 +18,8 @@ Only the publish job gets write access. It requires all four builds, generates S
 To check a download, put SHA256SUMS and the archive in the same directory. Substitute the filename for your platform.
 
 ```sh
-shasum -a 256 rupi-v1.0.0-macos-arm64.tar.gz
-grep 'rupi-v1.0.0-macos-arm64.tar.gz$' SHA256SUMS
+shasum -a 256 rupi-v1.1.0-macos-arm64.tar.gz
+grep 'rupi-v1.1.0-macos-arm64.tar.gz$' SHA256SUMS
 ```
 
 Compare the two digests before extracting the archive.
