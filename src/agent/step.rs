@@ -90,7 +90,7 @@ impl Step<'_> {
             )
             .await;
             if let Err(e) = &result
-                && input.retry_overflow(history, e, run.lead() && run.mode.is_persistent())
+                && input.retry_overflow(history, e)
             {
                 self.agent.observer.event(run.who, Event::Next(
                     "Context full. Retrying inference once with local excerpts. Full transcript retained."

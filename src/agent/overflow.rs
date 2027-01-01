@@ -118,20 +118,15 @@ impl TurnInput {
         &reduced.messages
     }
 
-    pub fn retry_overflow(
-        &mut self,
-        history: &[Message],
-        error: &anyhow::Error,
-        persistent: bool,
-    ) -> bool {
-        // An open-ended turn can fill the window repeatedly. Never retry
+    pub fn retry_overflow(&mut self, history: &[Message], error: &anyhow::Error) -> bool {
+        // A long turn can fill the window repeatedly. Never retry
         // the same rejected prefix twice, even when reduction changed nothing.
         if !error.is::<http::InputOverflow>()
             || self
                 .reduced
                 .as_ref()
                 .and_then(|r| r.overflow_at)
-                .is_some_and(|at| !persistent || at == history.len())
+                .is_some_and(|at| at == history.len())
         {
             return false;
         }

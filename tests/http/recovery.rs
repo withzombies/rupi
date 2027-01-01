@@ -603,3 +603,37 @@ async fn anthropic_stops_that_are_not_answers() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn every_mode_recovers_each_time_new_work_fills_the_window() -> anyhow::Result<()> {
+    for mode in [Mode::Chat, Mode::Goal] {
+        let dir = tempfile::tempdir()?;
+        let overflow = (
+            400,
+            json!({"error":{"code":"context_length_exceeded"}}).to_string(),
+        );
+        let inspect = |id: &str| {
+            let call = json!({"id":id,"function":{"name":"ls","arguments":{"path":"."}}});
+            (200, reply(json!({"tool_calls":[call]})))
+        };
+        let last = if mode == Mode::Goal {
+            let done = json!({"status":"complete","summary":"finished","evidence":"listed"});
+            json!({"tool_calls":[{"id":"z","function":{"name":"finish_goal","arguments":done}}]})
+        } else {
+            json!({"content":"finished"})
+        };
+        let (base, server) = status_server(vec![
+            inspect("a"),
+            overflow.clone(),
+            inspect("b"),
+            overflow,
+            (200, reply(last)),
+        ]);
+        let model = Endpoint::new(Api::OpenAi, base, None)?.model("test");
+        let agent = Agent::new(Arc::new(model), tools::Workspace::new(dir.path())?);
+        let answer = agent.run(&mut Session::default(), "inspect", mode).await?;
+        assert!(answer.contains("finished"), "{answer}");
+        assert_eq!(server.join().unwrap().len(), 5);
+    }
+    Ok(())
+}
