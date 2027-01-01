@@ -1,5 +1,6 @@
 //! Compute changes and line previews without opening or mutating files.
 use super::*;
+use std::borrow::Cow;
 
 fn newlines(text: &str) -> usize {
     text.bytes().filter(|&b| b == b'\n').count()
@@ -9,7 +10,7 @@ struct Replacement<'a> {
     number: usize,
     start: usize,
     end: usize,
-    new: &'a str,
+    new: Cow<'a, str>,
 }
 
 // Check the entire batch in the original file before constructing the result.
@@ -58,7 +59,7 @@ fn replacements<'a>(text: &str, args: &'a Value) -> Result<Vec<Replacement<'a>>>
             number: n,
             start: i,
             end: i + old.len(),
-            new: field(e, "newText")?,
+            new: field(e, "newText")?.into(),
         });
     }
     changes.sort_unstable_by_key(|edit| (edit.start, edit.number));
@@ -81,16 +82,74 @@ fn replacements<'a>(text: &str, args: &'a Value) -> Result<Vec<Replacement<'a>>>
     Ok(changes)
 }
 
+fn dominant_crlf(text: &str) -> bool {
+    text.matches("\r\n").count() * 2 > newlines(text)
+}
+
+// `read` shows CRLF and LF alike, so the model cannot know which it is
+// matching. Compare as LF, then map back and keep the local line ending.
+// An edit that spells out a carriage return is matched byte for byte.
+fn changes<'a>(text: &str, args: &'a Value) -> Result<Vec<Replacement<'a>>> {
+    let edits = args.get("edits").and_then(Value::as_array);
+    let explicit = edits
+        .map_or(std::slice::from_ref(args), Vec::as_slice)
+        .iter()
+        .flat_map(|e| [&e["oldText"], &e["newText"]])
+        .any(|s| s.as_str().is_some_and(|s| s.contains('\r')));
+    if explicit || !text.contains("\r\n") {
+        return replacements(text, args);
+    }
+    let plain = text.replace("\r\n", "\n");
+    let mut changes = replacements(&plain, args)?;
+    // Position in `plain` of each newline that lost its carriage return.
+    let removed: Vec<_> = text
+        .match_indices("\r\n")
+        .enumerate()
+        .map(|(n, (at, _))| at - n)
+        .collect();
+    let original = |at: usize| at + removed.partition_point(|&i| i < at);
+    for edit in &mut changes {
+        (edit.start, edit.end) = (original(edit.start), original(edit.end));
+        let old = &text[edit.start..edit.end];
+        let crlf = if old.contains('\n') {
+            dominant_crlf(old)
+        } else {
+            dominant_crlf(text)
+        };
+        if crlf && edit.new.contains('\n') {
+            edit.new = edit.new.replace('\n', "\r\n").into();
+        }
+    }
+    Ok(changes)
+}
+
+/// Keep the line endings and byte-order mark of a file being replaced. The
+/// model never saw them. Explicit carriage returns are left alone.
+pub(super) fn keep_format<'a>(before: Option<&str>, content: &'a str) -> Cow<'a, str> {
+    const BOM: char = '\u{feff}';
+    let mut content = Cow::Borrowed(content);
+    let Some(before) = before else {
+        return content;
+    };
+    if dominant_crlf(before) && content.contains('\n') && !content.contains('\r') {
+        content = content.replace('\n', "\r\n").into();
+    }
+    if before.starts_with(BOM) && !content.starts_with(BOM) {
+        content.to_mut().insert(0, BOM);
+    }
+    content
+}
+
 // Mark changes in the result even when earlier replacements add lines.
 pub(super) fn replace(text: &str, args: &Value) -> Result<(String, Vec<usize>)> {
-    let changes = replacements(text, args)?;
+    let changes = changes(text, args)?;
     let mut after = String::with_capacity(text.len());
     let mut positions = Vec::new();
     let mut cursor = 0;
     for edit in changes {
         after.push_str(&text[cursor..edit.start]);
         let old = &text[edit.start..edit.end];
-        let new = edit.new;
+        let new = edit.new.as_ref();
         if old != new {
             let same = old
                 .bytes()
@@ -131,7 +190,7 @@ pub(super) fn write_result(text: &str, positions: Vec<usize>) -> String {
         let after = if right < end { "…" } else { "" };
         result.push_str(&format!(
             "\n{number} | {before}{}{after}",
-            &text[left..right]
+            text[left..right].trim_end_matches('\r')
         ));
         shown += 1;
         if shown == 6 {

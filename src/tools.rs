@@ -13,7 +13,7 @@ mod files;
 mod history;
 mod references;
 mod skills;
-use edit::{replace, write_result};
+use edit::{keep_format, replace, write_result};
 pub use files::Observations;
 pub(crate) use files::UNCHANGED;
 pub use history::FileHistory;
@@ -744,7 +744,7 @@ impl Workspace {
             Err(e) => return Err(e.into()),
         };
         let after = match name {
-            "write" => field(a, "content")?.to_owned(),
+            "write" => edit::keep_format(before.as_deref(), field(a, "content")?).into_owned(),
             "edit" => replace(before.as_deref().with_context(|| missing_file(&path))?, a)?.0,
             _ => bail!("unknown mutation"),
         };
@@ -852,11 +852,11 @@ impl Workspace {
             return Ok(page);
         }
         if matches!(name, "write" | "edit") {
-            let mut result = self.mutate(&path, name, a, approved, None)?;
+            let (mut result, adapted) = self.mutate(&path, name, a, approved, None)?;
             if readback
                 && name == "write"
                 && result != UNCHANGED
-                && let Some(expected) = a["content"].as_str()
+                && let Some(expected) = adapted.as_deref().or(a["content"].as_str())
             {
                 result.push('\n');
                 result.push_str(self.compare_write(&path, expected));
@@ -870,15 +870,21 @@ impl Workspace {
                     .read_dir(path)?
                     .map(|entry| {
                         let e = entry?;
+                        // An entry can vanish before we ask for its type.
+                        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                         Ok(format!(
                             "{}{}",
                             e.file_name().to_string_lossy(),
-                            if e.file_type()?.is_dir() { "/" } else { "" }
+                            if is_dir { "/" } else { "" }
                         ))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 entries.sort();
-                entries.truncate(count(a, "limit", 500)?);
+                let (total, limit) = (entries.len(), count(a, "limit", 500)?);
+                entries.truncate(limit);
+                if total > limit {
+                    entries.push(format!("[showing {limit} of {total} entries, raise limit]"));
+                }
                 Ok(entries.join("\n"))
             }
             "grep" | "find" => search(dir, &path, name, a),
@@ -902,12 +908,46 @@ fn read_text(dir: &Dir, path: &Path) -> Result<String> {
     ensure!(metadata.is_file(), "not a regular file: {}", path.display());
     read_bounded(dir.open(path)?)
 }
+const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 fn read_bounded(file: impl Read) -> Result<String> {
     let mut s = String::new();
-    const LIMIT: u64 = 32 * 1024 * 1024;
-    file.take(LIMIT + 1).read_to_string(&mut s)?;
-    ensure!(s.len() <= LIMIT as usize, "file exceeds 32 MiB");
+    file.take(FILE_LIMIT + 1).read_to_string(&mut s)?;
+    ensure!(s.len() <= FILE_LIMIT as usize, "file exceeds 32 MiB");
     Ok(s)
+}
+/// Search results are only for display, so an odd byte need not hide a match.
+fn read_searchable(dir: &Dir, path: &Path) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    dir.open(path)?.take(FILE_LIMIT).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+/// What a search could not look at. Silence would read as "no matches".
+#[derive(Default)]
+struct Skipped {
+    unreadable: usize,
+    large: usize,
+}
+impl Skipped {
+    /// Files come and go during a search. Other errors leave a gap.
+    fn or_skip<T>(&mut self, result: std::io::Result<T>, root: bool) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if root => Err(e.into()),
+            Err(e) => {
+                self.unreadable += usize::from(e.kind() != std::io::ErrorKind::NotFound);
+                Ok(None)
+            }
+        }
+    }
+    fn note(&self) -> Option<String> {
+        let parts: Vec<_> = [(self.unreadable, "unreadable"), (self.large, "over 32 MiB")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, why)| format!("{n} {why}"))
+            .collect();
+        (!parts.is_empty()).then(|| format!("[incomplete, skipped paths: {}]", parts.join(", ")))
+    }
 }
 fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
     let pattern = field(a, "pattern")?;
@@ -947,12 +987,15 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
     let mut output = String::new();
     let mut stack = vec![root.to_owned()];
     let mut ignores = Vec::new();
+    let mut skipped = Skipped::default();
     while let Some(path) = stack.pop() {
         if left == 0 || output.len() >= MAX {
             break;
         }
         let path = path.as_path();
-        let meta = dir.symlink_metadata(path)?;
+        let Some(meta) = skipped.or_skip(dir.symlink_metadata(path), path == root)? else {
+            continue;
+        };
         if meta.is_symlink() {
             continue;
         }
@@ -968,13 +1011,19 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
             ignores.retain(|(p, _): &(PathBuf, ignore::gitignore::Gitignore)| path.starts_with(p));
             ignores.push((path.to_owned(), builder.build()?));
             let mut entries = vec![];
-            for entry in dir.read_dir(path)? {
-                let entry = entry?;
+            let listing = skipped.or_skip(dir.read_dir(path), path == root)?;
+            for entry in listing.into_iter().flatten() {
+                let Some(entry) = skipped.or_skip(entry, false)? else {
+                    continue;
+                };
                 if entry.file_name() == ".git" {
                     continue;
                 }
                 let child = path.join(entry.file_name());
-                let is_dir = entry.file_type()?.is_dir();
+                let Some(kind) = skipped.or_skip(entry.file_type(), false)? else {
+                    continue;
+                };
+                let is_dir = kind.is_dir();
                 let skip = ignores
                     .iter()
                     .rev()
@@ -1003,7 +1052,11 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
             if !meta.is_file() {
                 continue;
             }
-            let Ok(text) = read_text(dir, path) else {
+            if meta.len() > FILE_LIMIT {
+                skipped.large += 1;
+                continue;
+            }
+            let Some(text) = skipped.or_skip(read_searchable(dir, path), path == root)? else {
                 continue;
             };
             if text.contains('\0') {
@@ -1043,11 +1096,13 @@ fn search(dir: &Dir, root: &Path, name: &str, a: &Value) -> Result<String> {
             left -= 1
         }
     }
-    if left == 0 || output.len() >= MAX {
-        let marker = "[result limit reached, narrow the search or raise limit]";
-        output.truncate(output.floor_char_boundary((MAX - marker.len() - 1).min(output.len())));
+    let limited = (left == 0 || output.len() >= MAX)
+        .then(|| "[result limit reached, narrow the search or raise limit]".to_owned());
+    for note in limited.into_iter().chain(skipped.note()) {
+        // Leave room for both notes.
+        output.truncate(output.floor_char_boundary((MAX - 128).min(output.len())));
         output.push('\n');
-        output.push_str(marker);
+        output.push_str(&note);
     }
-    Ok(output.trim_end_matches('\n').into())
+    Ok(output.trim_matches('\n').into())
 }

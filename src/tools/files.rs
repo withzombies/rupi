@@ -95,7 +95,7 @@ impl Workspace {
         args: &Value,
         approved: bool,
         expected: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let (dir, rel) = self.locate(path)?;
         let leaf = rel.file_name().context("expected file")?;
         let metadata = match dir.metadata(&rel) {
@@ -117,14 +117,19 @@ impl Workspace {
             );
         }
         let (content, changes) = if name == "write" {
-            let contents = field(args, "content")?;
-            if before.as_deref() == Some(contents) {
-                return Ok(UNCHANGED.into());
+            let requested = field(args, "content")?;
+            // Undo restores the exact bytes of the earlier file.
+            let contents = match expected {
+                Some(_) => requested.into(),
+                None => keep_format(before.as_deref(), requested),
+            };
+            if before.as_deref() == Some(contents.as_ref()) {
+                return Ok((UNCHANGED.into(), None));
             }
             if let Some(seen) = &self.observations {
                 seen.check(path, before.as_deref(), approved)?;
             }
-            (contents.to_owned(), vec![])
+            (contents.into_owned(), vec![])
         } else {
             replace(before.as_deref().with_context(|| missing_file(path))?, args)?
         };
@@ -156,13 +161,17 @@ impl Workspace {
                     .is_some_and(|s| seen.saw_complete(path, s));
             seen.remember(path.to_owned(), &content, complete);
         }
-        let result = write_result(&content, changes);
+        let mut result = write_result(&content, changes);
+        let adapted = (name == "write" && args["content"] != content.as_str()).then(|| {
+            result.push_str("\nKept the file's existing line endings and byte-order mark.");
+            content.clone()
+        });
         if let Some(history) = &self.history
             && path.starts_with(self.root())
         {
             history.record(path, before, content);
         }
-        Ok(result)
+        Ok((result, adapted))
     }
 }
 

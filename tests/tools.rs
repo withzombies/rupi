@@ -723,3 +723,64 @@ async fn limited_search_warns_about_missing_results() {
         .unwrap();
     assert!(result.contains("limit reached"), "{result}");
 }
+
+#[tokio::test]
+async fn edits_and_overwrites_keep_crlf_and_the_byte_order_mark() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let w = Workspace::new(d.path())?;
+    let file = d.path().join("win");
+    fs::write(&file, "\u{feff}one\r\ntwo\r\nthree\r\n")?;
+    let edit = |old: &str, new: &str| json!({"path":"win","oldText":old,"newText":new});
+    w.execute("edit", &edit("one\ntwo\n", "one\n1.5\n2\n"))
+        .await?;
+    w.execute("edit", &edit("three", "three\nfour")).await?;
+    assert_eq!(
+        fs::read_to_string(&file)?,
+        "\u{feff}one\r\n1.5\r\n2\r\nthree\r\nfour\r\n"
+    );
+    let result = w
+        .execute("write", &json!({"path":"win","content":"new\nfile\n"}))
+        .await?;
+    assert!(result.contains("line endings"), "{result}");
+    assert_eq!(fs::read_to_string(&file)?, "\u{feff}new\r\nfile\r\n");
+    // Explicit carriage returns are deliberate.
+    w.execute("edit", &edit("new\r\n", "new\n")).await?;
+    assert_eq!(fs::read_to_string(&file)?, "\u{feff}new\nfile\r\n");
+    // A mixed file keeps the ending of the lines being replaced.
+    fs::write(&file, "a\r\nb\r\nc\r\nd\ne\n")?;
+    w.execute("edit", &edit("d\ne\n", "D\nE\n")).await?;
+    assert_eq!(fs::read_to_string(&file)?, "a\r\nb\r\nc\r\nD\nE\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn searches_continue_past_problem_files_and_say_what_they_skipped() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir()?;
+    let w = Workspace::new(d.path())?;
+    fs::write(d.path().join("latin"), b"caf\xe9 needle\n")?;
+    fs::write(d.path().join("z"), "needle\n")?;
+    fs::File::create(d.path().join("huge"))?.set_len(33 * 1024 * 1024)?;
+    let locked = d.path().join("locked");
+    fs::create_dir(&locked)?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let root = fs::read_dir(&locked).is_ok();
+    let grep = w.execute("grep", &json!({"pattern":"needle"})).await;
+    let find = w.execute("find", &json!({"pattern":"z"})).await;
+    let direct = w
+        .execute("grep", &json!({"pattern":"needle","path":"locked"}))
+        .await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    let (grep, find) = (grep?, find?);
+    assert!(grep.contains("latin:1:") && grep.contains("z:1:"), "{grep}");
+    assert!(grep.contains("1 over 32 MiB"), "{grep}");
+    assert!(find.starts_with("z\n") || root, "{find}");
+    if !root {
+        assert!(grep.contains("1 unreadable"), "{grep}");
+        assert!(find.contains("1 unreadable"), "{find}");
+        assert!(direct.is_err());
+    }
+    let listing = w.execute("ls", &json!({"path":".","limit":2})).await?;
+    assert!(listing.contains("showing 2 of 4"), "{listing}");
+    Ok(())
+}
