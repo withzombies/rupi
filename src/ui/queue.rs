@@ -171,15 +171,16 @@ impl Ui {
         turn
     }
 
-    pub(super) fn steer_turn(&mut self, draft: &str) {
+    /// Returns false and keeps the draft when the lead cannot take it.
+    pub(super) fn steer_turn(&mut self, draft: &str) -> bool {
         if !self.images.is_empty() {
             self.hint = "Tab queues images for the next turn".into();
-            return;
+            return false;
         }
         let draft = input::unquote_prompt(draft);
         let message = self.pastes.expand(draft);
         if message.trim().is_empty() {
-            return;
+            return false;
         }
         let sent = self
             .run
@@ -202,8 +203,12 @@ impl Ui {
                 self.finish_submission();
                 self.note(format!("› {draft}"), MINT);
                 self.hint = "Queued for the lead".into();
+                true
             }
-            Err(e) => self.hint = format!("{e} · draft kept · Tab queues a new turn"),
+            Err(e) => {
+                self.hint = format!("{e} · draft kept · Tab queues a new turn");
+                false
+            }
         }
     }
 

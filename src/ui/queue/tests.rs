@@ -378,6 +378,7 @@ async fn tab_only_queues_from_the_editor_while_approval_is_pending() {
     assert!(ui.panel == Panel::Question);
     assert_eq!(ui.queue.items[0].draft, "after approval");
     assert!(reply.try_recv().is_err());
+    ui.composed = None; // the user paused
     key(&mut ui, K::Char('n'), Mod::NONE);
     assert!(!reply.try_recv().unwrap());
     ui.cancel();

@@ -57,6 +57,8 @@ impl Ui {
             && !self.inputs.is_empty()
             && matches!(self.panel, Panel::Question | Panel::None)
         {
+            // Switching on purpose is not typing on by accident.
+            self.composed = None;
             self.panel = if self.panel == Panel::Question {
                 Panel::None
             } else {
@@ -91,6 +93,7 @@ impl Ui {
     }
 
     fn composer_key(&mut self, k: KeyEvent) -> Option<String> {
+        self.composed = Some(Instant::now());
         let ctrl = k.modifiers.contains(Mod::CONTROL);
         let alt = k.modifiers.contains(Mod::ALT);
         let code = k.code;

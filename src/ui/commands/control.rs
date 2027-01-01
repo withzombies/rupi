@@ -182,7 +182,19 @@ impl Ui {
     pub(super) fn live_submit(&mut self, text: &str) {
         let (name, arg) = split(text);
         if !self.control_command(name, arg, input::Source::Literal) {
-            self.hint = "Unknown or unavailable command · /help".into();
+            // A message can start with a path. Nothing else has two slashes.
+            let path = name.get(1..).is_some_and(|s| s.contains('/'));
+            if path
+                && self.edit.is_empty()
+                && !text.contains(paste::PREFIX)
+                && self.steer_turn(text)
+            {
+                return;
+            }
+            self.commands.set_live(text);
+            if !path || self.hint.is_empty() {
+                self.hint = "Unknown or unavailable command · /help".into();
+            }
         }
     }
 }

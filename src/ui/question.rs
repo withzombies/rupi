@@ -16,6 +16,7 @@ pub(super) struct Prompt {
 }
 
 const ALLOW: usize = 1;
+const TYPING: Duration = Duration::from_secs(1);
 
 impl Prompt {
     pub fn approval(title: String) -> (Self, oneshot::Receiver<bool>) {
@@ -199,6 +200,16 @@ impl Ui {
             return;
         }
         let permission = self.approving();
+        // Sending a draft can reveal an approval under the next keystroke.
+        // Wait for a pause, so "you…" or "no…" never decides it.
+        if permission
+            && matches!(key.code, K::Char(_) | K::Enter)
+            && self.composed.is_some_and(|at| at.elapsed() < TYPING)
+        {
+            self.composed = Some(Instant::now());
+            self.hint = "Still typing? Pause, then choose".into();
+            return;
+        }
         match key.code {
             K::Esc => self.answer(true),
             K::Char('y') if permission && key.modifiers.is_empty() => {

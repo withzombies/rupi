@@ -699,3 +699,32 @@ async fn a_bad_timer_argument_changes_neither_the_default_nor_a_running_command(
     assert!(!control.active());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_message_typed_during_a_run_is_never_lost_to_the_command_line() -> Result<()> {
+    let (_root, mut ui, mut model) = testing::project()?;
+    ui.submit("work");
+    let request = model.next(&mut ui).await;
+    let enter = |ui: &mut Ui, text: &str| {
+        for c in text.chars() {
+            testing::key(ui, K::Char(c), Mod::NONE);
+        }
+        testing::key(ui, K::Enter, Mod::NONE);
+    };
+    enter(&mut ui, "/nope keep this");
+    assert_eq!(ui.commands.live(), "/nope keep this");
+    let frame = testing::render(&mut ui, 80, 6);
+    assert!(
+        frame.contains("/nope keep this") && frame.contains("Unknown"),
+        "{frame}"
+    );
+    testing::key(&mut ui, K::Esc, Mod::NONE);
+    let message = "/Users/me/x.rs still fails";
+    enter(&mut ui, message);
+    assert!(ui.commands.live().is_empty());
+    request.answer("partial");
+    let next = model.next(&mut ui).await;
+    assert!(next.users.iter().any(|s| s == message), "{:?}", next.users);
+    ui.cancel();
+    Ok(())
+}

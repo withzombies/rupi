@@ -280,6 +280,7 @@ impl Ui {
         }
         self.commands.selected = 0;
         if live {
+            self.composed = Some(Instant::now());
             match code {
                 K::Esc => self.commands.set_live(""),
                 K::Enter if self.commands.mode_draft() => (),
@@ -334,6 +335,10 @@ pub(super) fn picker(f: &mut Frame, ui: &Ui, area: Rect) -> bool {
             " Another draft is open · Esc back to keep it"
         };
         f.render_widget(hint.fg(GOLD), menu);
+        return true;
+    }
+    if entries.is_empty() && !ui.hint.is_empty() {
+        f.render_widget(format!(" {}", ui.hint).fg(GOLD), menu);
         return true;
     }
     let selected = ui.commands.selected.min(entries.len().saturating_sub(1));

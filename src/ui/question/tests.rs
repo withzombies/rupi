@@ -255,3 +255,25 @@ async fn cancelled_persistent_question_never_selects_an_answer() -> Result<()> {
     assert!(ui.inputs.is_empty() && !ui.busy());
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn typing_on_after_sending_a_draft_cannot_decide_a_revealed_approval() {
+    for (typed, decision) in [("you", 'y'), ("now", 'n'), ("\n", 'y')] {
+        let mut ui = ui();
+        let _run = testing::mark_busy(&mut ui, Mode::Chat);
+        key(&mut ui, K::Char('h'), Mod::NONE);
+        let mut reply = testing::approval(&mut ui, "lead", "Write?");
+        assert!(ui.panel == Panel::None);
+        key(&mut ui, K::Tab, Mod::NONE);
+        assert!(ui.approving());
+        for c in typed.chars() {
+            let code = if c == '\n' { K::Enter } else { K::Char(c) };
+            key(&mut ui, code, Mod::NONE);
+            advance(Duration::from_millis(600)).await;
+        }
+        assert!(reply.try_recv().is_err(), "{typed:?} decided the approval");
+        advance(Duration::from_secs(1)).await;
+        key(&mut ui, K::Char(decision), Mod::NONE);
+        assert_eq!(reply.try_recv().unwrap(), decision == 'y');
+    }
+}

@@ -62,6 +62,8 @@ struct Ui {
     plan: plan::PlanPrompt,
     last_prompt: String,
     planning: plan::Planning,
+    /// When the user last typed a message or command.
+    composed: Option<Instant>,
     images: Vec<Image>,
     import: Option<compose::Import>,
     clipboard: Box<dyn clipboard::Clipboard>,
@@ -124,6 +126,7 @@ impl Ui {
             plan: Default::default(),
             last_prompt: String::new(),
             planning: Default::default(),
+            composed: None,
             images: vec![],
             import: None,
             clipboard,
