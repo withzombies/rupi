@@ -357,11 +357,19 @@ impl TurnState<'_> {
                         .iter()
                         .any(|m| matches!(m, Message::Assistant(_))) =>
             {
+                let heading = if self.stage == Stage::Assign && error.is::<http::OutputLimit>() {
+                    "The swarm assignment reached the model output limit. No workers started."
+                } else {
+                    "Persistent work interrupted. Check the completed steps before resuming."
+                };
                 return Err(error.context(run.board.partial_answer(
                     history,
-                    "Persistent work interrupted. Check the completed steps before resuming.",
+                    heading,
                     "persistent request failed",
                 )));
+            }
+            Err(error) if self.stage == Stage::Assign => {
+                return Err(error.context("Swarm launch failed. No workers started."));
             }
             Err(error) => return Err(error),
             Ok(recovery::Decision::Ready(reply)) => reply,

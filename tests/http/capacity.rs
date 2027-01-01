@@ -162,6 +162,72 @@ fn superalloy_qwen_preserves_server_reasoning_and_explicit_limits() {
 }
 
 #[tokio::test]
+async fn qwen_swarm_assignments_keep_the_endpoint_budget_even_after_a_cutoff() -> anyhow::Result<()>
+{
+    for (workers, ceiling, effort) in [
+        (31, None, None),
+        (3, Some(12288), Some(Effort::Default)),
+        (1, Some(512), Some(Effort::High)),
+    ] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("SPEC.md"), "Build a parser")?;
+        let cutoff = sse(vec![
+            json!({"choices":[{"delta":{"reasoning_content":"unfinished"}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+        ]);
+        let (base, handle) = server(vec![
+            qwen_catalog(workers + 1),
+            reply(json!({"tool_calls":[{"id":"read","function":{
+                "name":"read","arguments":{"path":"SPEC.md"}
+            }}]})),
+            cutoff.clone(),
+            cutoff,
+        ]);
+        let mut config = discovery::Config::default();
+        let mut endpoint = Endpoint::new(Api::OpenAi, base, None)?;
+        endpoint.effort = effort;
+        if let Some(limit) = ceiling {
+            endpoint.set_max_tokens(limit);
+        }
+        config.providers.insert("local".into(), endpoint);
+        let catalog = config.discover().await;
+        let choice = &catalog.models[0];
+        let agent = Agent::new(
+            Arc::new(choice.endpoint.model(&choice.id)),
+            tools::Workspace::new(dir.path())?,
+        );
+        assert_eq!(agent.workers, workers);
+        let mut session = Session::default();
+        let error = agent
+            .run(&mut session, "implement it", Mode::PersistentSwarm)
+            .await
+            .unwrap_err();
+        let partial = error.downcast_ref::<PartialAnswer>().unwrap();
+        assert!(
+            partial.answer.contains("output limit")
+                && partial.answer.contains("No workers started")
+        );
+        assert!(session.posts.is_empty());
+        let requests = handle.join().unwrap();
+        assert!(requests[1].1.get("enable_thinking").is_none());
+        for (_, body) in &requests[2..] {
+            assert_eq!(body["max_tokens"], ceiling.unwrap_or(32768));
+            assert_eq!(body["tool_choice"]["function"]["name"], "subagent");
+            assert_eq!(
+                body["enable_thinking"].as_bool(),
+                effort.is_none().then_some(false)
+            );
+            assert_eq!(
+                body["reasoning_effort"].as_str(),
+                (effort == Some(Effort::High)).then_some("high")
+            );
+            assert!(!body["messages"].to_string().contains("unfinished"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn superalloy_worker_boundaries_match_the_chat_template() -> anyhow::Result<()> {
     use std::time::Duration;
     for (catalog, qwen) in [(qwen_catalog(32), true), (nemo_catalog(32), false)] {
@@ -355,6 +421,7 @@ fn swarm_launch_and_retry_use_the_effective_worker_limit() {
         assert_eq!(requests.len(), 4, "{response:?}");
         let expected = format!("up to {limit} workers");
         for (_, request) in &requests[2..] {
+            assert_eq!(request["max_tokens"], 32768);
             let messages = request["messages"].as_array().unwrap();
             for message in [&messages[0], messages.last().unwrap()] {
                 let hint = message["content"].as_str().unwrap();

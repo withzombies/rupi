@@ -20,7 +20,7 @@ pub(super) struct Running {
 pub(super) enum Purpose {
     Prompt(Mode),
     ModeCommand(Mode),
-    PlanDecision(plan::Decision),
+    PlanDecision(Mode),
     DiffReview,
 }
 impl Purpose {
@@ -35,9 +35,8 @@ impl Purpose {
 
     pub(super) fn mode(self) -> Mode {
         match self {
-            Self::Prompt(mode) | Self::ModeCommand(mode) => mode,
-            Self::PlanDecision(plan::Decision::Implement) => Mode::Chat,
-            Self::PlanDecision(plan::Decision::Revise) | Self::DiffReview => Mode::Plan,
+            Self::Prompt(mode) | Self::ModeCommand(mode) | Self::PlanDecision(mode) => mode,
+            Self::DiffReview => Mode::Plan,
         }
     }
 }
@@ -71,8 +70,8 @@ impl Turn {
         Self::with_purpose(draft.into(), Purpose::ModeCommand(mode))
     }
 
-    pub(super) fn decision(draft: String, choice: plan::Decision) -> Self {
-        Self::with_purpose(draft, Purpose::PlanDecision(choice))
+    pub(super) fn decision(draft: String, mode: Mode) -> Self {
+        Self::with_purpose(draft, Purpose::PlanDecision(mode))
     }
 
     fn with_purpose(draft: String, purpose: Purpose) -> Self {
@@ -320,7 +319,7 @@ impl Ui {
         }
         let root = self.settings.workspace.root().to_owned();
         let review = (purpose == Purpose::DiffReview).then(|| self.changes.clone());
-        if purpose == Purpose::PlanDecision(plan::Decision::Implement) {
+        if matches!(purpose, Purpose::PlanDecision(_)) && mode != Mode::Plan {
             self.leave_plan();
         }
         self.plan = Default::default();

@@ -28,7 +28,7 @@ impl Agent {
             remaining,
             access,
             system: self.prompt(run, &tools, stage, access) + &files.nested_context(),
-            options: recovery.options(run.mode, stage, self.workers),
+            options: recovery.options(run.mode, stage),
             tools,
         }
     }

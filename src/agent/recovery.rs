@@ -19,16 +19,17 @@ pub(super) enum Decision {
 }
 
 impl Recovery {
-    pub fn options(&mut self, mode: Mode, stage: Stage, workers: usize) -> StepOptions {
-        let cap = match stage {
-            Stage::Inspect => Some(1024),
-            // Keep room for a single batch of up to 32 named assignments.
-            Stage::Assign | Stage::Regroup if workers > 16 => Some(4096),
-            Stage::Assign | Stage::Regroup | Stage::FinishGoal => Some(2048),
-            _ => None,
+    pub fn options(&mut self, mode: Mode, stage: Stage) -> StepOptions {
+        let (require_tool, cap) = match stage {
+            Stage::Inspect => (true, Some(1024)),
+            Stage::FinishGoal => (true, Some(2048)),
+            // Reasoning and the whole assignment batch share one output
+            // budget. Use the endpoint ceiling even on the first attempt.
+            Stage::Assign | Stage::Regroup => (true, None),
+            _ => (false, None),
         };
         StepOptions {
-            require_tool: cap.is_some(),
+            require_tool,
             max_tokens: cap.map(|n| if self.truncated { n * 2 } else { n }),
             // Inspection chooses files. Let the lead plan assignments once
             // it has their contents, without an earlier speculative plan.
@@ -44,7 +45,8 @@ impl Recovery {
         stage: Stage,
         remaining: usize,
     ) -> Result<Decision> {
-        let can_retry = remaining > 1;
+        // A launch retry still needs a step to collect worker reports.
+        let can_retry = remaining > 1 && (stage != Stage::Assign || remaining > 2);
         match result {
             Err(e) if e.is::<sdk::InvalidCall>() && !self.invalid && can_retry => {
                 self.invalid = true;

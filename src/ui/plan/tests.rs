@@ -51,11 +51,134 @@ async fn approval_starts_a_chat_turn_with_the_actual_plan_and_the_same_permissio
 }
 
 #[tokio::test]
+async fn approved_plans_can_launch_workers_in_either_swarm_mode() -> Result<()> {
+    for (arrow, mode) in [(K::Right, Mode::Swarm), (K::Left, Mode::PersistentSwarm)] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.submit("/plan");
+        ui.submit("add a parser test");
+        let proposal = format!(
+            "{}\nCheck empty input.\n{}",
+            "inspect ".repeat(90),
+            "verify ".repeat(150)
+        );
+        model.complete(&mut ui, &proposal).await;
+        key(&mut ui, K::F(2), Mod::NONE);
+        if mode == Mode::Swarm {
+            ui.submit("/restart");
+        } else {
+            let before = ui.context.tokens();
+            ui.submit("/compact");
+            assert!(ui.context.tokens() < before);
+        }
+        ui.paste_text("draft for later");
+        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, arrow, Mod::NONE);
+        key(&mut ui, K::F(2), Mod::NONE);
+        key(&mut ui, K::F(2), Mod::NONE);
+
+        // With two steps the lead assigns a worker and collects its report.
+        ui.settings.max_steps = 2;
+        ui.settings.workers = Some(1);
+        key(&mut ui, K::Enter, Mod::NONE);
+        let lead = model.next(&mut ui).await;
+        assert_eq!(ui.mode(), mode);
+        assert_eq!(ui.default_mode, Mode::Chat);
+        assert_eq!(ui.settings.access, Access::Ask);
+        assert!(ui.swarm().is_some() && !ui.board.detached);
+        assert!(ui.board.tasks["lead"].starts_with("Implement"));
+        assert_eq!(lead.agent, "lead");
+        assert_eq!(lead.answers.iter().filter(|a| *a == &proposal).count(), 1);
+        assert!(!lead.users.iter().any(|s| s.contains("draft for later")));
+        assert!(lead.tools.iter().any(|name| name == "subagent"));
+        if mode.is_persistent() {
+            assert_eq!(ui.session.objective, Some((mode, ui.last_prompt.clone())));
+            assert!(ui.last_prompt.contains("add a parser test"));
+        } else {
+            assert!(ui.session.objective.is_none());
+        }
+        lead.call(
+            "subagent",
+            serde_json::json!({
+                "tasks":[{"name":"dev","task":"test empty input"}]
+            }),
+        );
+        let worker = model.next(&mut ui).await;
+        assert_eq!(worker.agent, "dev");
+        worker.answer("verified empty input");
+        model.complete(&mut ui, "implemented").await;
+        assert_eq!(ui.mode(), Mode::Chat);
+        assert_eq!(ui.edit.lines(), ["draft for later"]);
+        assert!(!ui.plan.focused());
+        let saved = ui.journal.as_ref().unwrap().load("latest")?;
+        assert_eq!(saved.turns[1].mode, mode);
+        assert_eq!(saved.state.objective, ui.session.objective);
+    }
+    Ok(())
+}
+
+#[test]
+fn implementation_selector_wraps_and_leaves_revision_cursor_keys_alone() {
+    let mut ui = testing::ui();
+    ui.offer_plan();
+    for (arrow, label) in [
+        (K::Right, "Swarm"),
+        (K::Right, "Persistent Swarm"),
+        (K::Right, "Chat"),
+        (K::Left, "Persistent Swarm"),
+        (K::Left, "Swarm"),
+    ] {
+        key(&mut ui, arrow, Mod::NONE);
+        let frame = render(&mut ui, 80, 6);
+        assert!(frame.contains(&format!("← {label} →")), "{frame}");
+        for height in 1..=6 {
+            let frame = render(&mut ui, 36, height);
+            assert!(
+                frame.contains(&format!("←{label}→")) && frame.contains("Enter"),
+                "{frame}"
+            );
+        }
+    }
+    key(&mut ui, K::Down, Mod::NONE);
+    key(&mut ui, K::Left, Mod::NONE);
+    key(&mut ui, K::Up, Mod::NONE);
+    assert!(render(&mut ui, 80, 6).contains("← Swarm →"));
+    ui.paste_text("ac");
+    key(&mut ui, K::Left, Mod::NONE);
+    key(&mut ui, K::Char('b'), Mod::NONE);
+    assert_eq!(ui.answer.lines(), ["abc"]);
+    assert!(render(&mut ui, 80, 6).contains("Enter revise"));
+    key(&mut ui, K::Esc, Mod::NONE);
+    assert!(!ui.plan.focused() && !ui.busy());
+}
+
+#[tokio::test]
+async fn a_different_persistent_plan_for_the_same_request_gets_a_fresh_checklist() -> Result<()> {
+    let (_root, mut ui, mut model) = project()?;
+    for proposal in ["Test the parser.", "Test the evaluator."] {
+        ui.submit("/plan improve coverage");
+        model.complete(&mut ui, proposal).await;
+        key(&mut ui, K::Right, Mod::NONE);
+        key(&mut ui, K::Right, Mod::NONE);
+        key(&mut ui, K::Enter, Mod::NONE);
+        let _lead = model.next(&mut ui).await;
+        assert_eq!(ui.mode(), Mode::PersistentSwarm);
+        assert!(ui.session.todos.is_empty());
+        ui.session.todos.push(Todo {
+            step: proposal.into(),
+            status: Status::InProgress,
+        });
+        ui.cancel();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn typed_or_pasted_revisions_stay_read_only_until_the_latest_plan_is_approved() -> Result<()>
 {
     let (_root, mut ui, mut model) = project()?;
     ui.submit("/plan design a server");
     model.complete(&mut ui, "first draft").await;
+    key(&mut ui, K::Right, Mod::NONE);
     key(&mut ui, K::Char('U'), Mod::SHIFT);
     ui.paste_text("se kqueue\nskip TLS");
     let frame = render(&mut ui, 50, 6);
@@ -74,6 +197,7 @@ async fn typed_or_pasted_revisions_stay_read_only_until_the_latest_plan_is_appro
     revision.answer("second draft");
     model.finish(&mut ui, "second draft").await;
     assert!(render(&mut ui, 45, 6).contains("Plan ready"));
+    assert!(render(&mut ui, 80, 6).contains("← Chat →"));
     key(&mut ui, K::Enter, Mod::NONE);
     let run = model.next(&mut ui).await;
     assert_eq!(run.answers, ["first draft", "second draft"]);
@@ -231,9 +355,16 @@ async fn read_only_keeps_the_plan_available_without_granting_write_access() -> R
             "{frame}"
         );
     }
-    key(&mut ui, K::Enter, Mod::NONE);
-    assert!(!ui.busy() && ui.settings.access == Access::Read);
-    assert!(render(&mut ui, 72, 6).contains("/ask"));
+    for name in ["Chat", "Swarm", "Persistent Swarm"] {
+        key(&mut ui, K::Enter, Mod::NONE);
+        assert!(!ui.busy() && ui.settings.access == Access::Read);
+        let frame = render(&mut ui, 72, 6);
+        assert!(
+            frame.contains("/ask") && frame.contains(&format!("←{name}→")),
+            "{frame}"
+        );
+        key(&mut ui, K::Right, Mod::NONE);
+    }
     key(&mut ui, K::F(2), Mod::NONE);
     ui.submit("/ask");
     key(&mut ui, K::F(2), Mod::NONE);
@@ -333,7 +464,7 @@ async fn plan_decisions_show_the_current_access_and_preserve_it_for_implementati
         model.complete(&mut ui, "run checks").await;
         let frame = render(&mut ui, 80, 6);
         assert!(
-            frame.contains(&format!("Implement now · {label}")),
+            frame.contains(&format!("Implement now · ← Chat → · {label}")),
             "{frame}"
         );
         key(&mut ui, K::Down, Mod::NONE);

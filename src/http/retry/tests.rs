@@ -25,6 +25,12 @@ fn capacity_backoff_has_two_attempts_and_a_hard_delay_limit() {
 
 #[test]
 fn downgrade_only_rejected_hints_once_and_respect_explicit_effort() {
+    let mut qwen = json!({"enable_thinking":false,"tool_choice":"required"});
+    assert!(!downgrade(&mut qwen, false, "Unsupported enable_thinking"));
+    assert!(downgrade(&mut qwen, true, "Unsupported enable_thinking"));
+    assert!(!downgrade(&mut qwen, true, "Unsupported enable_thinking"));
+    assert_eq!(qwen, json!({"tool_choice":"required"}));
+
     let mut body = json!({"reasoning_effort":"none","tool_choice":"required","model":"local"});
     assert!(!downgrade(&mut body, false, "Unknown reasoning_effort"));
     assert!(!downgrade(&mut body, true, "Bad input"));

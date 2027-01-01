@@ -5,7 +5,7 @@ pub(in crate::ui) type Entry = (&'static str, &'static str);
 const SHORTCUTS: &[Entry] = &[
     (
         "Plan ready",
-        "Enter on Implement starts work. Type changes and press Enter for a read-only revision.",
+        "On Implement, use ←/→ for Chat, Swarm or Persistent Swarm. Enter starts work. Type to revise.",
     ),
     (
         "F2",

@@ -6,14 +6,19 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Decision {
-    Implement,
-    Revise,
-}
-use Decision::*;
+const IMPLEMENTATIONS: &[(Mode, &str)] = &[
+    (Mode::Chat, "Chat"),
+    (Mode::Swarm, "Swarm"),
+    (Mode::PersistentSwarm, "Persistent Swarm"),
+];
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Decision {
+    implementation: usize,
+    revising: bool,
+}
+
+#[derive(Default)]
 pub(super) enum PlanPrompt {
     #[default]
     Closed,
@@ -25,13 +30,19 @@ impl PlanPrompt {
     pub(super) fn focused(&self) -> bool {
         matches!(self, Self::Focused(_))
     }
+
+    pub(super) fn revise(&mut self) {
+        if let Self::Focused(choice) = self {
+            choice.revising = true;
+        }
+    }
 }
 
 impl Ui {
     pub(super) fn defer_plan(&mut self) {
         self.answer = editor("");
         self.answer.set_placeholder_text("What should change?");
-        self.plan = PlanPrompt::Deferred(Implement);
+        self.plan = PlanPrompt::Deferred(Decision::default());
     }
 
     pub(super) fn offer_plan(&mut self) {
@@ -43,7 +54,7 @@ impl Ui {
             && self.commands.live().is_empty()
             && self.user_shell.is_none()
         {
-            self.plan = PlanPrompt::Focused(Implement);
+            self.plan = PlanPrompt::Focused(Decision::default());
         }
     }
 
@@ -57,24 +68,27 @@ impl Ui {
             self.plan = Focused(choice);
             return true;
         }
-        let Focused(choice) = self.plan else {
+        let Focused(mut choice) = self.plan else {
             return false;
         };
         match key.code {
             K::Esc => self.dismiss_plan(),
             K::Char('c') if key.modifiers.contains(Mod::CONTROL) => self.dismiss_plan(),
             K::F(2) => self.plan = Deferred(choice),
+            K::Left | K::Right if !choice.revising && key.modifiers.is_empty() => {
+                let count = IMPLEMENTATIONS.len();
+                let step = if key.code == K::Right { 1 } else { count - 1 };
+                choice.implementation = (choice.implementation + step) % count;
+                self.plan = Focused(choice);
+            }
             K::Tab | K::BackTab | K::Up | K::Down if self.answer.is_empty() => {
-                self.plan = Focused(if choice == Implement {
-                    Revise
-                } else {
-                    Implement
-                });
+                choice.revising = !choice.revising;
+                self.plan = Focused(choice);
             }
             K::Enter if key.modifiers.is_empty() => self.submit_decision(choice),
             _ => {
                 if self.answer.input(key) {
-                    self.plan = Focused(Revise);
+                    self.plan.revise();
                 }
             }
         }
@@ -88,41 +102,64 @@ impl Ui {
     }
 
     fn submit_decision(&mut self, choice: Decision) {
-        let draft = if choice == Implement {
-            if self.settings.access == Access::Read {
-                self.hint = "Read only · F2 then /ask to enable edits".into();
-                return;
-            }
-            "Implement the plan you just proposed. Verify the changes and report any blockers."
-                .to_owned()
-        } else {
+        let (mode, text) = if choice.revising {
             let revision = self.answer.lines().join("\n");
             if revision.trim().is_empty() {
                 self.hint = "Revise · type what should change".into();
                 return;
             }
-            // Revision text is literal. It cannot invoke a command or expand
-            // a paste marker from the separate, possibly unfinished draft.
-            self.pastes.fold(format!(
-                "Revise the plan based on this feedback:\n{revision}"
-            ))
+            (
+                Mode::Plan,
+                format!("Revise the plan based on this feedback:\n{revision}"),
+            )
+        } else {
+            if self.settings.access == Access::Read {
+                self.hint = "Read only · F2 then /ask to enable edits".into();
+                return;
+            }
+            let mode = IMPLEMENTATIONS[choice.implementation].0;
+            (mode, self.implementation_task(mode))
         };
-        // A plan decision has no attachments or shell results of its own.
-        // Preserve everything the user was composing for a later message.
-        match self.launch(&mut Turn::decision(draft, choice)) {
+        // The decision is literal. Never expand markers or take attachments
+        // from the separate, possibly unfinished composer draft.
+        let draft = self.pastes.fold(text);
+        match self.launch(&mut Turn::decision(draft, mode)) {
             Ok(()) => self.answer = editor(""),
             Err(error) => self.hint = format!("Couldn't start · {error:#}"),
         }
     }
+
+    fn implementation_task(&self, mode: Mode) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let task =
+            "Implement the plan you just proposed. Verify the changes and report any blockers.";
+        if mode != Mode::PersistentSwarm {
+            return task.into();
+        }
+        // Persistent checklists are keyed by task text. Distinguish proposals
+        // for the same request without repeating the assistant's plan as user input.
+        let mut id = DefaultHasher::new();
+        self.last_answer.hash(&mut id);
+        format!(
+            "{task}\n\n[Planning request for plan {:016x}]\n{}",
+            id.finish(),
+            self.last_prompt
+        )
+    }
 }
 
 pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
-    let selected = ui.plan == PlanPrompt::Focused(Implement);
+    let PlanPrompt::Focused(choice) = ui.plan else {
+        return;
+    };
+    let selected = !choice.revising;
+    let (mode, name) = IMPLEMENTATIONS[choice.implementation];
     let read_only = ui.settings.access == Access::Read;
+    let narrow = area.width < 52;
     let action = match (selected, read_only) {
         (false, _) => "Enter revise",
         (true, true) => "F2 then /ask",
-        (true, false) if area.width < 51 => "Enter run",
+        (true, false) if narrow => "Enter run",
         (true, false) => "Enter implement",
     };
     if area.height < 4 {
@@ -133,8 +170,13 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
             return;
         }
         let [title, body] = Layout::vertical([Length(1), Min(0)]).areas(area);
-        f.render_widget(format!(" Plan ready · {action}").fg(MINT).bold(), title);
         if selected {
+            let key = if read_only { "F2 /ask" } else { "Enter" };
+            let mut label = format!(" Plan ready ←{name}→ {key}");
+            if label.chars().count() > usize::from(area.width) {
+                label = format!(" ←{name}→ {key}");
+            }
+            f.render_widget(label.fg(MINT).bold(), title);
             let hint = if ui.hint.is_empty() {
                 " Type to revise · Esc dismiss"
             } else {
@@ -142,24 +184,37 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
             };
             f.render_widget(hint.fg(GOLD), body);
         } else {
+            f.render_widget(format!(" Plan ready · {action}").fg(MINT).bold(), title);
             f.render_widget(&ui.answer, body);
         }
         return;
     }
     let [title, approve, revise, keys] =
         Layout::vertical([Length(1), Length(1), Min(1), Length(1)]).areas(area);
-    f.render_widget(" Plan ready · Implement this plan?".fg(MINT).bold(), title);
+    let heading = match (
+        selected && mode == Mode::PersistentSwarm && !read_only,
+        narrow,
+    ) {
+        (true, true) => " Plan ready · Ongoing work",
+        (true, false) => " Plan ready · Keeps working after implementation",
+        (false, true) => " Plan ready · Implement?",
+        (false, false) => " Plan ready · Implement this plan?",
+    };
+    f.render_widget(heading.fg(MINT).bold(), title);
     let access = match ui.settings.access {
+        Access::Ask if area.width < 72 => "ask",
+        Access::Write if narrow => "auto",
+        Access::Read if narrow => "read",
         Access::Ask => "ask before edits and commands",
         Access::Write => "auto edits",
         Access::All => "yolo",
-        Access::Read => "read-only · switch with /ask first",
+        Access::Read => "read-only",
     };
     let prefix = if selected { "›" } else { " " };
-    let label = if read_only {
-        format!(" {prefix} {access}")
+    let label = if narrow || read_only {
+        format!(" {prefix} ←{name}→ · {access}")
     } else {
-        format!(" {prefix} Implement now · {access}")
+        format!(" {prefix} Implement now · ← {name} → · {access}")
     };
     f.render_widget(
         if selected {
@@ -187,12 +242,12 @@ pub(super) fn draw(f: &mut Frame, ui: &Ui, area: Rect) {
         ui.hint.clone()
     } else if !selected {
         format!(" {action} · Esc dismiss")
-    } else if area.width < 51 {
-        format!(" {action} · Type to revise · Esc")
-    } else if read_only {
-        format!(" {action} · Type to revise · Esc dismiss")
+    } else if narrow || read_only {
+        format!(" {action} · ←/→ Mode · Esc")
+    } else if area.width < 70 {
+        format!(" {action} · ←/→ Mode · Esc · F2 draft")
     } else {
-        format!(" {action} · Type to revise · Esc dismiss · F2 draft")
+        format!(" ←/→ Mode · {action} · Type to revise · Esc dismiss · F2 draft")
     };
     f.render_widget(hint.fg(GOLD), keys);
 }

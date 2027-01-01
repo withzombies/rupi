@@ -165,7 +165,7 @@ impl Ui {
                 self.index = 0
             }
             _ if self.plan.focused() => {
-                self.plan = plan::PlanPrompt::Focused(plan::Decision::Revise);
+                self.plan.revise();
                 self.answer.insert_str(s);
             }
             Panel::Question if !self.approving() => {
@@ -217,7 +217,7 @@ impl Ui {
             return;
         }
         if self.plan.focused() {
-            self.plan = plan::PlanPrompt::Focused(plan::Decision::Revise);
+            self.plan.revise();
         }
         if let Some((editor, source)) = self.focused_editor() {
             editor.insert_newline();

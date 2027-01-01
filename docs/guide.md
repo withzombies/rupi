@@ -55,7 +55,9 @@ Use `/plan` or `--plan` to turn a request into ordered tasks. For a broad change
 
 When a step and a model request remain, the lead checks its draft once against your request and the evidence it collected. This extra call has no tools. Only the resulting proposal is offered for approval. If the check fails, you get the draft marked **unreviewed**. At the step or request limit, Rupi returns the available plan without an extra call. The local request log can still contain the draft. `/review` remains a read-only diff review.
 
-When an interactive plan finishes, **Plan ready** appears beneath the answer. Press **Enter** on **Implement now** to start work immediately in Chat mode. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and asks again. **Esc** dismisses the prompt without starting a turn.
+When **Plan ready** appears beneath the answer, press **Enter** to implement in **Chat**. To use workers, press **→** once for **Swarm** or twice for **Persistent Swarm**, then press **Enter**. **←** cycles back. The lead gets the complete approved plan. [Persistent Swarm](#keep-improving-a-project) can keep working after implementation. Press **Esc** or use `/stop` to cancel a running swarm.
+
+The selection applies to this implementation only. To change the plan, type feedback and press **Enter**. Rupi revises it in read-only Plan mode and offers the new proposal with Chat selected. **Esc** dismisses the prompt without starting a turn.
 
 **F2** switches between the decision and your draft. If you were already typing, your draft keeps focus. A turn you queued with Tab runs first and supersedes the earlier offer. Diff reviews and progress checklists never trigger implementation.
 
@@ -187,7 +189,8 @@ Models reported as loaded sort first. Select an advertised model with `-m provid
 
 - `/limits` shows the reported context, output cap, request budget and any advertised concurrency limit. Missing values stay unknown.
 - `/tokens 16384` or `--max-tokens 16384` sets the requested output ceiling. Rupi caps it at the advertised output limit and half the reported context. Long conversations can still fill the window.
-- The usual request budget is 8,192 tokens. Superalloy’s Qwen4-35B-A3B profile uses 32,768 tokens and leaves reasoning effort to the server unless you choose one. On this Qwen profile, `--effort none` sends `enable_thinking=false`. Superalloy's NemoChonk profile defaults to 32,768 with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete review. Incomplete calls never run.
+- The usual request budget is 8,192 tokens. Superalloy’s Qwen4-35B-A3B profile uses 32,768 tokens. In automatic mode, Rupi sends `enable_thinking=false` when the swarm lead must call `subagent` to launch workers. Other requests use the server’s reasoning settings. An explicit effort choice overrides this behavior, including `--effort default` for the server setting or `--effort none` to disable thinking.
+- Superalloy's NemoChonk profile defaults to 32,768 tokens with low reasoning effort for coding. It requests direct responses (`none`) for plan mode and short, forced calls to a single named tool. A malformed planning call gets a retry with low effort. The profile also tries a direct retry after a reasoning-only response, an output cutoff or an incomplete review. Incomplete calls never run.
 - `/effort low` or `/effort none` pins a choice for every request. `/effort default` leaves the choice to the server. `/effort auto` restores Rupi's automatic profile. At startup, use `--effort` to override the profile or omit it for automatic behavior. `/thinking` changes only what you see.
 
 You can use `/limits`, `/tokens` and `/effort` while the team works, including at an approval prompt. Changes apply to new requests from the lead, workers and reviewer. Requests already queued or generating finish with their original settings.

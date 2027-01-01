@@ -152,7 +152,7 @@ fn newline_shortcuts_edit_the_focused_multiline_field_without_submitting() {
         u.offer_plan();
         testing::key(&mut u, code, modifiers);
         assert_eq!(u.answer.lines(), ["", ""], "{modifiers:?}");
-        assert!(u.plan == plan::PlanPrompt::Focused(plan::Decision::Revise));
+        assert!(testing::render(&mut u, 60, 6).contains("Enter revise"));
         testing::key(&mut u, K::Esc, Mod::NONE);
 
         let (prompt, mut reply) = Prompt::question("Why?".into(), vec![], None);

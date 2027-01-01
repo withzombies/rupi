@@ -59,7 +59,7 @@ Start with a read-only plan in the terminal.
 /plan Trace how the CLI handles a missing config file. Propose a fix and a regression test.
 ```
 
-When **Plan ready** appears, choose **Implement now** or type a revision. After the turn, use `/changes` to inspect the diff or `/review` for a read-only review. Put project conventions and test commands in [AGENTS.md](docs/guide.md#project-instructions).
+When **Plan ready** appears, press **Enter** to implement in Chat, or use **←/→** to choose **Swarm** or **Persistent Swarm** before pressing **Enter**. Type feedback to revise the plan. After the turn, use `/changes` to inspect the diff or `/review` for a read-only review. Put project conventions and test commands in [AGENTS.md](docs/guide.md#project-instructions).
 
 > [!IMPORTANT]
 > Interactive sessions ask before editing files or running commands. **Approved Bash commands run on your host by default**, with your files, environment and network access. Start with `rupi --sandbox` for [shell isolation](docs/sandbox.md). Rupi sends model context to the provider you select and stores [session logs](docs/guide.md#saved-conversations) locally in plaintext. Use `--no-log` to disable them.

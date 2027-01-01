@@ -20,6 +20,10 @@ pub(super) fn delay(
 
 pub(super) fn downgrade(body: &mut Value, automatic_effort: bool, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
+    if automatic_effort && body["enable_thinking"] == false && lower.contains("enable_thinking") {
+        body.as_object_mut().unwrap().remove("enable_thinking");
+        return true;
+    }
     if automatic_effort
         && body["reasoning_effort"] == "none"
         && (lower.contains("reasoning_effort") || lower.contains("reasoning effort"))

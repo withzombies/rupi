@@ -3,12 +3,12 @@ use super::*;
 #[test]
 fn malformed_and_empty_share_one_retry_until_a_valid_reply() {
     let mut policy = Recovery::default();
-    assert!(policy.options(Mode::Plan, Stage::Work, 8).prefer_direct);
+    assert!(policy.options(Mode::Plan, Stage::Work).prefer_direct);
     assert!(matches!(
         policy.accept(Err(sdk::InvalidCall("bad".into()).into()), Stage::Work, 3),
         Ok(Decision::Retry { .. })
     ));
-    assert!(!policy.options(Mode::Plan, Stage::Work, 8).prefer_direct);
+    assert!(!policy.options(Mode::Plan, Stage::Work).prefer_direct);
     assert!(policy.accept(Ok(Reply::default()), Stage::Work, 2).is_err());
     let reply = Reply {
         text: "answer".into(),
@@ -18,7 +18,7 @@ fn malformed_and_empty_share_one_retry_until_a_valid_reply() {
         policy.accept(Ok(reply), Stage::Work, 2),
         Ok(Decision::Ready(_))
     ));
-    assert!(policy.options(Mode::Plan, Stage::Work, 8).prefer_direct);
+    assert!(policy.options(Mode::Plan, Stage::Work).prefer_direct);
     assert!(policy.accept(Ok(Reply::default()), Stage::Work, 1).is_err());
 }
 
@@ -27,7 +27,7 @@ fn swarm_launch_prefers_direct_calls_without_lowering_effort_for_the_work() {
     for mode in [Mode::Swarm, Mode::PersistentSwarm] {
         let mut policy = Recovery::default();
         for stage in [Stage::Inspect, Stage::Assign] {
-            let step = policy.options(mode, stage, 31);
+            let step = policy.options(mode, stage);
             assert!(
                 step.require_tool && step.prefer_direct,
                 "{mode:?} {stage:?}"
@@ -39,7 +39,7 @@ fn swarm_launch_prefers_direct_calls_without_lowering_effort_for_the_work() {
             Stage::Integrate,
             Stage::SwarmReport,
         ] {
-            assert!(!policy.options(mode, stage, 31).prefer_direct);
+            assert!(!policy.options(mode, stage).prefer_direct);
         }
     }
 }
@@ -49,14 +49,14 @@ fn inspection_reserves_enough_steps_to_delegate_and_collect() {
     let mut policy = Recovery::default();
     let truncated = || Err(http::OutputLimit(1024).into());
     assert_eq!(
-        policy.options(Mode::Swarm, Stage::Inspect, 8).max_tokens,
+        policy.options(Mode::Swarm, Stage::Inspect).max_tokens,
         Some(1024)
     );
     assert!(matches!(
         policy.accept(truncated(), Stage::Inspect, 5),
         Ok(Decision::Retry { .. })
     ));
-    let retry = policy.options(Mode::Swarm, Stage::Inspect, 8);
+    let retry = policy.options(Mode::Swarm, Stage::Inspect);
     assert!(retry.prefer_direct && retry.require_tool);
     assert_eq!(retry.max_tokens, Some(2048));
     assert!(matches!(
@@ -71,25 +71,32 @@ fn inspection_reserves_enough_steps_to_delegate_and_collect() {
 }
 
 #[test]
-fn large_assignment_budgets_are_bounded_even_after_a_retry() {
+fn assignments_require_a_tool_and_use_the_endpoint_budget_on_both_attempts() {
     for stage in [Stage::Assign, Stage::Regroup] {
         let mut policy = Recovery::default();
-        let mut budget = |count| {
-            policy
-                .options(Mode::PersistentSwarm, stage, count)
-                .max_tokens
-        };
-        assert_eq!(budget(16), Some(2048));
-        assert_eq!(budget(17), Some(4096));
-        assert_eq!(budget(usize::MAX), Some(4096));
+        let first = policy.options(Mode::PersistentSwarm, stage);
+        assert!(first.require_tool);
+        assert_eq!(first.max_tokens, None);
         assert!(matches!(
-            policy.accept(Err(http::OutputLimit(4096).into()), stage, 5),
+            policy.accept(Err(http::OutputLimit(32768).into()), stage, 5),
             Ok(Decision::Retry { .. })
         ));
-        let retry = policy.options(Mode::PersistentSwarm, stage, 31);
-        assert_eq!(retry.max_tokens, Some(8192));
+        let retry = policy.options(Mode::PersistentSwarm, stage);
+        assert_eq!(retry.max_tokens, None);
         assert!(retry.prefer_direct && retry.require_tool);
+        assert!(
+            policy
+                .accept(Err(http::OutputLimit(32768).into()), stage, 4)
+                .is_err()
+        );
     }
+}
+
+#[test]
+fn assignment_cutoff_preserves_the_cause_when_only_the_report_step_remains() {
+    let mut policy = Recovery::default();
+    let result = policy.accept(Err(http::OutputLimit(512).into()), Stage::Assign, 2);
+    assert!(matches!(result, Err(e) if e.is::<http::OutputLimit>()));
 }
 
 #[test]

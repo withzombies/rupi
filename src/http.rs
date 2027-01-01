@@ -90,7 +90,7 @@ fn superalloy_profile(id: &str) -> Option<Profile> {
         (Effort::Low, Template::Nemo)
     } else if model == "qwen4-35b-a3b" || model.starts_with("qwen4-35b-a3b-") {
         // This model can spend more than 8K tokens before its first call.
-        // Leave its reasoning policy to the server unless the user selects one.
+        // Ordinary requests use the server's reasoning policy.
         (Effort::Default, Template::Qwen)
     } else {
         return None;
@@ -609,11 +609,15 @@ impl HttpModel {
         let short_named_call = r.options.require_tool
             && r.tools.len() == 1
             && r.options.max_tokens.is_some_and(|n| n <= 2048);
-        let effort = if open
-            && ep.effort.is_none()
-            && ep.reasoning_effort() == Some(Effort::Low)
-            && (short_named_call || r.options.prefer_direct)
-        {
+        // Qwen can spend the entire launch reasoning about the previous
+        // inspection tools. Only the forced assignment needs a direct call.
+        let direct = (ep.uses_template(Template::Nemo)
+            && (short_named_call || r.options.prefer_direct))
+            || (ep.uses_template(Template::Qwen)
+                && r.options.prefer_direct
+                && r.options.require_tool
+                && matches!(r.tools, [tool] if tool.name == "subagent"));
+        let effort = if ep.effort.is_none() && direct {
             Some(Effort::None)
         } else {
             ep.reasoning_effort()

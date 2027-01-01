@@ -200,7 +200,7 @@ impl Model for ExistingProject {
         if !history.contains("Started ") {
             assert!(history.contains("fn existing()"));
             assert!(r.options.require_tool);
-            assert_eq!(r.options.max_tokens, Some(2048));
+            assert_eq!(r.options.max_tokens, None);
             assert_eq!(r.tools.len(), 1);
             assert_eq!(r.tools[0].name, "subagent");
             assert!(r.system.contains("existing"));
@@ -247,8 +247,8 @@ async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> 
                 return Ok(say("integrated"));
             }
             let n = self.0.fetch_add(1, Ordering::SeqCst);
-            let cap = [1024, 2048, 2048, 4096][n];
-            assert_eq!(r.options.max_tokens, Some(cap));
+            let cap = [Some(1024), Some(2048), None, None][n];
+            assert_eq!(r.options.max_tokens, cap);
             assert_eq!(n >= 2, r.tools.iter().any(|t| t.name == "subagent"));
             if n == 1 || n == 3 {
                 let Some(Message::User(prompt)) = r.messages.last() else {
@@ -277,7 +277,7 @@ async fn short_swarm_requests_have_bounded_retries_and_independent_budgets() -> 
                 }
             }
             if n < 3 {
-                return Err(http::OutputLimit(cap).into());
+                return Err(http::OutputLimit(cap.unwrap_or(32768)).into());
             }
             Ok(call(
                 "subagent",
