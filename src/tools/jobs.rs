@@ -36,7 +36,10 @@ struct Table {
     jobs: Vec<Job>,
     // One-shot strict reporting outlives the bounded display history.
     evicted_failures: Option<Vec<String>>,
-    failures: u64,
+    // Latest unresolved failure of each command. The counter dates them, so
+    // a goal can ignore jobs that failed before it started.
+    failures: Vec<(u64, String)>,
+    failed: u64,
 }
 /// Lightweight read-only listing. Fetch output for the selected ID with status().
 pub struct JobSnapshot {
@@ -96,6 +99,13 @@ impl Job {
     }
 }
 impl Table {
+    fn settled(&mut self, command: &str, failed: bool) {
+        self.failures.retain(|(_, old)| old != command);
+        if failed {
+            self.failed += 1;
+            self.failures.push((self.failed, command.to_owned()));
+        }
+    }
     fn index(&self, id: &str) -> Result<usize> {
         self.jobs
             .iter()
@@ -233,7 +243,7 @@ impl ShellJobs {
             table.running() < MAX_RUNNING,
             "{MAX_RUNNING} background shells running · stop or wait for one"
         );
-        Ok(self.register(&mut table, control, run, actor, None))
+        Ok(self.register(&mut table, control, run, actor, None, command.to_owned()))
     }
 
     /// Move the same pinned future on a user request. Until registration
@@ -250,6 +260,7 @@ impl ShellJobs {
         let log = self.capture(&control);
         let request = Arc::new(Notify::new());
         let signal = request.clone();
+        let text = command.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let mut run = Box::pin(async move {
             supervision
@@ -267,7 +278,7 @@ impl ShellJobs {
                 _=request.notified()=>{
                     let mut table=self.table.lock().unwrap();
                     if table.running()<MAX_RUNNING {
-                        let id=self.register(&mut table,control,run,"lead",log);
+                        let id=self.register(&mut table,control,run,"lead",log,text);
                         return Ok(Foreground::Moved(id));
                     }
                 }
@@ -282,6 +293,7 @@ impl ShellJobs {
         run: impl Future<Output = Result<String>> + Send + 'static,
         actor: &str,
         log: Option<String>,
+        command: String,
     ) -> String {
         if table.jobs.len() >= RETAINED_JOBS {
             let old = table.jobs.iter().position(|j| j.result.is_some()).unwrap();
@@ -304,7 +316,11 @@ impl ShellJobs {
                 let mut table = owner.lock().unwrap();
                 // Only finished jobs can be evicted.
                 let index = table.index(&job_id).expect("running job retained");
-                table.failures += u64::from(result.is_err());
+                // The user stopping a server says nothing about the project.
+                let stopped = table.jobs[index].control.cancelled();
+                if result.is_ok() || !stopped {
+                    table.settled(&command, result.is_err());
+                }
                 let job = &mut table.jobs[index];
                 job.elapsed = Some(job.control.elapsed());
                 job.result = Some(result);
@@ -369,7 +385,20 @@ impl ShellJobs {
             .collect()
     }
     pub(crate) fn failure_count(&self) -> u64 {
-        self.table.lock().unwrap().failures
+        self.table.lock().unwrap().failed
+    }
+    /// A command that failed after the given count and has not passed since.
+    pub(crate) fn unresolved_since(&self, count: u64) -> Option<String> {
+        let table = self.table.lock().unwrap();
+        let (_, command) = table.failures.iter().find(|(n, _)| *n > count)?;
+        Some(command.clone())
+    }
+    /// A successful foreground check can stand in for a failed background job.
+    pub(crate) fn resolve_failures(&self, call: &crate::Call) {
+        let mut table = self.table.lock().unwrap();
+        table
+            .failures
+            .retain(|(_, old)| !call.covers_shell_check(old));
     }
     pub fn running(&self) -> usize {
         self.table.lock().unwrap().running()

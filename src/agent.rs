@@ -175,6 +175,8 @@ struct Board {
     observations: Mutex<HashMap<String, tools::Observations>>,
     progress: Mutex<swarm::Progress>,
     checks: goal::Checks,
+    // "continue" resumes this task, including its stopping condition.
+    objective: String,
     inbox: Arc<swarm::Inbox>,
     todos: Mutex<Vec<Todo>>,
     posts: Mutex<Vec<Post>>,
@@ -479,6 +481,12 @@ impl Agent {
             )])),
             jobs: session.jobs.clone(),
             checks: goal::Checks::new(&session.jobs),
+            objective: session
+                .objective
+                .as_ref()
+                .filter(|(active, _)| *active == mode)
+                .map(|(_, task)| task.clone())
+                .unwrap_or_default(),
             todos: Mutex::new(session.todos.clone()),
             queued_turn: self.queued_turn.clone().filter(|_| mode.is_persistent()),
             ..Board::default()

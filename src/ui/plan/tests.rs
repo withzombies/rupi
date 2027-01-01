@@ -683,3 +683,45 @@ async fn resuming_an_ordinary_answer_or_a_diff_review_never_offers_execution() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_approved_revision_keeps_every_instruction_from_planning() -> Result<()> {
+    for restart in [false, true] {
+        let (_root, mut ui, mut model) = project()?;
+        ui.submit("/plan an unrelated report");
+        model.complete(&mut ui, "report plan").await;
+        key(&mut ui, K::Esc, Mod::NONE);
+        ui.submit("/plan fix the parser and stop after verification");
+        model.complete(&mut ui, "first draft").await;
+        ui.paste_text("cover empty input");
+        key(&mut ui, K::Enter, Mod::NONE);
+        let revision = model.next(&mut ui).await;
+        ui.paste_text("keep the public API");
+        key(&mut ui, K::Enter, Mod::NONE);
+        revision.answer("partial draft");
+        model.complete(&mut ui, "second draft").await;
+        if restart {
+            ui.submit("/restart");
+            key(&mut ui, K::F(2), Mod::NONE);
+        }
+        key(&mut ui, K::Left, Mod::NONE);
+        key(&mut ui, K::Enter, Mod::NONE);
+        let _lead = model.next(&mut ui).await;
+        assert_eq!(ui.mode(), Mode::PersistentSwarm);
+        for text in [
+            "fix the parser and stop after verification",
+            "cover empty input",
+            "keep the public API",
+        ] {
+            assert_eq!(
+                ui.last_prompt.matches(text).count(),
+                1,
+                "restart={restart} {text}: {}",
+                ui.last_prompt
+            );
+        }
+        assert!(!ui.last_prompt.contains("unrelated report"));
+        ui.cancel();
+    }
+    Ok(())
+}

@@ -94,6 +94,8 @@ impl Ui {
             for message in &t.steering {
                 self.history.push(message);
             }
+            self.planning.begin(t.mode, &t.prompt);
+            self.planning.steer(&t.steering);
             omitted += t.images;
             if let Some(answer) = &t.answer {
                 self.last_answer = clean(answer);
@@ -188,11 +190,14 @@ impl Ui {
     }
 
     fn delivered_input(&mut self) -> Vec<String> {
-        self.queue
+        let messages: Vec<_> = self
+            .queue
             .take_delivered()
             .into_iter()
             .map(|draft| self.pastes.expand(&draft))
-            .collect()
+            .collect();
+        self.planning.steer(&messages);
+        messages
     }
 
     pub(super) fn log_interruption(&mut self) {

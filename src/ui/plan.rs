@@ -18,6 +18,43 @@ pub(super) struct Decision {
     revising: bool,
 }
 
+const REVISE: &str = "Revise the plan based on this feedback:\n";
+
+/// What the user asked for while planning. A revision refines the request
+/// rather than replacing it, so implementation needs all of it.
+#[derive(Default)]
+pub(super) struct Planning {
+    request: String,
+    active: bool,
+}
+
+impl Planning {
+    pub(super) fn begin(&mut self, mode: Mode, text: &str) {
+        self.active = mode == Mode::Plan;
+        if !self.active {
+            return;
+        }
+        let resumed = !self.request.is_empty();
+        match text.strip_prefix(REVISE) {
+            Some(feedback) if resumed => self.add(feedback),
+            _ if resumed && text.trim().eq_ignore_ascii_case("continue") => (),
+            _ => self.request = text.into(),
+        }
+    }
+
+    /// Record corrections that reached the current turn.
+    pub(super) fn steer(&mut self, messages: &[String]) {
+        if self.active {
+            messages.iter().for_each(|s| self.add(s));
+        }
+    }
+
+    fn add(&mut self, text: &str) {
+        self.request.push_str("\n\n");
+        self.request.push_str(text);
+    }
+}
+
 #[derive(Default)]
 pub(super) enum PlanPrompt {
     #[default]
@@ -108,10 +145,7 @@ impl Ui {
                 self.hint = "Revise · type what should change".into();
                 return;
             }
-            (
-                Mode::Plan,
-                format!("Revise the plan based on this feedback:\n{revision}"),
-            )
+            (Mode::Plan, format!("{REVISE}{revision}"))
         } else {
             if self.settings.access == Access::Read {
                 self.hint = "Read only · F2 then /ask to enable edits".into();
@@ -143,7 +177,7 @@ impl Ui {
         format!(
             "{task}\n\n[Planning request for plan {:016x}]\n{}",
             id.finish(),
-            self.last_prompt
+            self.planning.request
         )
     }
 }

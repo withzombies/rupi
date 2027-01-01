@@ -1119,3 +1119,84 @@ async fn opening_inspection_pages_large_reads_only_until_the_lead_needs_them() -
     assert!(std::fs::read_to_string(root.path().join("unit0"))?.contains("missing0"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_background_failure_clears_only_after_an_equivalent_check_passes() -> Result<()> {
+    const CHECK: &str = "test -f marker || { touch marker; exit 7; }";
+    for (retry, expected) in [
+        (json!({"command":CHECK}), Completion::Complete),
+        (
+            json!({"command":CHECK,"background":true}),
+            Completion::Complete,
+        ),
+        (
+            json!({"command":"test -e marker","supersedes":CHECK}),
+            Completion::Complete,
+        ),
+        (json!({"command":"pwd"}), Completion::Blocked),
+        (
+            json!({"command":"exit 3","supersedes":CHECK}),
+            Completion::Blocked,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut a = agent(&dir);
+        a.access = Access::All;
+        a.max_steps = 5;
+        let step = AtomicUsize::new(0);
+        let command = retry.clone();
+        a.model = respond(move |_| {
+            Ok(match step.fetch_add(1, SeqCst) {
+                0 => call("bash", json!({"command":CHECK,"background":true})),
+                1 => call("shell_status", json!({"id":"#1","wait":5})),
+                2 => call("bash", command.clone()),
+                3 if command["background"] == true => {
+                    call("shell_status", json!({"id":"#2","wait":5}))
+                }
+                3 => call("ls", json!({"path":"."})),
+                _ => call(
+                    "finish_goal",
+                    json!({"status":"complete","summary":"done","evidence":"check passed"}),
+                ),
+            })
+        });
+        let mut state = Session::default();
+        let answer = a.run(&mut state, "verify", Mode::Goal).await?;
+        assert_eq!(state.completion, Some(expected), "{retry}: {answer}");
+        if expected == Completion::Blocked {
+            assert!(
+                answer.contains(CHECK) && answer.contains("supersedes"),
+                "{answer}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_background_server_the_user_stopped_does_not_block_a_goal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = agent(&dir);
+    a.access = Access::All;
+    a.max_steps = 4;
+    let mut state = Session::default();
+    let jobs = state.jobs.clone();
+    let step = AtomicUsize::new(0);
+    a.model = respond(move |_| {
+        Ok(match step.fetch_add(1, SeqCst) {
+            0 => call("bash", json!({"command":"sleep 30","background":true})),
+            1 => {
+                jobs.stop("#1")?;
+                call("shell_status", json!({"id":"#1","wait":5}))
+            }
+            2 => call("bash", json!({"command":"true"})),
+            _ => call(
+                "finish_goal",
+                json!({"status":"complete","summary":"done","evidence":"check passed"}),
+            ),
+        })
+    });
+    let answer = a.run(&mut state, "verify", Mode::Goal).await?;
+    assert_eq!(state.completion, Some(Completion::Complete), "{answer}");
+    Ok(())
+}

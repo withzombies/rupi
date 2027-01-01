@@ -288,6 +288,7 @@ impl Ui {
         self.partial_answer.clear();
         self.history.remember(task, prompt.command());
         self.last_prompt = task.into();
+        self.planning.begin(mode, task);
         let images = std::mem::take(&mut turn.images);
         if !images.is_empty() {
             self.note(format!("  {} image(s) attached", images.len()), LILAC)

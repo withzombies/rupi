@@ -662,7 +662,7 @@ impl TurnState<'_> {
                 self.persistence.record(call, &result);
             }
             if run.mode == Mode::Goal {
-                run.board.checks.record(who, call, &result);
+                run.board.checks.record(who, call, &result, &run.board.jobs);
             }
             if step.allows("edit") {
                 self.progress_check.record(call, &result);

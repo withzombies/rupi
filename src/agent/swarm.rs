@@ -802,6 +802,11 @@ impl Pool {
     pub fn active(&self) -> bool {
         !self.state.lock().unwrap().active.is_empty()
     }
+    pub fn active_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.state.lock().unwrap().active.keys().cloned().collect();
+        names.sort();
+        names
+    }
     pub fn has_idle(&self) -> bool {
         self.state.lock().unwrap().idle_names().next().is_some()
     }

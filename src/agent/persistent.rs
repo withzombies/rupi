@@ -158,6 +158,7 @@ impl Recent {
 
 #[derive(Default)]
 pub(super) struct Work {
+    warned_active: bool,
     reports: usize,
     solo_steps: u8,
     idle: u32,
@@ -253,9 +254,24 @@ impl Work {
                 let limit = required("limit")?;
                 let quoted = |text: &str| limit::matches(text, limit);
                 ensure!(
-                    quoted(objective) || input.any_steer(history, quoted),
+                    quoted(objective)
+                        || quoted(&run.board.objective)
+                        || input.any_steer(history, quoted),
                     "quote the full explicit stopping condition from the user, or continue working"
                 );
+                // Finishing drops active workers. Warn once, but never let a
+                // stuck worker hold up the user's limit.
+                let active = run.board.pool.active_names();
+                if !active.is_empty() && !std::mem::replace(&mut self.warned_active, true) {
+                    // Not an error. One-shot runs report unresolved errors.
+                    return Ok(Finish::Continue {
+                        notice: "Checking active workers before stopping",
+                        prompt: format!(
+                            "Workers still active: {}. Finishing now stops them and loses unfinished work. Wait for their reports with board, or repeat this call to stop them now.",
+                            active.join(", ")
+                        ),
+                    });
+                }
                 Ok(Finish::Stop(
                     Completion::UserLimit,
                     format!("{summary}\nUser limit reached: {limit}\n{evidence}"),
@@ -293,6 +309,9 @@ impl Work {
             )
         {
             self.solo_steps = 0;
+        }
+        if !result.error && call.name == "subagent" {
+            self.warned_active = false;
         }
         self.checked |= !matches!(
             call.name.as_str(),

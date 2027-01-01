@@ -322,6 +322,9 @@ impl ShellControl {
     pub fn cancel(&self) -> bool {
         self.change(Timer::Cancelled)
     }
+    pub(super) fn cancelled(&self) -> bool {
+        matches!(*self.deadline.borrow(), Timer::Cancelled)
+    }
     fn change(&self, next: Timer) -> bool {
         !self.deadline.is_closed()
             && self.deadline.send_if_modified(|current| {

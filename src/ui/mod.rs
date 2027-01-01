@@ -61,6 +61,7 @@ struct Ui {
     changes: String,
     plan: plan::PlanPrompt,
     last_prompt: String,
+    planning: plan::Planning,
     images: Vec<Image>,
     import: Option<compose::Import>,
     clipboard: Box<dyn clipboard::Clipboard>,
@@ -122,6 +123,7 @@ impl Ui {
             changes: String::new(),
             plan: Default::default(),
             last_prompt: String::new(),
+            planning: Default::default(),
             images: vec![],
             import: None,
             clipboard,
@@ -184,6 +186,7 @@ impl Ui {
         self.changes.clear();
         self.plan = Default::default();
         self.last_prompt.clear();
+        self.planning = Default::default();
         self.queue = Default::default();
         self.user_shell = None;
         self.staged = Default::default();

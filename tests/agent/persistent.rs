@@ -931,3 +931,94 @@ async fn rest_uses_no_inference_and_wakes_on_time_or_input() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn continue_keeps_the_stopping_condition_of_the_resumed_objective() -> Result<()> {
+    let stop = || {
+        call(
+            "finish_persistent",
+            json!({"status":"user_limit","limit":"stop after verification","summary":"Done","evidence":"Verified"}),
+        )
+    };
+    // A new task must not inherit the limit of the one it replaced.
+    for (second, stops) in [("continue", true), ("review the docs", false)] {
+        let d = tempfile::tempdir()?;
+        let mut a = agent(&d);
+        a.max_steps = 2;
+        a.model = respond(move |r| {
+            Ok(if r.tools.is_empty() {
+                say("at limit")
+            } else {
+                stop()
+            })
+        });
+        let mut session = Session::default();
+        session.begin_task(
+            Mode::Persistent,
+            "fix the parser and stop after verification",
+        );
+        session.messages.push(Message::User(
+            "fix the parser and stop after verification".into(),
+        ));
+        session
+            .messages
+            .push(Message::Assistant(say("interrupted")));
+        a.run(&mut session, second, Mode::Persistent).await?;
+        assert_eq!(
+            session.completion == Some(Completion::UserLimit),
+            stops,
+            "{second}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_limit_first_warns_about_workers_that_are_still_active() -> Result<()> {
+    struct Team;
+    #[async_trait::async_trait]
+    impl Model for Team {
+        async fn complete(&self, r: Request<'_>) -> Result<Reply> {
+            if r.agent == "dev" {
+                return std::future::pending().await;
+            }
+            if r.messages.len() == 1 {
+                return Ok(call(
+                    "subagent",
+                    json!({"tasks":[{"name":"dev","task":"edit the parser"}]}),
+                ));
+            }
+            Ok(call(
+                "finish_persistent",
+                json!({"status":"user_limit","limit":"stop after verification","summary":"Done","evidence":"Verified"}),
+            ))
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let mut a = agent(&d);
+    a.workers = 1;
+    a.max_steps = 6;
+    a.model = Arc::new(Team);
+    let mut session = Session::default();
+    a.run(
+        &mut session,
+        "fix it and stop after verification",
+        Mode::PersistentSwarm,
+    )
+    .await?;
+    // A hung worker cannot hold the user's limit hostage.
+    assert_eq!(session.completion, Some(Completion::UserLimit));
+    let warned: Vec<_> = session
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::Results(v) if v[0].content.contains("still active") => {
+                Some(v[0].content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("dev"), "{warned:?}");
+    Ok(())
+}

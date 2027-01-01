@@ -22,7 +22,13 @@ impl Checks {
         }
     }
 
-    pub(super) fn record(&self, who: &str, call: &Call, result: &ToolResult) {
+    pub(super) fn record(
+        &self,
+        who: &str,
+        call: &Call,
+        result: &ToolResult,
+        jobs: &tools::ShellJobs,
+    ) {
         // Count actual results across the team. Plans, delegation and reports
         // alone say nothing about the state of the project.
         let check = prompt::inspection(call)
@@ -43,6 +49,7 @@ impl Checks {
         if result.error {
             actions.failed.insert((who.to_owned(), command.to_owned()));
         } else {
+            jobs.resolve_failures(call);
             actions
                 .failed
                 .retain(|(owner, old)| owner != who || !call.covers_shell_check(old));
@@ -54,8 +61,11 @@ fn outstanding(board: &Board, status: &str) -> Option<String> {
     if board.jobs.running() > 0 {
         return Some("A background shell is still running. Wait with shell_status".into());
     }
-    if board.jobs.failure_count() > board.checks.initial_failures {
-        return Some("A background shell failed during this goal".into());
+    if let Some(command) = board.jobs.unresolved_since(board.checks.initial_failures) {
+        return Some(format!(
+            "A background shell failed during this goal: {}\nRerun it after fixing the cause, or pass its exact text as supersedes in an equivalent foreground check",
+            context::excerpt(&command, 320)
+        ));
     }
     if let Some(todo) = board
         .todos
