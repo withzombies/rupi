@@ -643,3 +643,27 @@ async fn usage_bounds_completed_requests_and_resets_on_a_new_turn() {
     );
     u.cancel();
 }
+
+#[test]
+fn worker_messages_reach_the_main_view_in_full() {
+    let mut u = ui();
+    let text = |name: &str| format!("{name} {}\n\n- last line of {name}", "detail ".repeat(60));
+    u.update("dev".into(), Update::Start(text("task")));
+    u.update(
+        "dev".into(),
+        Update::Post(
+            Post {
+                from: "dev".into(),
+                to: Some("lead".into()),
+                message: text("report"),
+            },
+            PostKind::Report,
+        ),
+    );
+    u.update("dev".into(), Update::WorkerFailed(text("failure")));
+    let shown = shown(&u);
+    for name in ["task", "report", "failure"] {
+        assert!(shown.contains(&text(name)), "{name}: {shown}");
+    }
+    assert!(!shown.contains('…'), "{shown}");
+}

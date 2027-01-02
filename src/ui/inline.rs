@@ -6,7 +6,7 @@ use crossterm::{
     cursor::{Hide, MoveDown, MoveUp},
     queue,
     style::{ResetColor, SetStyle},
-    terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
+    terminal::{BeginSynchronizedUpdate, Clear, ClearType, EnableLineWrap, EndSynchronizedUpdate},
 };
 use ratatui::{
     Terminal,
@@ -47,7 +47,7 @@ impl Inline {
             .chunks(size.0 as usize)
             .map(render_row)
             .collect::<io::Result<Vec<_>>>()?;
-        let out = paint(&ui.pending, &self.previous, &rows)?;
+        let out = paint(&ui.pending, &self.previous, &rows, size.0)?;
         if !out.is_empty() {
             let mut stdout = io::stdout().lock();
             stdout.write_all(&out)?;
@@ -60,8 +60,15 @@ impl Inline {
     }
 }
 
-fn history(out: &mut Vec<u8>, lines: &[Line<'_>]) -> io::Result<()> {
+fn history(out: &mut Vec<u8>, lines: &[Line<'_>], width: u16) -> io::Result<()> {
     for line in lines {
+        if let Some(message) = message::layout(line, width) {
+            for row in message.content.chunks(width.into()) {
+                out.extend(render_row(row)?);
+                out.extend_from_slice(b"\r\n");
+            }
+            continue;
+        }
         for span in &line.spans {
             let style = line.style.patch(span.style);
             if style != Style::default() {
@@ -115,7 +122,12 @@ fn render_row(cells: &[Cell]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn paint(lines: &[Line<'_>], previous: &[Vec<u8>], rows: &[Vec<u8>]) -> io::Result<Vec<u8>> {
+fn paint(
+    lines: &[Line<'_>],
+    previous: &[Vec<u8>],
+    rows: &[Vec<u8>],
+    width: u16,
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     if lines.is_empty() && rows == previous {
         return Ok(out);
@@ -124,8 +136,10 @@ fn paint(lines: &[Line<'_>], previous: &[Vec<u8>], rows: &[Vec<u8>]) -> io::Resu
     out.push(b'\r');
     let mut y = 0;
     if !lines.is_empty() || previous.len() != rows.len() {
-        queue!(out, Clear(ClearType::FromCursorDown))?;
-        history(&mut out, lines)?;
+        // History relies on the terminal to wrap. Another program may have left
+        // that off, which overwrites the last column and loses the rest.
+        queue!(out, EnableLineWrap, Clear(ClearType::FromCursorDown))?;
+        history(&mut out, lines, width)?;
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 out.extend_from_slice(b"\r\n");

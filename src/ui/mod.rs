@@ -13,6 +13,7 @@ mod inline;
 mod input;
 mod member;
 use member::{End, Member, Meter, Phase};
+mod message;
 mod model;
 mod monitor;
 mod navigation;

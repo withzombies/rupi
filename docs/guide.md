@@ -299,6 +299,8 @@ Use **Alt-R** or `/answer` to read the last completed answer from the beginning,
 
 Output uses normal terminal selection. **Ctrl-C** copies an editor selection. With nothing selected it cancels a run or clears a draft. **Ctrl-V** pastes from the local clipboard. Cmd-C and Cmd-V work through the terminal or when forwarded to rupi. Large pastes fold into a marker and expand at submission.
 
+Worker messages, assigned tasks and worker failures appear in full in a shaded box with Markdown formatting. Scroll the terminal to read them. `/board` keeps the swarm's messages in one list.
+
 On a phone, use `/select` for a stable copy view. Press **v** to mark, move with arrows or h/j/k/l, then **c** or Enter to copy. **a** selects all. `/copy`, `/copy code`, `/copy error` and `/copy prompt` skip selection. Ctrl-X copies the highlighted item in a picker. Over SSH, use the terminal's paste action. Remote copy needs terminal support for OSC 52.
 
 For a vision model, paste an image locally, use Rex's composer, `/attach PATH` or `--image PATH`. Review file imports before sending. `/detach` removes the last image. Up to four images fit in one prompt. If metadata is missing, confirm support with `/vision on` or `--vision`. Switching to a text-only model keeps earlier captions and omits their images from requests. A queued image waits for a compatible model. Switch back and use `/queue resume` to send it.

@@ -228,17 +228,16 @@ impl Ui {
                 m.started = Some(Instant::now());
                 m.phase = Phase::Working;
                 m.transcript.push(Line::from(task.clone()).fg(MINT));
-                self.note(format!("  ↳ {who}  {}", short(&task, 72)), LILAC);
+                let label = format!("lead → {who} · task");
+                self.pending.extend(message::boxed(&label, &task, false));
             }
             Update::WorkerFailed(reason) => {
                 let m = member.or_default();
                 m.finish(&mut self.meter, End::Failed);
                 m.transcript
                     .push(Line::from(reason.clone()).fg(Color::LightRed));
-                self.note(
-                    format!("  ! {who} failed · {}", short(&reason, 144)),
-                    Color::LightRed,
-                );
+                let label = format!("{who} · failed");
+                self.pending.extend(message::boxed(&label, &reason, true));
                 self.last_error = reason;
             }
             Update::WorkerCancelled(reason) => {
@@ -279,7 +278,14 @@ impl Ui {
                         .fg(LILAC),
                     );
                 }
-                self.note(format!("  {}", activity::post_preview(&post)), LILAC);
+                // Show the whole message. Reading it must not require the board.
+                // Rupi writes first-edit notices itself, so they stay on one line.
+                if matches!(kind, PostKind::FirstEdit) {
+                    self.note(format!("  {}  {}", post.heading(), post.message), LILAC);
+                } else {
+                    let lines = message::boxed(&post.heading(), &post.message, false);
+                    self.pending.extend(lines);
+                }
                 self.board.push(post, Some(kind));
             }
             Update::Plan(t) => self.session.todos = t,

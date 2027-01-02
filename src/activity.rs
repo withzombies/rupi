@@ -2,7 +2,7 @@
 mod checks;
 use crate::clean;
 pub(crate) use checks::reported_counts;
-use rupi::{Call, Post, ToolResult};
+use rupi::{Call, ToolResult};
 use std::path::Path;
 
 fn single_line(s: &str) -> String {
@@ -31,10 +31,6 @@ pub(crate) fn short_path(s: &str) -> String {
     path.push('…');
     path.extend(s.chars().skip(n - (LIMIT - PREFIX - 1)));
     path
-}
-
-pub(crate) fn post_preview(post: &Post) -> String {
-    format!("{}  {}", clean(&post.heading()), short(&post.message, 90))
 }
 
 /// Last nonempty logical line, including progress that redraws with CR.
