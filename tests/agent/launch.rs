@@ -125,6 +125,10 @@ async fn stale_reads_get_individual_errors_and_one_brief_launch_correction() -> 
                 }
                 let bytes = v.iter().map(|r| r.content.len()).sum::<usize>();
                 assert!(bytes < 384, "stale reads repeated {bytes} bytes");
+                assert_eq!(
+                    v[0].content,
+                    "Error: Not run. Assign workers with subagent first."
+                );
                 let retry = &v.last().unwrap().content;
                 assert!(
                     retry.contains("Delegate")

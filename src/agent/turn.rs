@@ -629,7 +629,7 @@ impl TurnState<'_> {
                 {
                     agent.launch_retry_hint()
                 } else if self.stage.launching() {
-                    "Tool unavailable during subagent launch.".to_owned()
+                    "Not run. Assign workers with subagent first.".to_owned()
                 } else if self.stage == Stage::Regroup {
                     prompt::REGROUP_HINT.to_owned()
                 } else {
